@@ -1,0 +1,165 @@
+package share
+
+import (
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"golang.org/x/image/font"
+)
+
+const (
+	Width  = 1080
+	Height = 1350
+)
+const (
+	verdictLow         = "Low band for this scan — not a clean bill of health. Skim the findings below, especially anything still unresolved."
+	verdictModerate    = "Nothing's on fire, but the findings below are worth a look before they compound."
+	verdictHigh        = "There's a real gap between you and 'fine.' Worth reading the findings below today."
+	verdictCritical    = "This one doesn't wait for a quiet weekend — start with the findings below."
+	verdictUnavailable = "HFAI couldn't get a clear picture this time — that's not good news, it's no news. Check your network and cache and try again."
+)
+
+type SeverityCounts struct{ Critical, High, Medium int }
+type Card struct {
+	Score       int
+	Level       string
+	Verdict     string
+	Confidence  string
+	Unavailable bool
+	Example     bool
+	Counts      SeverityCounts
+	HFAIVersion string
+	CreatedAt   time.Time
+}
+
+var versionPattern = regexp.MustCompile(`^(dev|v?[0-9]+\.[0-9]+\.[0-9]+(-(rc|beta|alpha)\.?[0-9]+|-[0-9]+-g[0-9a-f]{7,40})?)$`)
+var privacyPattern = regexp.MustCompile(`(?i)ubuntu|debian|noble|jammy|focal|bookworm|bullseye|\blts\b|\b[0-9]{1,3}(\.[0-9]{1,3}){3}\b|::|[0-9a-f]{1,4}(:[0-9a-f]{1,4}){3,}|[0-9a-f]{2}([:-][0-9a-f]{2}){5}|[/\\@]|CVE-[0-9]{4}-[0-9]+`)
+
+// VerdictFor returns the canonical verdict for a level or an unavailable assessment.
+func VerdictFor(level string, unavailable bool) (string, error) {
+	var verdict string
+	switch level {
+	case "LOW":
+		verdict = verdictLow
+	case "MODERATE":
+		verdict = verdictModerate
+	case "HIGH":
+		verdict = verdictHigh
+	case "CRITICAL":
+		verdict = verdictCritical
+	case "":
+		if !unavailable {
+			return "", fmt.Errorf("share: missing level")
+		}
+	default:
+		return "", fmt.Errorf("share: invalid level")
+	}
+	if unavailable {
+		return verdictUnavailable, nil
+	}
+	return verdict, nil
+}
+
+func (c Card) Validate() error {
+	if !c.Unavailable && (c.Score < 0 || c.Score > 100) {
+		return fmt.Errorf("share: invalid score: %d", c.Score)
+	}
+	verdict, err := VerdictFor(c.Level, c.Unavailable)
+	if err != nil {
+		return err
+	}
+	if !c.Unavailable {
+		bounds := map[string][2]int{"LOW": {0, 24}, "MODERATE": {25, 49}, "HIGH": {50, 79}, "CRITICAL": {80, 100}}
+		band := bounds[c.Level]
+		if c.Score < band[0] || c.Score > band[1] {
+			return fmt.Errorf("share: score does not match level")
+		}
+	}
+	if c.Verdict != verdict {
+		return fmt.Errorf("share: verdict does not match assessment")
+	}
+	switch c.Confidence {
+	case "HIGH", "MEDIUM", "LOW":
+	default:
+		return fmt.Errorf("share: invalid confidence")
+	}
+	if c.Counts.Critical < 0 || c.Counts.High < 0 || c.Counts.Medium < 0 {
+		return fmt.Errorf("share: negative count")
+	}
+	if !versionPattern.MatchString(c.HFAIVersion) {
+		return fmt.Errorf("share: invalid version")
+	}
+	for _, value := range []string{c.Level, c.Verdict, c.Confidence, c.HFAIVersion} {
+		if privacyPattern.MatchString(value) {
+			return fmt.Errorf("share: sensitive data in card field")
+		}
+	}
+	for _, value := range c.Texts() {
+		// These exact strings are fixed renderer-owned labels, not card input.
+		if value == "/ 100" || value == "N/A" || value == "github.com/jotadcc/hfai" {
+			continue
+		}
+		if privacyPattern.MatchString(value) {
+			return fmt.Errorf("share: sensitive data in rendered text")
+		}
+	}
+	return nil
+}
+
+// wrapVerdict uses the same font and width as the renderer.
+func wrapVerdict(s string, face font.Face) []string {
+	var lines []string
+	line := ""
+	for _, word := range strings.Fields(s) {
+		next := word
+		if line != "" {
+			next = line + " " + word
+		}
+		if line != "" && font.MeasureString(face, next).Ceil() > verdictTextWidth {
+			lines = append(lines, line)
+			line = word
+		} else {
+			line = next
+		}
+	}
+	if line != "" {
+		lines = append(lines, line)
+	}
+	return lines
+}
+
+// Texts returns the exact strings drawn, in drawing order.
+func (c Card) Texts() []string {
+	faces, err := newFaces()
+	if err != nil {
+		return nil
+	}
+	defer faces.close()
+	return c.texts(faces.regular)
+}
+func (c Card) texts(face font.Face) []string {
+	score, level := strconv.Itoa(c.Score), c.Level+" RISK"
+	if c.Unavailable {
+		score, level = "N/A", "NOT ASSESSED"
+	}
+	meta := c.CreatedAt.UTC().Format("2006-01-02") + " UTC · hfai " + c.HFAIVersion
+	counts := []string{strconv.Itoa(c.Counts.Critical), strconv.Itoa(c.Counts.High), strconv.Itoa(c.Counts.Medium)}
+	if c.Unavailable {
+		counts = []string{"–", "–", "–"}
+	} else {
+		meta = "Confidence: " + c.Confidence + " · " + meta
+	}
+	t := []string{"hfai", "_", "HOW F#CKED AM I?", "CVE SECURITY CHECK", "My score", meta, score}
+	if !c.Unavailable {
+		t = append(t, "/ 100")
+	}
+	t = append(t, level, counts[0], "Critical", counts[1], "High", counts[2], "Medium")
+	t = append(t, wrapVerdict(c.Verdict, face)...)
+	if c.Example {
+		t = append(t, "Example data")
+	}
+	return append(t, "github.com/jotadcc/hfai")
+}
