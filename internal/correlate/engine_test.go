@@ -31,6 +31,25 @@ func primaryUp() (SourceStatus, SourceStatus) {
 	return SourceStatus{Available: true}, SourceStatus{Available: true}
 }
 
+// SYNTHETIC inventory entries exercise unresolved source associations.
+func TestUnresolvedInventorySourceCreatesCoverageGap(t *testing.T) {
+	osv, oval := primaryUp()
+	for _, tc := range []struct {
+		name string
+		pkg  dpkg.ResolvedPackage
+	}{
+		{"missing package", dpkg.ResolvedPackage{BinaryPackage: "example", SourceVersion: "1.0-1"}},
+		{"missing version", dpkg.ResolvedPackage{BinaryPackage: "example", SourcePackage: "example"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := Correlate(inventory.Inventory{Packages: []dpkg.ResolvedPackage{tc.pkg}}, FeedSet{OSV: osv, OVAL: oval})
+			if res.Assessable || len(res.Coverage) != 1 || res.Coverage[0].Source != "inventory" {
+				t.Fatalf("unresolved source must prevent assessment: %+v", res)
+			}
+		})
+	}
+}
+
 // TestCorrelateReleasedFixAvailable is the end-to-end happy path using the
 // real needrestart/noble fixed version 3.6-7ubuntu4.6 (USN-9151-1) against an
 // earlier installed version.
