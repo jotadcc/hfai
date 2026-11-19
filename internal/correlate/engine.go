@@ -108,6 +108,11 @@ func Correlate(inv inventory.Inventory, feeds FeedSet) Result {
 	}
 	res.Findings = append(res.Findings, kernelFindings(inv, feeds)...)
 
+	// Collapse the running-kernel component: OSV and OVAL attribute the same
+	// kernel CVEs under different source names ("linux" vs "linux-signed"), so
+	// without this they would be counted once per name/version.
+	res.Findings = mergeRunningKernelComponent(res.Findings, inv, feeds)
+
 	sort.SliceStable(res.Findings, func(i, j int) bool {
 		a, b := res.Findings[i], res.Findings[j]
 		if a.CVE != b.CVE {
