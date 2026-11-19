@@ -2,6 +2,7 @@ package feeds
 
 import (
 	"archive/tar"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -50,17 +51,30 @@ type osvAffected struct {
 	} `json:"database_specific"`
 }
 
-// ParseOSVAll decompresses the xz-compressed OSV tarball, walks every OSV
-// JSON record in it, and returns the advisories that apply to the given
-// release codename, keyed by source package. OSV only carries released
-// fixes, so every advisory it yields has Status "released".
-//
-// It streams the tar entries one at a time and never holds the whole archive
-// in memory.
+var osvPackageObject = regexp.MustCompile(`"package"\s*:\s*(\{[^{}]*\})`)
+
+// OSVParseReport records entries that could not be used and coverage gaps.
+type OSVParseReport struct {
+	Skipped   map[string]int
+	Malformed int
+	Coverage  []correlate.CoverageGap
+}
+
+// ParseOSVAll parses the archive and returns its advisories.
 func ParseOSVAll(r io.Reader, codename string) (map[string][]correlate.Advisory, error) {
+	adv, _, err := ParseOSVAllReport(r, codename)
+	return adv, err
+}
+
+// ParseOSVAllReport also reports skipped entries and incomplete coverage.
+func ParseOSVAllReport(r io.Reader, codename string) (map[string][]correlate.Advisory, OSVParseReport, error) {
+	report := OSVParseReport{Skipped: make(map[string]int)}
+	if codename != "noble" {
+		return nil, report, fmt.Errorf("feeds: unsupported OSV target release %q", codename)
+	}
 	xr, err := xz.NewReader(r)
 	if err != nil {
-		return nil, fmt.Errorf("feeds: open OSV xz stream: %w", err)
+		return nil, report, fmt.Errorf("feeds: open OSV xz stream: %w", err)
 	}
 	tr := tar.NewReader(xr)
 	out := make(map[string][]correlate.Advisory)
@@ -70,24 +84,46 @@ func ParseOSVAll(r io.Reader, codename string) (map[string][]correlate.Advisory,
 			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("feeds: read OSV tar: %w", err)
+			return nil, report, fmt.Errorf("feeds: read OSV tar: %w", err)
 		}
 		if hdr.Typeflag != tar.TypeReg || !strings.HasSuffix(hdr.Name, ".json") {
 			continue
 		}
-		var rec osvRecord
-		if err := json.NewDecoder(tr).Decode(&rec); err != nil {
-			return nil, fmt.Errorf("feeds: decode OSV record %q: %w", hdr.Name, err)
-		}
-		advs, err := advisoriesFromOSV(rec, codename)
+		data, err := io.ReadAll(tr)
 		if err != nil {
-			return nil, err
+			return nil, report, fmt.Errorf("feeds: read OSV record %q: %w", hdr.Name, err)
+		}
+		var rec osvRecord
+		if err := json.Unmarshal(data, &rec); err != nil {
+			report.Malformed++
+			// A malformed document cannot reliably establish its package coverage.
+			reason := "malformed record " + hdr.Name
+			for _, match := range osvPackageObject.FindAll(data, -1) {
+				var pkg struct {
+					Ecosystem string `json:"ecosystem"`
+					Name      string `json:"name"`
+				}
+				var fields map[string]json.RawMessage
+				if json.Unmarshal(match[bytes.IndexByte(match, '{'):], &fields) == nil {
+					_ = json.Unmarshal(fields["ecosystem"], &pkg.Ecosystem)
+					_ = json.Unmarshal(fields["name"], &pkg.Name)
+					if (pkg.Ecosystem == "Ubuntu:24.04:LTS" || pkg.Ecosystem == "Ubuntu:Pro:24.04:LTS") && pkg.Name != "" {
+						reason += " package " + pkg.Name
+					}
+				}
+			}
+			report.Coverage = append(report.Coverage, correlate.CoverageGap{Source: "osv", Reason: reason})
+			continue
+		}
+		advs, err := advisoriesFromOSVReport(rec, codename, &report)
+		if err != nil {
+			return nil, report, err
 		}
 		for _, adv := range advs {
 			out[adv.SourcePackage] = append(out[adv.SourcePackage], adv)
 		}
 	}
-	return out, nil
+	return out, report, nil
 }
 
 // ParseOSVRecord parses a single OSV JSON document (one record, not the
@@ -102,6 +138,10 @@ func ParseOSVRecord(r io.Reader, codename string) ([]correlate.Advisory, error) 
 }
 
 func advisoriesFromOSV(rec osvRecord, codename string) ([]correlate.Advisory, error) {
+	return advisoriesFromOSVReport(rec, codename, &OSVParseReport{Skipped: map[string]int{}})
+}
+
+func advisoriesFromOSVReport(rec osvRecord, codename string, report *OSVParseReport) ([]correlate.Advisory, error) {
 	var out []correlate.Advisory
 	for _, aff := range rec.Affected {
 		distro, hasDistro := purlDistro(aff.Package.Purl)
@@ -110,22 +150,17 @@ func advisoriesFromOSV(rec osvRecord, codename string) ([]correlate.Advisory, er
 			return nil, fmt.Errorf("feeds: unsupported OSV target release %q", codename)
 		}
 		ecoMatch := eco == "Ubuntu:24.04:LTS" || eco == "Ubuntu:Pro:24.04:LTS"
-		if !regexp.MustCompile(`^Ubuntu:(Pro:)?[0-9]+\.[0-9]+(:LTS)?$`).MatchString(eco) {
-			return nil, fmt.Errorf("feeds: unsupported OSV ecosystem %q", eco)
-		}
-		if hasDistro && ecoMatch && ((strings.HasPrefix(distro, "esm-") && !strings.Contains(eco, ":Pro:")) || (distro == codename && strings.Contains(eco, ":Pro:"))) {
-			return nil, fmt.Errorf("feeds: contradictory OSV release channels")
-		}
-		if hasDistro && ecoMatch && !distroMatchesCodename(distro, codename) {
-			return nil, fmt.Errorf("feeds: contradictory OSV release identifiers")
-		}
 		if !ecoMatch {
-			if hasDistro && distroMatchesCodename(distro, codename) {
-				return nil, fmt.Errorf("feeds: unsupported OSV ecosystem %q", eco)
+			reason := "non-ubuntu ecosystem"
+			if strings.HasPrefix(eco, "Ubuntu:") {
+				reason = "other ubuntu ecosystem"
 			}
-			if !strings.HasPrefix(eco, "Ubuntu:") {
-				return nil, fmt.Errorf("feeds: unsupported OSV ecosystem %q", eco)
-			}
+			report.Skipped[reason]++
+			continue
+		}
+		if hasDistro && (((strings.HasPrefix(distro, "esm-") && !strings.Contains(eco, ":Pro:")) || (distro == codename && strings.Contains(eco, ":Pro:"))) || !distroMatchesCodename(distro, codename)) {
+			report.Skipped["contradictory identifiers"]++
+			report.Coverage = append(report.Coverage, correlate.CoverageGap{Source: "osv", Reason: "contradictory identifiers for " + aff.Package.Name})
 			continue
 		}
 		ranges := make([]correlate.OSVRange, 0, len(aff.Ranges))
@@ -138,13 +173,21 @@ func advisoriesFromOSV(rec osvRecord, codename string) ([]correlate.Advisory, er
 				}
 			}
 		}
+		status := "released"
+		if fixed == "" {
+			status = "needed"
+		}
 		disclosure := nonEmptyPtr(rec.Published)
+		if len(aff.DatabaseSpecific.CvesMap.Cves) == 0 && strings.HasPrefix(rec.ID, "UBUNTU-CVE-") {
+			id := strings.TrimPrefix(rec.ID, "UBUNTU-")
+			out = append(out, correlate.Advisory{CVE: id, Ranges: ranges, SourcePackage: aff.Package.Name, Status: status, FixedVersion: fixed, Source: "osv", Ecosystem: eco, Availability: aff.EcosystemSpecific.Availability, DisclosureDate: disclosure})
+		}
 		for _, cm := range aff.DatabaseSpecific.CvesMap.Cves {
 			adv := correlate.Advisory{
 				CVE:            cm.ID,
 				Ranges:         ranges,
 				SourcePackage:  aff.Package.Name,
-				Status:         "released",
+				Status:         status,
 				FixedVersion:   fixed,
 				Source:         "osv",
 				Priority:       ubuntuSeverity(cm.Severity),

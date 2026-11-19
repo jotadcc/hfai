@@ -8,8 +8,7 @@ package correlate
 
 // Advisory is one normalized affected/fixed record for a source package on
 // the target release, regardless of which feed produced it. OSV and OVAL
-// only emit an Advisory when there is a released fix, so for those sources
-// Status is synthesized as "released"; the CVE Tracker carries the full
+// carry range or fixed-version evidence; the CVE Tracker carries the full
 // status taxonomy verbatim.
 type OSVRange struct {
 	Type   string
@@ -24,7 +23,7 @@ type Advisory struct {
 	BinaryVersion string
 	// Status is the CVE Tracker vocabulary: released / needed / deferred /
 	// ignored / pending / needs-triage / not-affected / DNE. OSV and OVAL
-	// set this to "released" since a fixed version is present.
+	// use "released" when a fixed version is present.
 	Status       string
 	FixedVersion string // "" when Status carries no fix
 	Source       string // "osv" | "oval" | "cve-tracker"
@@ -87,6 +86,9 @@ type FeedSet struct {
 	// is unavailable with no usable cache, correlation records a CoverageGap.
 	OSV  SourceStatus
 	OVAL SourceStatus
+
+	// Coverage contains gaps identified while parsing primary feeds.
+	Coverage []CoverageGap
 
 	// Freshness is surfaced unchanged on the Result.
 	Freshness []FeedFreshness

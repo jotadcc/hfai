@@ -44,3 +44,8 @@ binary and the source version is set to the manifest version (approximation).
 `oval/noble-cve-2024-41079.xml` is a trimmed verbatim extract of the
 same noble OVAL capture, containing the CVE-2024-41079 definition and its
 referenced elements. The XML root and namespace declarations are retained.
+
+`osv/bulk-records/` contains verbatim JSON records extracted from
+https://security-metadata.canonical.com/osv/osv-all.tar.xz, captured
+2026-11-19. They include other releases and product channels as well as
+standard noble records.

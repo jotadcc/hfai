@@ -245,3 +245,11 @@ func TestOSVRangeIntervals(t *testing.T) {
 		t.Fatalf("unsupported range: %s", got)
 	}
 }
+
+// SYNTHETIC open range verifies that affected versions have no fix.
+func TestOSVOpenRangeHasNoFix(t *testing.T) {
+	ranges := []OSVRange{{Type: "ECOSYSTEM", Events: []map[string]string{{"introduced": "0"}}}}
+	if got := classifyOSVRanges(ranges, "1.0").state; got != VulnerableNoFix {
+		t.Fatalf("got %s", got)
+	}
+}
