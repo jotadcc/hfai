@@ -78,6 +78,7 @@ func TestOVALMeasureRealInventory(t *testing.T) {
 	res := correlate.Correlate(inv, correlate.FeedSet{OVALModel: m, OSV: correlate.SourceStatus{Available: true}, OVAL: correlate.SourceStatus{Available: true}})
 	byState := map[string]int{}
 	byDetail := map[string]int{}
+	byPackage := map[string]int{}
 	cves := map[string]bool{}
 	for _, f := range res.Findings {
 		byState[string(f.Exposure)]++
@@ -86,6 +87,7 @@ func TestOVALMeasureRealInventory(t *testing.T) {
 		}
 		if f.Exposure != correlate.NotExposed {
 			cves[f.CVE] = true
+			byPackage[string(f.Exposure)+" "+f.SourcePackage]++
 		}
 	}
 	gapKinds := map[string]int{}
@@ -100,6 +102,7 @@ func TestOVALMeasureRealInventory(t *testing.T) {
 	logSorted(t, "findings by exposure state", byState)
 	logSorted(t, "UNKNOWN findings by detail", byDetail)
 	logSorted(t, "coverage gaps by reason", gapKinds)
+	logSorted(t, "non-clean findings by state and source package", byPackage)
 }
 
 // unknownReason names the first construct under n that the evaluator does

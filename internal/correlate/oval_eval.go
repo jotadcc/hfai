@@ -302,17 +302,55 @@ func (m *OVALModel) evalKernelTest(t OVALTest, inv inventory.Inventory) ovalTrut
 		return ovalUnknown
 	}
 	if t.Kind == "uname_test" {
-		if o.Kind != "uname_object" || s.Operation != "pattern match" {
+		if o.Kind != "uname_object" || len(s.UnameFields) == 0 {
 			return ovalUnknown
 		}
-		re, err := regexp.Compile(s.Value)
-		if err != nil {
-			return ovalUnknown
+		result := ovalTrue
+		for _, field := range s.UnameFields {
+			var value string
+			switch field.Name {
+			case "os_release":
+				if field.Operation != "pattern match" {
+					return ovalUnknown
+				}
+				value = inv.Kernel.Running
+			case "machine_class":
+				switch inv.Arch {
+				case "amd64":
+					value = "x86_64"
+				case "arm64":
+					value = "aarch64"
+				case "riscv64":
+					value = "riscv64"
+				default:
+					if result != ovalFalse {
+						result = ovalUnknown
+					}
+				}
+				if field.Operation != "" && field.Operation != "equals" && field.Operation != "pattern match" {
+					return ovalUnknown
+				}
+				if value == "" {
+					continue
+				}
+			default:
+				return ovalUnknown
+			}
+			matches := false
+			if field.Operation == "pattern match" {
+				re, err := regexp.Compile(field.Value)
+				if err != nil {
+					return ovalUnknown
+				}
+				matches = re.MatchString(value)
+			} else {
+				matches = value == field.Value
+			}
+			if !matches {
+				result = ovalFalse
+			}
 		}
-		if re.MatchString(inv.Kernel.Running) {
-			return ovalTrue
-		}
-		return ovalFalse
+		return result
 	}
 	if o.Kind != "variable_object" || s.Operation != "less than" || s.Datatype != "debian_evr_string" {
 		return ovalUnknown

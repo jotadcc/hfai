@@ -16,6 +16,7 @@ func ParseOVALBzip2(r io.Reader, codename string) (*correlate.OVALModel, error) 
 }
 
 type ovalNode struct {
+	Operation     string `xml:"operation,attr"`
 	XMLName       xml.Name
 	Value         string     `xml:",chardata"`
 	Pattern       string     `xml:"pattern,attr"`
@@ -130,12 +131,9 @@ func parseOVAL(r io.Reader, codename string) (*correlate.OVALModel, error) {
 			}()}
 		case strings.HasSuffix(name, "_state"):
 			var s struct {
-				ID      string `xml:"id,attr"`
-				Release struct {
-					Operation string `xml:"operation,attr"`
-					Value     string `xml:",chardata"`
-				} `xml:"os_release"`
-				Value struct {
+				ID       string     `xml:"id,attr"`
+				Children []ovalNode `xml:",any"`
+				Value    struct {
 					Operation string `xml:"operation,attr"`
 					Datatype  string `xml:"datatype,attr"`
 					Value     string `xml:",chardata"`
@@ -150,8 +148,9 @@ func parseOVAL(r io.Reader, codename string) (*correlate.OVALModel, error) {
 			}
 			state := correlate.OVALState{EVR: strings.TrimSpace(s.EVR.Value), Operation: s.EVR.Operation}
 			if name == "uname_state" {
-				state.Value = strings.TrimSpace(s.Release.Value)
-				state.Operation = s.Release.Operation
+				for _, child := range s.Children {
+					state.UnameFields = append(state.UnameFields, correlate.OVALUnameField{Name: child.XMLName.Local, Operation: child.Operation, Value: strings.TrimSpace(child.Value)})
+				}
 			}
 			if name == "variable_state" {
 				state.Value = strings.TrimSpace(s.Value.Value)
