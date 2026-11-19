@@ -23,7 +23,7 @@ https://security-metadata.canonical.com/oval/com.ubuntu.noble.cve.oval.xml.bz2,
 captured 2026-11-19; Last-Modified: Wed, 18 Nov 2026 21:36:01 GMT.
 It contains definitions 100, 200224390000000, 2006100020000000,
 2020123510000000, 2020123520000000, 2020244900000000, and 2021474880000000, with their
-referenced elements.
+referenced elements, including the kernel local variable.
 
 The `synthetic-*.xml` files contain hypothetical OVAL cases.
 

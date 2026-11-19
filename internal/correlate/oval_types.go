@@ -1,12 +1,13 @@
 package correlate
 
 type OVALModel struct {
-	Codename    string
-	Definitions map[string]*OVALDefinition
-	Tests       map[string]OVALTest
-	Objects     map[string]OVALObject
-	States      map[string]OVALState
-	Variables   map[string][]string
+	Codename       string
+	Definitions    map[string]*OVALDefinition
+	Tests          map[string]OVALTest
+	Objects        map[string]OVALObject
+	States         map[string]OVALState
+	Variables      map[string][]string
+	LocalVariables map[string]OVALLocalVariable
 }
 type OVALDefinition struct {
 	ID, Class, Priority, PublicDate string
@@ -23,5 +24,9 @@ type OVALTest struct {
 	Kind, Check, CheckExistence, ObjectRef string
 	StateRefs                              []string
 }
-type OVALObject struct{ Name, VarRef string }
-type OVALState struct{ EVR, Operation, Value string }
+type OVALObject struct{ Kind, Name, VarRef string }
+type OVALState struct{ EVR, Operation, Value, Datatype string }
+type OVALLocalVariable struct {
+	Literal, Pattern, ObjectRef, ItemField, Datatype string
+	Supported                                        bool
+}
