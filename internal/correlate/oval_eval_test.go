@@ -16,7 +16,7 @@ func TestOVALEvaluation(t *testing.T) {
 		node *OVALNode
 		want ovalTruth
 	}{
-		{"less than", leaf, ovalTrue}, {"negate", &OVALNode{Kind: "criterion", TestRef: "pkg", Negate: true}, ovalFalse}, {"unsupported", &OVALNode{Kind: "criterion", TestRef: "unsupported"}, ovalUnknown}, {"cycle", &OVALNode{Kind: "extend_definition", DefRef: "cycle"}, ovalUnknown}, {"or true", &OVALNode{Kind: "criteria", Operator: "OR", Children: []*OVALNode{leaf, {Kind: "criterion", TestRef: "unsupported"}}}, ovalTrue}, {"and unknown", &OVALNode{Kind: "criteria", Children: []*OVALNode{leaf, {Kind: "criterion", TestRef: "unsupported"}}}, ovalUnknown},
+		{"less than", leaf, ovalTrue}, {"negate", &OVALNode{Kind: "criterion", TestRef: "pkg", Negate: true}, ovalFalse}, {"unsupported", &OVALNode{Kind: "criterion", TestRef: "unsupported"}, ovalUnknown}, {"negated unknown", &OVALNode{Kind: "criterion", TestRef: "unsupported", Negate: true}, ovalUnknown}, {"negated false", &OVALNode{Kind: "criteria", Operator: "OR", Negate: true}, ovalTrue}, {"cycle", &OVALNode{Kind: "extend_definition", DefRef: "cycle"}, ovalUnknown}, {"or true", &OVALNode{Kind: "criteria", Operator: "OR", Children: []*OVALNode{leaf, {Kind: "criterion", TestRef: "unsupported"}}}, ovalTrue}, {"and unknown", &OVALNode{Kind: "criteria", Children: []*OVALNode{leaf, {Kind: "criterion", TestRef: "unsupported"}}}, ovalUnknown},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
