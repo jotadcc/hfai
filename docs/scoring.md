@@ -1,0 +1,250 @@
+# HFAI — Scoring specification
+
+Status: planning document for Issue #3 / implementation target for Issue
+#8 (formula) and #9 (terminal rendering of it). The formula below is
+**deterministic**: the same `[]Finding` always produces the same score.
+All worked examples use clearly synthetic inputs — they are not
+measurements, and the numeric constants in the formula are proposals to
+validate during #8, not settled by prior research.
+
+## Inputs (v0.1.0)
+
+| Input | Source | Notes |
+|---|---|---|
+| Canonical priority (`negligible`/`low`/`medium`/`high`/`critical`) | CVE Tracker/OSV, see `docs/data-sources.md` | Primary severity signal |
+| CISA KEV flag | `docs/data-sources.md` §CISA KEV | Actively-exploited, boolean |
+| NVD CVSS base score | `docs/data-sources.md` §NVD | Fallback severity signal only when Canonical priority is unassessed |
+| Fix availability / ESM-Pro gating | `internal/correlate` remediation check | Never used to lower risk, only to adjust effective-risk multiplier (see below) |
+| Running kernel / reboot-required | `internal/system` | Pending-reboot is a small multiplier + its own flag |
+| FIRST EPSS | — | **Not used in v0.1.0.** Explicitly deferred; wire-up is future work |
+
+## Exposure states feed the formula, never a 2-value bool
+
+Only non-`NOT_EXPOSED` findings contribute points:
+`VULNERABLE_FIX_AVAILABLE`, `VULNERABLE_NO_FIX`, `VULNERABLE_DEFERRED`,
+`IGNORED_NO_FIX`, `PENDING`, `UNKNOWN`. See `docs/architecture.md` for the
+full state definitions. `NOT_EXPOSED` findings contribute 0 and are not
+listed in the "why this score" explain output (they may be shown in a
+verbose/`--verbose` listing later, out of scope here).
+
+## Formula
+
+### Step 1 — per-finding base points
+
+| Canonical priority | Base |
+|---|---|
+| `critical` | 55 |
+| `high` | 35 |
+| `medium` | 15 |
+| `low` | 5 |
+| `negligible` | 2 |
+
+If Canonical priority is missing, fall back to NVD CVSS base score:
+
+| CVSS base score | Base |
+|---|---|
+| 9.0 – 10.0 | 55 |
+| 7.0 – 8.9 | 35 |
+| 4.0 – 6.9 | 15 |
+| 0.1 – 3.9 | 5 |
+
+If **neither** priority nor CVSS is available: base = **10** (the
+"uncertainty floor" — see §Uncertainty never means clean). This is a
+floor, not a zero: an unassessable finding always counts as something.
+
+If `Exposure == UNKNOWN` (needs-triage, unparsable version, unrecognized
+status, or any other fail-closed case) but priority or CVSS **is**
+available (the CVE's published severity is known even though this host's
+exposure to it could not be resolved): base = **max(the priority/CVSS base
+above, 10)**. Uncertainty about exposure never lowers a known severity —
+it can only raise an unassessable finding up to the floor, never pull a
+known-critical finding down to it.
+
+### Step 2 — modifiers (multiplicative on base)
+
+| Condition | Multiplier |
+|---|---|
+| `KnownExploited == true` (CISA KEV) | × 2.0 |
+| `KnownExploited == nil` or `false` | × 1.0 (no effect — absence of a KEV flag is never treated as reassuring) |
+| Remediation `AVAILABLE_APT` | × 1.0 |
+| Remediation `PUBLISHED_NOT_ENABLED` | × 1.1 |
+| Remediation `REQUIRES_PRO` | × 1.15 |
+| Remediation `NO_VERIFIED_PATH` | × 1.15 |
+| Remediation `UNKNOWN` | × 1.0 (neutral — don't guess) |
+| Kernel fix installed but not yet running (reboot pending) | × 1.05, plus its own "reboot required" flag |
+
+Multipliers compose in the order listed (KEV, then remediation, then
+reboot). A fix being *available* never discounts risk — only its absence
+or gating (ESM/Pro, not-enabled, no path) adds risk, and ease of fixing is
+never read as "safer right now."
+
+### Step 3 — per-finding cap
+
+Clip the modified value to **[0, 60]**. No single finding, however severe,
+can alone exceed 60 raw points — saturation across *many* findings (step
+4) and the KEV floor (step 6) are what reach the top of the scale.
+
+### Step 4 — diminishing returns across findings
+
+Sort all capped per-finding contributions descending. Weight the top 5 by
+rank, then apply a capped tail term for everything beyond:
+
+```
+rankWeights = [1.0, 0.7, 0.5, 0.35, 0.25]
+top5        = Σ (contribution[i] * rankWeights[i]) for i in 0..4 (missing ranks contribute 0)
+tail        = min(0.15 * Σ contribution[i] for i >= 5, 15)
+total       = top5 + tail
+```
+
+The tail term is capped at 15 regardless of how many low-weight findings
+exist, so volume alone cannot drive the score up without bound.
+
+### Step 5 — clamp
+
+`raw_score = min(100, round(total))`
+
+### Step 6 — KEV floor (safety net)
+
+If **any** finding has `KnownExploited == true` and `Exposure` is one of
+`VULNERABLE_FIX_AVAILABLE` / `VULNERABLE_NO_FIX` / `VULNERABLE_DEFERRED` /
+`IGNORED_NO_FIX` / `PENDING` (i.e. a confirmed-exposed state, not
+`UNKNOWN`):
+
+```
+final_score = max(raw_score, 85)
+```
+
+This guarantees a known-exploited, still-exposed CVE always lands in
+CRITICAL — stronger than merely "not LOW," and deliberately so.
+
+### Step 7 — level
+
+| Score | Level |
+|---|---|
+| 0 – 24 | LOW |
+| 25 – 49 | MODERATE |
+| 50 – 79 | HIGH |
+| 80 – 100 | CRITICAL |
+
+CRITICAL is intentionally the narrowest band: reaching it should require
+either several real findings compounding (step 4) or the KEV floor (step
+6), not a single moderate CVE.
+
+## Uncertainty never means clean
+
+- `UNKNOWN`, `PENDING`, and `IGNORED_NO_FIX` all contribute real,
+  non-zero points (§Step 1/2) — they are never excluded from the sum and
+  never treated as equivalent to `NOT_EXPOSED`.
+- Beside the score, HFAI always shows a **Confidence** indicator computed
+  from this scan's `resolved_ratio` (findings resolved to a state other
+  than `UNKNOWN`, divided by findings checked) and feed freshness
+  (`docs/architecture.md` §Offline cache). The conditions below are
+  checked **in order**; the first one that matches wins — they are not
+  independent ORs that could overlap:
+
+  | Order | Confidence | Condition (proposed target, not measured) |
+  |---|---|---|
+  | 1 | LOW | a primary feed (OSV, OVAL) is unavailable (stale beyond 14 days / no usable cache), **or** `resolved_ratio < 0.70` |
+  | 2 | MEDIUM | a primary feed is stale (48h – 14d), **or** `resolved_ratio < 0.90` |
+  | 3 | HIGH | none of the above: primary feeds fresh (< 48h) and `resolved_ratio ≥ 0.90` |
+
+  **Zero findings**: if a scan resolves zero findings, `resolved_ratio` is
+  `0/0` and is excluded from the ratio clauses above — Confidence is then
+  driven only by feed freshness/coverage (the feed-freshness clause in
+  rows 1–2 still applies). Zero findings is never, on its own, read as
+  HIGH confidence: absence of findings is not evidence of coverage, and a
+  scan with no confirmed primary-feed coverage stays at MEDIUM or LOW even
+  when nothing was found.
+
+- **Freshness penalty/flag**: staleness never changes the numeric score
+  directly — the score reflects what the currently-held data says. It
+  always degrades Confidence (table above) and is always rendered as an
+  explicit flag (e.g. "data is 9 days old"). Staleness is never silent.
+
+## Explain output (illustrative, synthetic)
+
+```
+Score: 85 / 100        Level: CRITICAL        Confidence: MEDIUM (data 2d old)
+
+  "This one doesn't wait for a quiet weekend — start with the findings below."
+
+Why this score
+  CVE-XXXX-XXXX   example-pkg   VULNERABLE_NO_FIX   base 55 x KEV 2.0 x no-verified-path 1.15
+                                                      = 126.5, capped to 60, rank 1  -> 60 pts
+                                                      (known exploited: yes; KEV floor applied: 85)
+  CVE-YYYY-YYYY   other-pkg     VULNERABLE_FIX_AVAILABLE   base 5, rank 2 (x0.7)     -> 4 pts
+
+Remediation (reported separately from exposure)
+  example-pkg: no verified remediation path
+  other-pkg:   fix available via apt
+```
+
+## Worked examples (all inputs clearly synthetic)
+
+**Example 1 — single high-priority finding, fix available, no KEV.**
+base 35 (`high`) × KEV 1.0 × remediation `AVAILABLE_APT` 1.0 = 35, capped
+at 60 → 35. One finding: top5 = 35 × 1.0 = 35, tail = 0. `total` = 35.
+No KEV floor. **Score 35 → MODERATE.**
+
+**Example 2 — single critical finding, KEV = true, no verified remediation.**
+base 55 (`critical`) × KEV 2.0 = 110 × remediation `NO_VERIFIED_PATH` 1.15
+= 126.5, capped at 60 → 60. One finding: top5 = 60 × 1.0 = 60, tail = 0.
+`raw_score` = 60. KEV floor: `final_score` = max(60, 85) = **85 → CRITICAL.**
+
+**Example 3 — flood of 12 low-priority findings, fix available, no KEV.**
+Each: base 5 × 1.0 × 1.0 = 5, capped → 5. Sorted (all equal): top5 =
+5 × (1.0+0.7+0.5+0.35+0.25) = 5 × 2.8 = 14. Remaining 7 findings sum =
+7 × 5 = 35; tail = min(0.15 × 35, 15) = min(5.25, 15) = 5.25. `total` =
+14 + 5.25 = 19.25 → round → 19. No KEV. **Score 19 → LOW.** (With the tail
+capped at 15, any number of same-priority-5 findings with no modifiers
+tops out at 14 + 15 = 29 — solidly within MODERATE, never CRITICAL.)
+
+**Example 4 — three UNKNOWN findings, nothing else known.**
+Each: base 10 (uncertainty floor) × KEV 1.0 (not flagged) × remediation
+`UNKNOWN` 1.0 = 10, capped → 10. Three findings: top5 = 10 × (1.0+0.7+0.5)
+= 10 × 2.2 = 22, tail = 0 (no rank ≥ 6). `total` = 22. **Score 22 → LOW**,
+with **Confidence: LOW** (resolved_ratio = 0/3). The score is non-zero and
+the confidence flag makes the uncertainty visible — it is never reported
+as a clean LOW with no caveat.
+
+**Example 5 — total assessment failure.** No feed source reachable and no
+usable cache for any of them (`docs/architecture.md` §Total failure).
+`ScoreResult.Unavailable = true`; no numeric score is produced at all.
+
+## Verdict and output language rule
+
+**No profanity or insults, censored or not, in any verdict line, score
+output, test, fixture, or share-card text** — this includes "softened"
+forms like `f#ck`, `sh*t`, or similar, not just unredacted slurs/profanity.
+The product name (`HFAI` / "How F#cked Am I?") stays as the name; it is
+never reused as a word inside a verdict or output string. Humor should be
+dry/witty, never mocking the user or any group. Issues #8, #9, and #10
+must each include a test that checks verdict/output strings against a
+small denylist (see `docs/backlog.md` acceptance criteria).
+
+## Verdict lines
+
+| Level | Line |
+|---|---|
+| LOW | "Low band for this scan — not a clean bill of health. Skim the findings below, especially anything still unresolved." |
+| MODERATE | "Nothing's on fire, but the findings below are worth a look before they compound." |
+| HIGH | "There's a real gap between you and 'fine.' Worth reading the findings below today." |
+| CRITICAL | "This one doesn't wait for a quiet weekend — start with the findings below." |
+| Could not assess | "HFAI couldn't get a clear picture this time — that's not good news, it's no news. Check your network and cache and try again." |
+
+## What the score is not
+
+- **Not a guarantee, and not "no exposure."** LOW is a score band, not an
+  absence of findings — a scan can land in LOW with real findings still
+  present (e.g. several `UNKNOWN` findings, see Example 4), so a low score
+  must still be read alongside Confidence and the findings list. It never
+  means the host is safe from everything, including unknown/zero-day
+  issues, misconfiguration, or non-dpkg software (snaps, containers,
+  manually built binaries).
+- **Not a compliance rating.** It has no relationship to CIS, PCI-DSS,
+  SOC 2, or any other audit framework.
+- **Not a vulnerability count.** It is a weighted, capped, deterministic
+  function of the findings HFAI has — two hosts with the same number of
+  CVEs can get different scores, and that is by design.
+- **A snapshot, not a forecast.** It reflects Canonical's published data
+  at scan time, which can lag or be revised (`docs/feasibility.md` §Risks).
