@@ -81,6 +81,30 @@ func Correlate(inv inventory.Inventory, feeds FeedSet) Result {
 		}
 	}
 
+	if feeds.OVALModel != nil {
+		for cve, candidates := range feeds.OVALModel.kernelCandidates(inv) {
+			// Merge kernel evidence with any existing package finding conservatively.
+			idx := -1
+			for i := range res.Findings {
+				f := res.Findings[i]
+				if f.CVE == cve && f.SourcePackage == kernelSrc && f.InstalledVersion == kernelVer {
+					idx = i
+					break
+				}
+			}
+			if idx >= 0 {
+				f := res.Findings[idx]
+				candidates = append(candidates, candidate{adv: Advisory{CVE: cve, Source: f.Source, FixedVersion: f.FixedVersion, Priority: f.Priority, CVSSBaseScore: f.CVSSBaseScore, DisclosureDate: f.DisclosureDate}, cls: classification{state: f.Exposure, detail: f.ExposureDetail}})
+			}
+			f := mergeCandidates(cve, kernelSrc, kernelVer, candidates, feeds)
+			annotateRunningKernel(&f, inv, feeds)
+			if idx >= 0 {
+				res.Findings[idx] = f
+			} else {
+				res.Findings = append(res.Findings, f)
+			}
+		}
+	}
 	res.Findings = append(res.Findings, kernelFindings(inv, feeds)...)
 
 	sort.SliceStable(res.Findings, func(i, j int) bool {

@@ -2,6 +2,7 @@ package correlate
 
 import (
 	"github.com/jotadcc/hfai/internal/inventory"
+	"regexp"
 	"strings"
 )
 
@@ -76,7 +77,14 @@ func (m *OVALModel) eval(n *OVALNode, inv inventory.Inventory, seen map[string]b
 		delete(seen, n.DefRef)
 	case "criterion":
 		t, ok := m.Tests[n.TestRef]
-		if !ok || t.Kind != "dpkginfo_test" {
+		if !ok {
+			break
+		}
+		if t.Kind == "uname_test" || t.Kind == "variable_test" {
+			v = m.evalKernelTest(t, inv)
+			break
+		}
+		if t.Kind != "dpkginfo_test" {
 			break
 		}
 		o, ok := m.Objects[t.ObjectRef]
@@ -166,12 +174,20 @@ func (m *OVALModel) eval(n *OVALNode, inv inventory.Inventory, seen map[string]b
 func (m *OVALModel) advisories(inv inventory.Inventory) (map[string][]Advisory, []CoverageGap) {
 	out := map[string][]Advisory{}
 	var gaps []CoverageGap
+	kernelGap := false
 	for _, d := range m.Definitions {
 		if d.Class != "vulnerability" {
 			continue
 		}
 		if len(d.CVEs) == 0 {
 			gaps = append(gaps, CoverageGap{Source: "oval", Reason: "definition has no CVE " + d.ID})
+			continue
+		}
+		if m.kernelOnly(d.Criteria) {
+			v := m.eval(d.Criteria, inv, map[string]bool{}, 0)
+			if v != ovalFalse && (inv.Kernel.ResolvedSourcePackage == "" || inv.Kernel.ResolvedSourceVersion == "") {
+				kernelGap = true
+			}
 			continue
 		}
 		attributed := false
@@ -265,5 +281,131 @@ func (m *OVALModel) advisories(inv inventory.Inventory) (map[string][]Advisory, 
 			gaps = append(gaps, CoverageGap{Source: "oval", Reason: "unattributed unknown definition " + d.ID})
 		}
 	}
+	if kernelGap {
+		gaps = append(gaps, CoverageGap{Source: "oval", Reason: "kernel not resolved"})
+	}
 	return out, gaps
+}
+
+var kernelReleasePattern = regexp.MustCompile(`^[0-9][0-9.]*-[0-9]+[-\w]+$`)
+
+func (m *OVALModel) evalKernelTest(t OVALTest, inv inventory.Inventory) ovalTruth {
+	if !kernelReleasePattern.MatchString(inv.Kernel.Running) || len(t.StateRefs) != 1 || (t.Check != "" && t.Check != "at least one" && t.Check != "all") || (t.CheckExistence != "" && t.CheckExistence != "at_least_one_exists" && t.CheckExistence != "at least one exists" && t.CheckExistence != "all_exist" && t.CheckExistence != "all exist") {
+		return ovalUnknown
+	}
+	o, ok := m.Objects[t.ObjectRef]
+	if !ok {
+		return ovalUnknown
+	}
+	s, ok := m.States[t.StateRefs[0]]
+	if !ok {
+		return ovalUnknown
+	}
+	if t.Kind == "uname_test" {
+		if o.Kind != "uname_object" || s.Operation != "pattern match" {
+			return ovalUnknown
+		}
+		re, err := regexp.Compile(s.Value)
+		if err != nil {
+			return ovalUnknown
+		}
+		if re.MatchString(inv.Kernel.Running) {
+			return ovalTrue
+		}
+		return ovalFalse
+	}
+	if o.Kind != "variable_object" || s.Operation != "less than" || s.Datatype != "debian_evr_string" {
+		return ovalUnknown
+	}
+	lv, ok := m.LocalVariables[o.VarRef]
+	if !ok || !lv.Supported || lv.Datatype != "debian_evr_string" || lv.ItemField != "os_release" || m.Objects[lv.ObjectRef].Kind != "uname_object" {
+		return ovalUnknown
+	}
+	re, err := regexp.Compile(lv.Pattern)
+	if err != nil || re.NumSubexp() != 1 {
+		return ovalUnknown
+	}
+	match := re.FindStringSubmatch(inv.Kernel.Running)
+	if len(match) != 2 || match[1] == "" {
+		return ovalUnknown
+	}
+	cmp, err := compareVersions(lv.Literal+match[1], s.Value)
+	if err != nil {
+		return ovalUnknown
+	}
+	if cmp < 0 {
+		return ovalTrue
+	}
+	return ovalFalse
+}
+
+// kernelOnly excludes mixed package definitions from kernel attribution.
+func (m *OVALModel) kernelOnly(n *OVALNode) bool {
+	found, other := false, false
+	var walk func(*OVALNode)
+	walk = func(n *OVALNode) {
+		if n == nil {
+			return
+		}
+		if n.Kind == "criterion" {
+			t, ok := m.Tests[n.TestRef]
+			if !ok {
+				other = true
+			} else if t.Kind == "uname_test" || t.Kind == "variable_test" {
+				found = true
+			} else {
+				other = true
+			}
+		}
+		for _, c := range n.Children {
+			walk(c)
+		}
+	}
+	walk(n)
+	return found && !other
+}
+
+func (m *OVALModel) kernelCandidates(inv inventory.Inventory) map[string][]candidate {
+	out := map[string][]candidate{}
+	if inv.Kernel.ResolvedSourcePackage == "" || inv.Kernel.ResolvedSourceVersion == "" {
+		return out
+	}
+	for _, d := range m.Definitions {
+		if d.Class != "vulnerability" || !m.kernelOnly(d.Criteria) {
+			continue
+		}
+		v := m.eval(d.Criteria, inv, map[string]bool{}, 0)
+		if v == ovalFalse {
+			continue
+		}
+		cls := classification{state: Unknown, detail: "kernel criteria could not be evaluated"}
+		if v == ovalTrue {
+			cls = classification{state: VulnerableNoFix, detail: "running kernel matches affected flavor"}
+			var walk func(*OVALNode)
+			walk = func(n *OVALNode) {
+				if n == nil || m.eval(n, inv, map[string]bool{}, 0) != ovalTrue {
+					return
+				}
+				if n.Kind == "criterion" {
+					t := m.Tests[n.TestRef]
+					if t.Kind == "variable_test" && m.eval(n, inv, map[string]bool{}, 0) == ovalTrue && len(t.StateRefs) == 1 { // The threshold is an ABI version, not a source package fixed version.
+						cls = classification{state: VulnerableFixAvailable, detail: "running kernel ABI is below " + m.States[t.StateRefs[0]].Value}
+					}
+				}
+				for _, c := range n.Children {
+					walk(c)
+				}
+			}
+			walk(d.Criteria)
+		}
+		for _, cve := range d.CVEs {
+			a := Advisory{CVE: cve, Source: "oval", Priority: d.Priority, CVSSBaseScore: d.CVSS}
+			if d.PublicDate != "" {
+				date := d.PublicDate
+				a.DisclosureDate = &date
+			}
+			out[cve] = append(out[cve], candidate{adv: a, cls: cls})
+		}
+	}
+	return out
 }

@@ -17,6 +17,10 @@ func ParseOVALBzip2(r io.Reader, codename string) (*correlate.OVALModel, error) 
 
 type ovalNode struct {
 	XMLName       xml.Name
+	Value         string     `xml:",chardata"`
+	Pattern       string     `xml:"pattern,attr"`
+	ObjectRef     string     `xml:"object_ref,attr"`
+	ItemField     string     `xml:"item_field,attr"`
 	Operator      string     `xml:"operator,attr"`
 	Negate        bool       `xml:"negate,attr"`
 	TestRef       string     `xml:"test_ref,attr"`
@@ -33,7 +37,7 @@ func convertNode(n ovalNode) *correlate.OVALNode {
 	return out
 }
 func parseOVAL(r io.Reader, codename string) (*correlate.OVALModel, error) {
-	m := &correlate.OVALModel{Codename: codename, Definitions: map[string]*correlate.OVALDefinition{}, Tests: map[string]correlate.OVALTest{}, Objects: map[string]correlate.OVALObject{}, States: map[string]correlate.OVALState{}, Variables: map[string][]string{}}
+	m := &correlate.OVALModel{Codename: codename, Definitions: map[string]*correlate.OVALDefinition{}, Tests: map[string]correlate.OVALTest{}, Objects: map[string]correlate.OVALObject{}, States: map[string]correlate.OVALState{}, Variables: map[string][]string{}, LocalVariables: map[string]correlate.OVALLocalVariable{}}
 	dec := xml.NewDecoder(r)
 	for {
 		tok, err := dec.Token()
@@ -108,8 +112,9 @@ func parseOVAL(r io.Reader, codename string) (*correlate.OVALModel, error) {
 			m.Tests[t.ID] = v
 		case strings.HasSuffix(name, "_object"):
 			var o struct {
-				ID   string `xml:"id,attr"`
-				Name struct {
+				ID     string `xml:"id,attr"`
+				VarRef string `xml:"var_ref"`
+				Name   struct {
 					VarRef string `xml:"var_ref,attr"`
 					Value  string `xml:",chardata"`
 				} `xml:"name"`
@@ -117,10 +122,24 @@ func parseOVAL(r io.Reader, codename string) (*correlate.OVALModel, error) {
 			if err := dec.DecodeElement(&o, &se); err != nil {
 				return nil, fmt.Errorf("feeds: decode OVAL object: %w", err)
 			}
-			m.Objects[o.ID] = correlate.OVALObject{Name: strings.TrimSpace(o.Name.Value), VarRef: o.Name.VarRef}
+			m.Objects[o.ID] = correlate.OVALObject{Kind: name, Name: strings.TrimSpace(o.Name.Value), VarRef: func() string {
+				if o.VarRef != "" {
+					return strings.TrimSpace(o.VarRef)
+				}
+				return o.Name.VarRef
+			}()}
 		case strings.HasSuffix(name, "_state"):
 			var s struct {
-				ID  string `xml:"id,attr"`
+				ID      string `xml:"id,attr"`
+				Release struct {
+					Operation string `xml:"operation,attr"`
+					Value     string `xml:",chardata"`
+				} `xml:"os_release"`
+				Value struct {
+					Operation string `xml:"operation,attr"`
+					Datatype  string `xml:"datatype,attr"`
+					Value     string `xml:",chardata"`
+				} `xml:"value"`
 				EVR struct {
 					Operation string `xml:"operation,attr"`
 					Value     string `xml:",chardata"`
@@ -129,7 +148,38 @@ func parseOVAL(r io.Reader, codename string) (*correlate.OVALModel, error) {
 			if err := dec.DecodeElement(&s, &se); err != nil {
 				return nil, fmt.Errorf("feeds: decode OVAL state: %w", err)
 			}
-			m.States[s.ID] = correlate.OVALState{EVR: strings.TrimSpace(s.EVR.Value), Operation: s.EVR.Operation}
+			state := correlate.OVALState{EVR: strings.TrimSpace(s.EVR.Value), Operation: s.EVR.Operation}
+			if name == "uname_state" {
+				state.Value = strings.TrimSpace(s.Release.Value)
+				state.Operation = s.Release.Operation
+			}
+			if name == "variable_state" {
+				state.Value = strings.TrimSpace(s.Value.Value)
+				state.Operation = s.Value.Operation
+				state.Datatype = s.Value.Datatype
+			}
+			m.States[s.ID] = state
+		case name == "local_variable":
+			var v struct {
+				ID       string     `xml:"id,attr"`
+				Datatype string     `xml:"datatype,attr"`
+				Children []ovalNode `xml:",any"`
+			}
+			if err := dec.DecodeElement(&v, &se); err != nil {
+				return nil, fmt.Errorf("feeds: decode OVAL local variable: %w", err)
+			}
+			lv := correlate.OVALLocalVariable{Datatype: v.Datatype}
+			if len(v.Children) == 1 && v.Children[0].XMLName.Local == "concat" && len(v.Children[0].Children) == 2 {
+				a, b := v.Children[0].Children[0], v.Children[0].Children[1]
+				if a.XMLName.Local == "literal_component" && b.XMLName.Local == "regex_capture" && len(b.Children) == 1 && b.Children[0].XMLName.Local == "object_component" {
+					lv.Literal = a.Value
+					lv.Pattern = b.Pattern
+					lv.ObjectRef = b.Children[0].ObjectRef
+					lv.ItemField = b.Children[0].ItemField
+					lv.Supported = true
+				}
+			}
+			m.LocalVariables[v.ID] = lv
 		case strings.HasSuffix(name, "_variable"):
 			var v struct {
 				ID     string   `xml:"id,attr"`
