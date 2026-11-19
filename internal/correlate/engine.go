@@ -1,0 +1,386 @@
+package correlate
+
+import (
+	"github.com/jotadcc/hfai/internal/dpkg"
+	"github.com/jotadcc/hfai/internal/inventory"
+
+	"fmt"
+	"sort"
+	"strings"
+)
+
+// Correlate turns an inventory.Inventory and a normalized FeedSet into a Result. It
+// never collapses an uncertain or still-vulnerable state into "clean":
+// unparsable versions and unrecognized statuses fail closed to UNKNOWN, a
+// primary feed outage is recorded as a CoverageGap, and a total primary
+// outage leaves Result.Assessable false so a caller cannot read it as clean.
+//
+// Exposure and remediation are kept strictly separate: Remediation is always
+// computed as its own field from Launchpad/host-repository evidence and OSV
+// ESM signals, never inferred from the exposure state alone.
+func Correlate(inv inventory.Inventory, feeds FeedSet) Result {
+	res := Result{Freshness: feeds.Freshness}
+
+	// Primary-feed coverage gaps. A primary feed that is unavailable with no
+	// usable cache means some package's exposure was never learned, so it is
+	// recorded explicitly rather than silently scoring the covered subset.
+	if !feeds.OSV.Available {
+		res.Coverage = append(res.Coverage, CoverageGap{Source: "osv", Reason: reasonOr(feeds.OSV.Reason, "unavailable, no usable cache")})
+	}
+	if !feeds.OVAL.Available {
+		res.Coverage = append(res.Coverage, CoverageGap{Source: "oval", Reason: reasonOr(feeds.OVAL.Reason, "unavailable, no usable cache")})
+	}
+	// Total primary outage: nothing established exposure, so the scan could
+	// not assess. A single available primary still yields an assessable (if
+	// coverage-gapped) result.
+	res.Assessable = feeds.OSV.Available && feeds.OVAL.Available
+	for _, p := range inv.Packages {
+		if p.SourcePackage == "" || p.SourceVersion == "" {
+			res.Coverage = append(res.Coverage, CoverageGap{Source: "inventory", Reason: "unresolved source for " + p.BinaryPackage})
+			res.Assessable = false
+		}
+	}
+
+	kernelSrc := inv.Kernel.ResolvedSourcePackage
+	kernelVer := inv.Kernel.ResolvedSourceVersion
+	kernelKnown := kernelSrc != "" && kernelVer != ""
+
+	for _, sv := range distinctSourceVersions(inv.Packages) {
+		advisories := append([]Advisory(nil), feeds.Advisories[sv.pkg]...)
+		for _, p := range inv.Packages {
+			if p.SourcePackage != sv.pkg || p.SourceVersion != sv.ver {
+				continue
+			}
+			for _, a := range feeds.Advisories[p.BinaryPackage] {
+				if a.BinaryPackage == p.BinaryPackage {
+					a.SourcePackage = sv.pkg
+					a.BinaryVersion = p.BinaryVersion
+					advisories = append(advisories, a)
+				}
+			}
+		}
+		if len(advisories) == 0 {
+			continue
+		}
+		isRunningKernel := kernelKnown && sv.pkg == kernelSrc && sv.ver == kernelVer
+		for _, f := range findingsForPackage(sv.pkg, sv.ver, advisories, feeds) {
+			if isRunningKernel {
+				annotateRunningKernel(&f, inv, feeds)
+			}
+			res.Findings = append(res.Findings, f)
+		}
+	}
+
+	res.Findings = append(res.Findings, kernelFindings(inv, feeds)...)
+
+	sort.SliceStable(res.Findings, func(i, j int) bool {
+		a, b := res.Findings[i], res.Findings[j]
+		if a.CVE != b.CVE {
+			return a.CVE < b.CVE
+		}
+		if a.SourcePackage != b.SourcePackage {
+			return a.SourcePackage < b.SourcePackage
+		}
+		return a.InstalledVersion < b.InstalledVersion
+	})
+	return res
+}
+
+func reasonOr(reason, fallback string) string {
+	if strings.TrimSpace(reason) != "" {
+		return reason
+	}
+	return fallback
+}
+
+type sourceVersion struct{ pkg, ver string }
+
+// distinctSourceVersions preserves every distinct installed (source package,
+// source version) pair in first-seen order — a host can legitimately carry
+// several versions of one source package (e.g. multiple kernel ABIs), and
+// each is evaluated separately.
+func distinctSourceVersions(pkgs []dpkg.ResolvedPackage) []sourceVersion {
+	seen := make(map[sourceVersion]bool)
+	var out []sourceVersion
+	for _, p := range pkgs {
+		if p.SourcePackage == "" || p.SourceVersion == "" {
+			continue
+		}
+		key := sourceVersion{pkg: p.SourcePackage, ver: p.SourceVersion}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, key)
+	}
+	return out
+}
+
+// findingsForPackage classifies every advisory for one installed
+// (source package, version) pair, then dedupes across sources per CVE.
+func findingsForPackage(pkg, installed string, advisories []Advisory, feeds FeedSet) []Finding {
+	byCVE := make(map[string][]candidate)
+	var order []string
+	for _, adv := range advisories {
+		if adv.SourcePackage != "" && adv.SourcePackage != pkg {
+			continue
+		}
+		version := installed
+		if adv.BinaryPackage != "" {
+			if adv.BinaryVersion == "" {
+				continue
+			}
+			version = adv.BinaryVersion
+		}
+		cls := classify(adv.Status, adv.FixedVersion, version)
+		if adv.Source == "osv" && adv.Ranges != nil {
+			cls = classifyOSVRanges(adv.Ranges, version)
+		}
+		c := candidate{adv: adv, cls: cls}
+		if _, ok := byCVE[adv.CVE]; !ok {
+			order = append(order, adv.CVE)
+		}
+		byCVE[adv.CVE] = append(byCVE[adv.CVE], c)
+	}
+
+	var out []Finding
+	for _, cve := range order {
+		out = append(out, mergeCandidates(cve, pkg, installed, byCVE[cve], feeds))
+	}
+	return out
+}
+
+type candidate struct {
+	adv Advisory
+	cls classification
+}
+
+// conservativeRank orders exposure states from least conservative (0) to
+// most conservative. On a cross-source conflict the highest rank wins, so a
+// clean NOT_EXPOSED can never override a non-clean reading, and a concrete
+// exposed state outranks UNKNOWN.
+func conservativeRank(s ExposureState) int {
+	switch s {
+	case NotExposed:
+		return 0
+	case Unknown:
+		return 1
+	case VulnerableFixAvailable:
+		return 2
+	case Pending:
+		return 3
+	case VulnerableDeferred:
+		return 4
+	case IgnoredNoFix:
+		return 5
+	case VulnerableNoFix:
+		return 6
+	default:
+		return 1
+	}
+}
+
+// mergeCandidates dedupes the candidate findings for one (CVE, source
+// package, installed version) across OSV/OVAL/tracker. The most conservative
+// state wins; any disagreement is recorded in ExposureDetail.
+func mergeCandidates(cve, pkg, installed string, cands []candidate, feeds FeedSet) Finding {
+	best := cands[0]
+	conflict := false
+	for _, c := range cands[1:] {
+		if c.cls.state != best.cls.state {
+			conflict = true
+		}
+		if conservativeRank(c.cls.state) > conservativeRank(best.cls.state) {
+			best = c
+		}
+	}
+
+	f := Finding{
+		CVE:              cve,
+		SourcePackage:    pkg,
+		InstalledVersion: installed,
+		FixedVersion:     pickFixedVersion(best, cands),
+		Exposure:         best.cls.state,
+		ExposureDetail:   best.cls.detail,
+		Priority:         pickPriority(cands),
+		Source:           joinSources(cands),
+		DisclosureDate:   pickDisclosure(cands),
+	}
+
+	if conflict {
+		f.Annotations = append(f.Annotations, conflictDetail("", cands))
+	}
+
+	// Enrichment that is authoritative regardless of the originating feed.
+	if feeds.NVD != nil {
+		if score, ok := feeds.NVD[cve]; ok {
+			s := score
+			f.CVSSBaseScore = &s
+		}
+	}
+	if f.CVSSBaseScore == nil {
+		f.CVSSBaseScore = pickCVSS(cands)
+	}
+	if feeds.KEV != nil {
+		v := feeds.KEV[cve] // present => true, absent => false (checked, not exploited)
+		f.KnownExploited = &v
+	}
+
+	f.Remediation = remediationFor(f.Exposure, f.FixedVersion, cands, feeds.Remediation[pkg])
+	return f
+}
+
+func pickFixedVersion(best candidate, cands []candidate) string {
+	if best.adv.FixedVersion != "" {
+		return best.adv.FixedVersion
+	}
+	for _, c := range cands {
+		if c.adv.FixedVersion != "" {
+			return c.adv.FixedVersion
+		}
+	}
+	return ""
+}
+
+// pickPriority prefers a Canonical priority from the richer sources first
+// (CVE Tracker, then OSV, then OVAL), falling back to any non-empty value.
+func pickPriority(cands []candidate) string {
+	for _, pref := range []string{"cve-tracker", "osv", "oval"} {
+		for _, c := range cands {
+			if c.adv.Source == pref && c.adv.Priority != "" {
+				return c.adv.Priority
+			}
+		}
+	}
+	for _, c := range cands {
+		if c.adv.Priority != "" {
+			return c.adv.Priority
+		}
+	}
+	return ""
+}
+
+func pickDisclosure(cands []candidate) *string {
+	for _, c := range cands {
+		if c.adv.DisclosureDate != nil {
+			d := *c.adv.DisclosureDate
+			return &d
+		}
+	}
+	return nil
+}
+
+func pickCVSS(cands []candidate) *float64 {
+	for _, c := range cands {
+		if c.adv.CVSSBaseScore != nil {
+			s := *c.adv.CVSSBaseScore
+			return &s
+		}
+	}
+	return nil
+}
+
+func joinSources(cands []candidate) string {
+	seen := make(map[string]bool)
+	var srcs []string
+	for _, c := range cands {
+		if c.adv.Source == "" || seen[c.adv.Source] {
+			continue
+		}
+		seen[c.adv.Source] = true
+		srcs = append(srcs, c.adv.Source)
+	}
+	sort.Strings(srcs)
+	return strings.Join(srcs, "+")
+}
+
+func conflictDetail(winningDetail string, cands []candidate) string {
+	var parts []string
+	for _, c := range cands {
+		parts = append(parts, fmt.Sprintf("%s=%s", c.adv.Source, c.cls.state))
+	}
+	sort.Strings(parts)
+	base := "cross-source conflict, kept most conservative"
+	if winningDetail != "" {
+		base = winningDetail + "; " + base
+	}
+	return base + " (" + strings.Join(parts, ", ") + ")"
+}
+
+// remediationFor computes the host-specific remediation status as a field
+// separate from exposure. It never claims a fix is published or enabled
+// without evidence, and it reports ESM/Pro-gated fixes as REQUIRES_PRO.
+func remediationFor(state ExposureState, fixedVersion string, cands []candidate, evidence RemediationEvidence) Remediation {
+	if state == NotExposed {
+		return Remediation{Status: RemediationUnknown, Detail: "not applicable: host is not exposed"}
+	}
+
+	if esmRequired(cands) && !standardFix(cands) {
+		return Remediation{Status: RemediationRequiresPro, Detail: "fix is gated behind Ubuntu Pro/ESM per OSV ecosystem"}
+	}
+
+	if !evidence.Checked {
+		return Remediation{Status: RemediationUnknown, Detail: "remediation evidence not available; not verified on this host"}
+	}
+
+	// With no released fix version there is nothing to verify as published.
+	if fixedVersion == "" {
+		return Remediation{Status: RemediationNoVerifiedPath, Detail: "no fixed version published to verify against"}
+	}
+
+	var publishedNotEnabled bool
+	for _, p := range evidence.Published {
+		if p.Status != "Published" {
+			continue
+		}
+		cmp, err := compareVersions(p.Version, fixedVersion)
+		if err != nil || cmp < 0 {
+			continue // older than the fix, or unparsable; not a remediation path
+		}
+		if pocketEnabledByDefault(p.Pocket) {
+			return Remediation{Status: RemediationNoVerifiedPath, Detail: "publication found; host candidate not verified"}
+		}
+		publishedNotEnabled = true
+	}
+	if publishedNotEnabled {
+		return Remediation{Status: RemediationPublishedNotEnabled, Detail: "fixed version published only in a pocket not enabled by default on this host"}
+	}
+	return Remediation{Status: RemediationNoVerifiedPath, Detail: "no published fixed version found for this host's enabled pockets"}
+}
+
+// esmRequired reports whether any candidate advisory signals an Ubuntu
+// Pro/ESM-only fix via the OSV ecosystem or availability note.
+func esmRequired(cands []candidate) bool {
+	for _, c := range cands {
+		if strings.Contains(c.adv.Ecosystem, "Pro") {
+			return true
+		}
+		a := strings.ToLower(c.adv.Availability)
+		if strings.Contains(a, "ubuntu pro") || strings.Contains(a, "esm") {
+			return true
+		}
+	}
+	return false
+}
+
+// pocketEnabledByDefault treats the Release/Updates/Security pockets as
+// enabled on a standard host and Proposed/Backports as not. A precise,
+// host-specific apt-cache policy check belongs to the CLI layer; this is the
+// conservative library default.
+func pocketEnabledByDefault(pocket string) bool {
+	switch pocket {
+	case "Release", "Updates", "Security":
+		return true
+	default:
+		return false
+	}
+}
+
+func standardFix(cands []candidate) bool {
+	for _, c := range cands {
+		if c.adv.Source == "osv" && c.adv.FixedVersion != "" && !strings.Contains(c.adv.Ecosystem, "Pro") && !strings.Contains(strings.ToLower(c.adv.Availability), "esm") {
+			return true
+		}
+	}
+	return false
+}
