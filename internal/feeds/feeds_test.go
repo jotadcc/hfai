@@ -65,8 +65,8 @@ func archive(t *testing.T) []byte {
 func TestPrimaryFixturesAndOfflineFallback(t *testing.T) {
 	osv := archive(t)
 	oval := fixture(t, "feeds/oval/com.ubuntu.noble.cve.oval-excerpt-CVE-2024-11003.xml.bz2")
-	if _, err := ParseOVALBzip2(bytes.NewReader(oval), "noble"); err == nil {
-		t.Fatal("unresolved OVAL definition accepted")
+	if _, err := ParseOVALBzip2(bytes.NewReader(oval), "noble"); err != nil {
+		t.Fatalf("parse OVAL: %v", err)
 	}
 	fail := false
 	c := client(t, func(r *http.Request) (*http.Response, error) {

@@ -20,6 +20,16 @@ import (
 // ESM signals, never inferred from the exposure state alone.
 func Correlate(inv inventory.Inventory, feeds FeedSet) Result {
 	res := Result{Freshness: feeds.Freshness}
+	if feeds.OVALModel != nil {
+		merged := make(map[string][]Advisory, len(feeds.Advisories))
+		for k, v := range feeds.Advisories {
+			merged[k] = append([]Advisory(nil), v...)
+		}
+		for k, v := range feeds.OVALModel.advisories(inv) {
+			merged[k] = append(merged[k], v...)
+		}
+		feeds.Advisories = merged
+	}
 
 	// Primary-feed coverage gaps. A primary feed that is unavailable with no
 	// usable cache means some package's exposure was never learned, so it is
