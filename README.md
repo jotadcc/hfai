@@ -58,7 +58,7 @@ You get a number you can reason about and trace back to specific findings, with 
 
 HFAI is built around those problems.
 
-<p align="center"><i>Made with mate 🧉 and ❤️ from Argentina 🇦🇷</i></p>
+<p align="center"><i>Made with mate 🧉 and ❤️ from Argentina <img src="assets/flag-ar.svg" alt="Argentina flag" height="14" align="absmiddle"></i></p>
 
 ## Features
 
