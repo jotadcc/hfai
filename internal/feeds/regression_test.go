@@ -54,7 +54,7 @@ func cachedClient(t *testing.T) (*Client, *time.Time, *bool) {
 func TestRegressionBlocker2_CachedDataUsedWhenRefreshFails(t *testing.T) {
 	c, now, fail := cachedClient(t)
 	ctx := context.Background()
-	if _, _, err := c.FetchOSV(ctx, "noble"); err != nil {
+	if _, _, _, err := c.FetchOSVReport(ctx, "noble"); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := c.FetchOVAL(ctx, "noble"); err != nil {
@@ -62,7 +62,7 @@ func TestRegressionBlocker2_CachedDataUsedWhenRefreshFails(t *testing.T) {
 	}
 	*now = now.Add(72 * time.Hour)
 	*fail = true
-	a, f, err := c.FetchOSV(ctx, "noble")
+	a, _, f, err := c.FetchOSVReport(ctx, "noble")
 	if err == nil || !f.Available || !f.Stale || len(a) == 0 {
 		t.Fatalf("OSV: %d %+v %v", len(a), f, err)
 	}
