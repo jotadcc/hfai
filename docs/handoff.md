@@ -90,3 +90,61 @@ Results on 2026-11-19 (664 packages, kernel 6.8.0-147-generic):
 - **CI:** a workflow is prepared but not committed, because pushing workflow files needs a token with the `workflow` scope. It runs build, vet, gofmt and `go test -race -short`.
 - **Share card (PR #21):** merged. Follow-up design changes are still pending.
 - Before merging this branch, address open finding 1 and get an independent review of the code written in the last pass (`kernel_component.go`, `build.go` and the OSV report APIs).
+
+## Process rules
+
+- Work only on branches and pull requests. Never push to `main` and never merge; the maintainer merges.
+- Commits and PRs are authored as `jotadcc <julio.dcco@gmail.com>`.
+- Commit messages, PR text, review comments and code contain no mention of automated assistants, tool names, "generated" wording or co-author trailers.
+- Nobody reviews their own code. Critical logic (correlation, version comparison, scoring) gets an independent review before merge.
+- Every PR gets a one-line comment: `Review summary: OK to merge.` or `Review summary: needs attention — <reason>`.
+- Never print or commit secrets or `.env` files.
+- Never fabricate CVEs, versions, endpoints or patch status. Synthetic fixtures are labeled as synthetic.
+- Before opening a PR: `gofmt -l .`, `go vet ./...`, `go test -race ./...`.
+- Repetitive work goes into scripts.
+
+## Product rules
+
+- HFAI is read-only: it installs, upgrades or changes nothing on the system. It is a health triage.
+- Verdicts and all output are fully clean: no profanity, not even masked. Only the project name uses "How F#cked Am I?". Use "HFAI" in formal contexts.
+- Feed outages or unresolvable data mean "could not assess", never clean.
+
+## Design rules
+
+Share card (`internal/share`):
+- Vertical 1080x1350 (4:5), readable on a phone.
+- Soft charcoal background (about `#1E1F24`, subtle gradient allowed), never pure black.
+- Muted level colours: low `#6FCF8A`, moderate `#E3C766`, high `#E39A5C`, critical `#E36B77`. No glow, thin accents, modest number sizes.
+- Header: `hfai_` with terminal icon, and `HOW F#CKED AM I?` over `CVE SECURITY CHECK`.
+- Title: `My score`. Score as `NN / 100` with a level pill, thin progress bar, three tiles (Critical, High, Medium), verdict banner, small meta line (confidence, date, version), footer with the repo URL (plus `Example data` for fixtures).
+- Never shown: OS, distro or release version, hostname, IPs, MACs, users, paths, package names or CVE ids. `Validate` enforces this.
+- Pending proposals (not yet approved): a short card-only verdict without "below", and greyed tiles when a count is 0.
+
+Terminal output of `hfai scan` (#9):
+- Simple coloured summary: title, risk score `/100` with a level dot, Critical/High/Medium counts and the verdict, followed by the findings.
+
+## CI
+
+The workflow below was not pushed because the token lacked the `workflow` scope. Add it as `.github/workflows/ci.yml`:
+
+```yaml
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go build ./...
+      - run: go vet ./...
+      - name: Check formatting
+        run: test -z "$(gofmt -l .)"
+      - run: go test -race ./...
+```
