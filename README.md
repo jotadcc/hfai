@@ -58,6 +58,8 @@ You get a number you can reason about and trace back to specific findings, with 
 
 HFAI is built around those problems.
 
+<p align="center"><i>Made with mate 🧉 and ❤️ from Argentina 🇦🇷</i></p>
+
 ## Features
 
 > 🚧 Planned for v0.1.0. Nothing here is released yet.
