@@ -229,7 +229,7 @@ branch.
 
 ## #10 — Share: PNG renderer and local scan persistence
 
-- **Scope**: `internal/share` — 1200×630 PNG rendering with embedded
+- **Scope**: `internal/share` — vertical 1080×1350 (4:5) PNG rendering with embedded
   fonts, privacy filtering against the allow-list in
   `docs/architecture.md` §Security and privacy, local `Scan` persistence
   (for `hfai share` to reuse the last scan without a full re-scan).
@@ -237,12 +237,13 @@ branch.
   against a stubbed `Scan` fixture in parallel with #8/#9, but final
   integration depends on #8 landing.
 - **Acceptance criteria**:
-  - Output image is exactly 1200×630.
+  - Output image is exactly 1080×1350.
   - A test decodes any embedded/extracted text in the rendered image (or
     checks the pre-render string buffer handed to the font renderer) and
     asserts it contains none of: hostname, IP/MAC address, username, file
-    path, kernel version string, or any installed package name/version —
-    i.e. nothing outside the allow-list.
+    path, kernel version string, OS/distribution name or release
+    version, or any installed package name/version — i.e. nothing
+    outside the allow-list.
   - A test checks all share-card text against the output-language
     denylist.
   - Persistence round-trip: a `Scan` written to local storage and read
