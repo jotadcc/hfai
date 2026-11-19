@@ -100,25 +100,25 @@ func (c *Client) fetch(ctx context.Context, spec fetchSpec) (cache.Result, error
 // FetchOSV fetches and parses the OSV bulk tarball into advisories for the
 // release codename, keyed by source package.
 func (c *Client) FetchOSV(ctx context.Context, codename string) (map[string][]correlate.Advisory, cache.Freshness, error) {
-	res, err := c.fetch(ctx, fetchSpec{
-		source: "osv",
-		name:   "osv-all.tar.xz",
-		url:    c.OSVURL,
-		schema: schemaOSV,
-		validate: func(b []byte) error {
-			_, perr := ParseOSVAll(bytes.NewReader(b), codename)
-			return perr
-		},
-	})
+	adv, _, freshness, err := c.FetchOSVReport(ctx, codename)
+	return adv, freshness, err
+}
+
+// FetchOSVReport returns parse coverage alongside advisories and freshness.
+func (c *Client) FetchOSVReport(ctx context.Context, codename string) (map[string][]correlate.Advisory, OSVParseReport, cache.Freshness, error) {
+	res, err := c.fetch(ctx, fetchSpec{source: "osv", name: "osv-all.tar.xz", url: c.OSVURL, schema: schemaOSV, validate: func(b []byte) error {
+		_, _, err := ParseOSVAllReport(bytes.NewReader(b), codename)
+		return err
+	}})
 	if err != nil && !res.Freshness.Available {
-		return nil, res.Freshness, fmt.Errorf("feeds: OSV: %w", err)
+		return nil, OSVParseReport{}, res.Freshness, fmt.Errorf("feeds: OSV: %w", err)
 	}
 	refreshErr := err
-	adv, err := ParseOSVAll(bytes.NewReader(res.Data), codename)
+	adv, report, err := ParseOSVAllReport(bytes.NewReader(res.Data), codename)
 	if err != nil {
-		return nil, res.Freshness, fmt.Errorf("feeds: OSV: %w", err)
+		return nil, report, res.Freshness, fmt.Errorf("feeds: OSV: %w", err)
 	}
-	return adv, res.Freshness, refreshErr
+	return adv, report, res.Freshness, refreshErr
 }
 
 // FetchOVAL fetches and parses the Ubuntu CVE OVAL bzip2 feed for the release

@@ -146,13 +146,18 @@ func measureCombined(t *testing.T, osvRes, ovalRes, combined correlate.Result) {
 	rank := map[correlate.ExposureState]int{correlate.NotExposed: 0, correlate.Unknown: 1, correlate.Pending: 2, correlate.IgnoredNoFix: 3,
 		correlate.VulnerableDeferred: 4, correlate.VulnerableNoFix: 5, correlate.VulnerableFixAvailable: 6}
 	byState := map[string]int{}
+	byStatePkg := map[string]int{}
 	for _, f := range combined.Findings {
 		byState[string(f.Exposure)]++
+		if f.Exposure != correlate.NotExposed {
+			byStatePkg[string(f.Exposure)+" "+f.SourcePackage+" ["+f.Source+"]"]++
+		}
 		if cur, ok := cveState[f.CVE]; !ok || rank[f.Exposure] > rank[cur] {
 			cveState[f.CVE] = f.Exposure
 		}
 	}
 	logSorted(t, "combined findings by exposure state", byState)
+	logSorted(t, "combined non-clean findings by state, source package and feed", byStatePkg)
 	uniq := map[string]int{}
 	for _, s := range cveState {
 		uniq[string(s)]++

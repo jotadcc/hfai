@@ -193,6 +193,7 @@ func classifyOSVRanges(ranges []OSVRange, installed string) classification {
 		return unknown
 	}
 	affected := false
+	openAffected := false
 	for _, r := range ranges {
 		if r.Type != "ECOSYSTEM" || len(r.Events) == 0 {
 			return unknown
@@ -246,14 +247,19 @@ func classifyOSVRanges(ranges []OSVRange, installed string) classification {
 		if open {
 			if start == "0" {
 				affected = true
+				openAffected = true
 			} else {
 				c, e := compareVersions(installed, start)
 				if e != nil {
 					return unknown
 				}
 				affected = affected || c >= 0
+				openAffected = openAffected || c >= 0
 			}
 		}
+	}
+	if openAffected {
+		return classification{state: VulnerableNoFix, reason: "installed version falls in an open OSV range"}
 	}
 	if affected {
 		return classification{state: VulnerableFixAvailable, reason: "installed version falls in an affected OSV range"}
