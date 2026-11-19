@@ -18,7 +18,7 @@ internal/cache           offline cache: XDG storage, freshness metadata, conditi
 internal/correlate       package state engine: Inventory x feeds -> []Finding
 internal/score           []Finding -> ScoreResult (see docs/scoring.md)
 internal/render          terminal summary, --recent filter, NO_COLOR/width handling
-internal/share           1200x630 PNG renderer, privacy allow-list, scan persistence
+internal/share           1080x1350 (4:5) PNG renderer, privacy allow-list, scan persistence
 ```
 
 `poc/` (Stage 0) is throwaway and is not part of this layout; its packages
@@ -295,15 +295,17 @@ is confirmed.
 - **`hfai share` PNG allow-list.** The rendered PNG may contain only:
   - the numeric score and level (e.g. "62 / 100, HIGH"),
   - the verdict line,
-  - aggregate counts by exposure/summary label (e.g. "3 affected, 1 fix available"),
-  - the Ubuntu release version/codename (e.g. "24.04 LTS, noble") — not
-    host-identifying,
+  - aggregate counts of findings by Canonical priority (critical, high,
+    medium),
   - the HFAI version and a generation timestamp,
-  - the confidence/freshness flag.
+  - the confidence/freshness flag,
+  - an "Example data" marker (fixtures only) and the project URL.
 
   It must **never** contain hostnames, IP/MAC addresses, usernames, file
-  paths, the kernel version string, installed package names or versions,
-  or any other host inventory data. Issue #10's acceptance criteria must
+  paths, the kernel version string, the operating system, distribution or
+  release version (the card is meant for public sharing, so even a
+  non-identifying OS version is left off), installed package names or
+  versions, or any other host inventory data. Issue #10's acceptance criteria must
   include a test asserting the renderer output contains none of these.
 
 ## Packaging: GoReleaser + nfpm
