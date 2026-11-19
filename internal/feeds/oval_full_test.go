@@ -23,3 +23,18 @@ func TestOVALFullFile(t *testing.T) {
 	}
 	t.Logf("definitions=%d tests=%d objects=%d states=%d variables=%d", len(m.Definitions), len(m.Tests), len(m.Objects), len(m.States), len(m.Variables))
 }
+
+func TestOVALTrimmedFixture(t *testing.T) {
+	f, err := os.Open("../../testdata/feeds/oval/noble-cve-oval-trimmed.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	m, err := parseOVAL(f, "noble")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Definitions) != 6 {
+		t.Fatalf("definitions: %d", len(m.Definitions))
+	}
+}
