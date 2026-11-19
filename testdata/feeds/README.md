@@ -26,3 +26,17 @@ It contains definitions 100, 200224390000000, 2006100020000000,
 referenced elements.
 
 The `synthetic-*.xml` files contain hypothetical OVAL cases.
+
+## Inventory (measurement input)
+
+`inventory/noble-server-cloudimg-amd64.txt` (664 rows, dpkg-query pipeline
+format) was built on 2026-11-19 by `hack/oval-measure/build_inventory.py` from:
+
+- https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.manifest
+  (Last-Modified: Sat, 17 Oct 2026 13:17:19 GMT) for binary package names and versions;
+- `http://archive.ubuntu.com/ubuntu/dists/{noble,noble-updates,noble-security}/{main,universe}/binary-amd64/Packages.xz`
+  (fetched 2026-11-19) for the source package and source version of each binary.
+
+625 rows resolved exactly. For 39 rows whose exact version is no longer in
+those indexes, the source name comes from another listed version of the same
+binary and the source version is set to the manifest version (approximation).
