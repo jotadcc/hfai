@@ -12,8 +12,8 @@ import (
 // Correlate turns an inventory.Inventory and a normalized FeedSet into a Result. It
 // never collapses an uncertain or still-vulnerable state into "clean":
 // unparsable versions and unrecognized statuses fail closed to UNKNOWN, a
-// primary feed outage is recorded as a CoverageGap, and a total primary
-// outage leaves Result.Assessable false so a caller cannot read it as clean.
+// primary feed outage is recorded as a CoverageGap and leaves
+// Result.Assessable false so a caller cannot read it as clean.
 //
 // Exposure and remediation are kept strictly separate: Remediation is always
 // computed as its own field from Launchpad/host-repository evidence and OSV
@@ -30,9 +30,7 @@ func Correlate(inv inventory.Inventory, feeds FeedSet) Result {
 	if !feeds.OVAL.Available {
 		res.Coverage = append(res.Coverage, CoverageGap{Source: "oval", Reason: reasonOr(feeds.OVAL.Reason, "unavailable, no usable cache")})
 	}
-	// Total primary outage: nothing established exposure, so the scan could
-	// not assess. A single available primary still yields an assessable (if
-	// coverage-gapped) result.
+	// Both primary feeds are required for an assessable result.
 	res.Assessable = feeds.OSV.Available && feeds.OVAL.Available
 	for _, p := range inv.Packages {
 		if p.SourcePackage == "" || p.SourceVersion == "" {
