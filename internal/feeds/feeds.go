@@ -123,7 +123,7 @@ func (c *Client) FetchOSV(ctx context.Context, codename string) (map[string][]co
 
 // FetchOVAL fetches and parses the Ubuntu CVE OVAL bzip2 feed for the release
 // codename into advisories keyed by source package.
-func (c *Client) FetchOVAL(ctx context.Context, codename string) (map[string][]correlate.Advisory, cache.Freshness, error) {
+func (c *Client) FetchOVAL(ctx context.Context, codename string) (*correlate.OVALModel, cache.Freshness, error) {
 	u := fmt.Sprintf("%s/com.ubuntu.%s.cve.oval.xml.bz2", strings.TrimRight(c.OVALBaseURL, "/"), codename)
 	res, err := c.fetch(ctx, fetchSpec{
 		source: "oval",

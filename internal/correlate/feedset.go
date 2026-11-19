@@ -66,6 +66,7 @@ type SourceStatus struct {
 
 // FeedSet is the complete normalized feed input to Correlate.
 type FeedSet struct {
+	OVALModel *OVALModel
 	// Advisories is keyed by source package name.
 	Advisories map[string][]Advisory
 

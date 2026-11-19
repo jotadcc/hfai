@@ -48,7 +48,7 @@ func (c *Client) BuildFeedSet(ctx context.Context, opts BuildOptions) correlate.
 
 	// Primary feed: OVAL.
 	if adv, fr, err := c.FetchOVAL(ctx, opts.Codename); err == nil {
-		mergeAdvisories(fs.Advisories, adv)
+		fs.OVALModel = adv
 		fs.OVAL = correlate.SourceStatus{Available: fr.Available}
 		fs.Freshness = append(fs.Freshness, freshnessToShared(fr))
 		if !fr.Available {
