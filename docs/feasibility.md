@@ -182,7 +182,7 @@ to catch any divergence before trusting the library blindly. Full detail in
 | # | State | CVE | Source package | noble status | Fixed version (as returned) | Source URL (checked 2026-11-19) |
 |---|---|---|---|---|---|---|
 | 1 | Affected, fix released | CVE-2024-11003 | needrestart | `released` | `3.6-7ubuntu4.3` | `https://ubuntu.com/security/cves/CVE-2024-11003.json` |
-| 2 | Fix released **and verified live** in noble-updates right now | CVE-2026-124757 | needrestart | `released` | `3.6-7ubuntu4.6` | `https://ubuntu.com/security/cves/CVE-2026-124757.json` (USN-9151-1) |
+| 2 | Fix released (snapshot of 2026-11-19; see caution below) | CVE-2026-124757 | needrestart | `released` | `3.6-7ubuntu4.6` | `https://ubuntu.com/security/cves/CVE-2026-124757.json` (USN-9151-1) |
 | 3 | Affected, no fix (deferred) | CVE-2026-121876 | systemd | `deferred` | *(none — `description` field holds a deferral date, `"2026-11-13"`, not a version)* | `https://ubuntu.com/security/cves/CVE-2026-121876.json` |
 | 4 | Not affected | CVE-2024-3094 (the xz/liblzma backdoor) | xz-utils | `not-affected` | n/a — Canonical's note: *"The affected version of xz-utils was only in noble-proposed, and was removed before migrating to noble itself. No released versions of Ubuntu were affected by this issue."* | `https://ubuntu.com/security/cves/CVE-2024-3094.json` |
 | 5 | Unknown / needs triage | CVE-2026-97699 | mistune | `needs-triage` | *(none yet)* | `https://ubuntu.com/security/cves/CVE-2026-97699.json` |
