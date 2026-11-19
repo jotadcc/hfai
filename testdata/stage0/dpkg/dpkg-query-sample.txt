@@ -1,0 +1,6 @@
+bash|5.2.37-2+b10|amd64|bash|5.2.37-2|ii 
+coreutils|9.7-3|amd64|coreutils|9.7-3|ii 
+dpkg|1.22.22|amd64|dpkg|1.22.22|ii 
+acl|2.3.2-2+b1|amd64|acl|2.3.2-2|ii 
+bsdutils|1:2.41.5-0+deb13u1|amd64|util-linux|2.41.5-0+deb13u1|ii 
+cpp|4:14.2.0-1|amd64|gcc-defaults|1.220|ii 
