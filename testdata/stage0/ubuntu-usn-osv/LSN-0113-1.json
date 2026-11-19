@@ -1,0 +1,1367 @@
+{
+  "schema_version": "1.7.0",
+  "id": "LSN-0113-1",
+  "summary": "Kernel Live Patch Security Notice",
+  "details": "In the Linux kernel, the following vulnerability has been\nresolved: smb: client: fix UAF in async decryption Doing an async\ndecryption (large read) crashes with a slab-use-after-free way down in the\ncrypto API.\n\nIn the Linux kernel, the following vulnerability has been\nresolved: ubifs: authentication: Fix use-after-free in ubifs_tnc_end_commit\nAfter an insertion in TNC, the tree might split and cause a node to change\nits `znode->parent`.\n\nIn the Linux kernel, the following vulnerability has been\nresolved: drm/amdgpu: fix usage slab after free \n\nIn the Linux kernel, the following vulnerability has been\nresolved: jfs: fix array-index-out-of-bounds in jfs_readdir The stbl might\ncontain some invalid values.\n\nIn the Linux kernel, the following vulnerability has been\nresolved: drm/amd/display: Fix out-of-bounds access in\n'dcn21_link_encoder_create' An issue was identified in the\ndcn21_link_encoder_create function where an out-of-bounds access could\noccur when the hpd_source index was used to reference the link_enc_hpd_regs\narray.\n\nIn the Linux kernel, the following vulnerability has been\nresolved: jffs2: Prevent rtime decompress memory corruption The rtime\ndecompression routine does not fully check bounds during the entirety of\nthe decompression pass and can corrupt memory outside the decompression\nbuffer if the compressed data is corrupted.",
+  "aliases": [],
+  "upstream": [
+    "UBUNTU-CVE-2024-50047",
+    "UBUNTU-CVE-2024-53171",
+    "UBUNTU-CVE-2024-56551",
+    "UBUNTU-CVE-2024-56596",
+    "UBUNTU-CVE-2024-56608",
+    "UBUNTU-CVE-2024-57850"
+  ],
+  "related": [],
+  "published": "2025-07-10T11:32:20Z",
+  "modified": "2026-06-03T10:46:32Z",
+  "affected": [
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:14.04:LTS",
+        "name": "linux-lts-xenial",
+        "purl": "pkg:deb/ubuntu/linux-lts-xenial@4.4.0-269.303~14.04.1?arch=source&distro=esm-infra-legacy/trusty"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "4.4.0-269.303~14.04.1"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "4.4.0-13.29~14.04.1",
+        "4.4.0-14.30~14.04.2",
+        "4.4.0-15.31~14.04.1",
+        "4.4.0-18.34~14.04.1",
+        "4.4.0-21.37~14.04.1",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_4_4_0[_|\\d]+_(?:generic|lowlatency)_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:16.04:LTS",
+        "name": "linux-aws-hwe",
+        "purl": "pkg:deb/ubuntu/linux-aws-hwe@4.15.0-1181.194~16.04.1?arch=source&distro=esm-infra/xenial"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "4.15.0-1181.194~16.04.1"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "4.15.0-1030.31~16.04.1",
+        "4.15.0-1031.33~16.04.1",
+        "4.15.0-1032.34~16.04.1",
+        "4.15.0-1033.35~16.04.1",
+        "4.15.0-1035.37~16.04.1",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_4_15_0[_|\\d]+_aws_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:16.04:LTS",
+        "name": "linux-aws",
+        "purl": "pkg:deb/ubuntu/linux-aws@4.4.0-1182.197?arch=source&distro=esm-infra/xenial"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "4.4.0-1182.197"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "4.4.0-1001.10",
+        "4.4.0-1003.12",
+        "4.4.0-1004.13",
+        "4.4.0-1007.16",
+        "4.4.0-1009.18",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_4_4_0[_|\\d]+_aws_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:16.04:LTS",
+        "name": "linux-azure",
+        "purl": "pkg:deb/ubuntu/linux-azure@4.15.0-1189.204~16.04.1?arch=source&distro=esm-infra/xenial"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "4.15.0-1189.204~16.04.1"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "4.11.0-1009.9",
+        "4.11.0-1011.11",
+        "4.11.0-1013.13",
+        "4.11.0-1014.14",
+        "4.11.0-1015.15",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_4_15_0[_|\\d]+_azure_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:16.04:LTS",
+        "name": "linux-gcp",
+        "purl": "pkg:deb/ubuntu/linux-gcp@4.15.0-1174.191~16.04.1?arch=source&distro=esm-infra/xenial"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "4.15.0-1174.191~16.04.1"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "4.10.0-1004.4",
+        "4.10.0-1006.6",
+        "4.10.0-1007.7",
+        "4.10.0-1008.8",
+        "4.10.0-1009.9",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_4_15_0[_|\\d]+_gcp_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:16.04:LTS",
+        "name": "linux-hwe",
+        "purl": "pkg:deb/ubuntu/linux-hwe@4.15.0-238.250~16.04.1?arch=source&distro=esm-infra/xenial"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "4.15.0-238.250~16.04.1"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "4.8.0-36.36~16.04.1",
+        "4.8.0-39.42~16.04.1",
+        "4.8.0-41.44~16.04.1",
+        "4.8.0-42.45~16.04.1",
+        "4.8.0-44.47~16.04.1",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_4_15_0[_|\\d]+_(?:generic|lowlatency)_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:16.04:LTS",
+        "name": "linux",
+        "purl": "pkg:deb/ubuntu/linux@4.4.0-269.303?arch=source&distro=esm-infra/xenial"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "4.4.0-269.303"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "4.2.0-16.19",
+        "4.2.0-17.21",
+        "4.2.0-19.23",
+        "4.3.0-1.10",
+        "4.3.0-2.11",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_4_4_0[_|\\d]+_(?:generic|lowlatency)_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:18.04:LTS",
+        "name": "linux-aws",
+        "purl": "pkg:deb/ubuntu/linux-aws@4.15.0-1181.194?arch=source&distro=esm-infra/bionic"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "4.15.0-1181.194"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "4.15.0-1001.1",
+        "4.15.0-1003.3",
+        "4.15.0-1005.5",
+        "4.15.0-1006.6",
+        "4.15.0-1007.7",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_4_15_0[_|\\d]+_aws_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:18.04:LTS",
+        "name": "linux-azure-4.15",
+        "purl": "pkg:deb/ubuntu/linux-azure-4.15@4.15.0-1189.204?arch=source&distro=esm-infra/bionic"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "4.15.0-1189.204"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "4.15.0-1082.92",
+        "4.15.0-1083.93",
+        "4.15.0-1089.99",
+        "4.15.0-1091.101",
+        "4.15.0-1092.102",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_4_15_0[_|\\d]+_azure_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:18.04:LTS",
+        "name": "linux-gcp-4.15",
+        "purl": "pkg:deb/ubuntu/linux-gcp-4.15@4.15.0-1174.191?arch=source&distro=esm-infra/bionic"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "4.15.0-1174.191"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "4.15.0-1071.81",
+        "4.15.0-1077.87",
+        "4.15.0-1078.88",
+        "4.15.0-1080.90",
+        "4.15.0-1081.92",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_4_15_0[_|\\d]+_gcp_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:18.04:LTS",
+        "name": "linux",
+        "purl": "pkg:deb/ubuntu/linux@4.15.0-238.250?arch=source&distro=esm-infra/bionic"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "4.15.0-238.250"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "4.13.0-16.19",
+        "4.13.0-17.20",
+        "4.13.0-25.29",
+        "4.13.0-32.35",
+        "4.15.0-10.11",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_4_15_0[_|\\d]+_(?:generic|lowlatency)_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:18.04:LTS",
+        "name": "linux-hwe-5.4",
+        "purl": "pkg:deb/ubuntu/linux-hwe-5.4@5.4.0-219.239~18.04.1?arch=source&distro=esm-infra/bionic"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "5.4.0-219.239~18.04.1"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "5.4.0-37.41~18.04.1",
+        "5.4.0-39.43~18.04.1",
+        "5.4.0-40.44~18.04.1",
+        "5.4.0-42.46~18.04.1",
+        "5.4.0-45.49~18.04.2",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_5_4_0[_|\\d]+_(?:generic|lowlatency)_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:18.04:LTS",
+        "name": "linux-oracle",
+        "purl": "pkg:deb/ubuntu/linux-oracle@4.15.0-1143.154?arch=source&distro=esm-infra/bionic"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "4.15.0-1143.154"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "4.15.0-1007.9",
+        "4.15.0-1008.10",
+        "4.15.0-1009.11",
+        "4.15.0-1010.12",
+        "4.15.0-1011.13",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_4_15_0[_|\\d]+_oracle_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:20.04:LTS",
+        "name": "linux-aws-5.15",
+        "purl": "pkg:deb/ubuntu/linux-aws-5.15@5.15.0-1087.94~20.04.1?arch=source&distro=esm-infra/focal"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "5.15.0-1087.94~20.04.1"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "5.15.0-1014.18~20.04.1",
+        "5.15.0-1015.19~20.04.1",
+        "5.15.0-1017.21~20.04.1",
+        "5.15.0-1019.23~20.04.1",
+        "5.15.0-1020.24~20.04.1",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_5_15_0[_|\\d]+_aws_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:20.04:LTS",
+        "name": "linux-aws",
+        "purl": "pkg:deb/ubuntu/linux-aws@5.4.0-1148.158?arch=source&distro=esm-infra/focal"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "5.4.0-1148.158"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "5.3.0-1003.3",
+        "5.3.0-1008.9",
+        "5.3.0-1009.10",
+        "5.3.0-1010.11",
+        "5.4.0-1005.5",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_5_4_0[_|\\d]+_aws_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:20.04:LTS",
+        "name": "linux-azure-5.15",
+        "purl": "pkg:deb/ubuntu/linux-azure-5.15@5.15.0-1094.103~20.04.1?arch=source&distro=esm-infra/focal"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "5.15.0-1094.103~20.04.1"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "5.15.0-1007.8~20.04.1",
+        "5.15.0-1008.9~20.04.1",
+        "5.15.0-1013.16~20.04.1",
+        "5.15.0-1014.17~20.04.1",
+        "5.15.0-1017.20~20.04.1",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_5_15_0[_|\\d]+_azure_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:20.04:LTS",
+        "name": "linux-azure",
+        "purl": "pkg:deb/ubuntu/linux-azure@5.4.0-1153.160?arch=source&distro=esm-infra/focal"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "5.4.0-1153.160"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "5.3.0-1003.3",
+        "5.3.0-1008.9",
+        "5.3.0-1009.10",
+        "5.4.0-1006.6",
+        "5.4.0-1008.8",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_5_4_0[_|\\d]+_azure_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:20.04:LTS",
+        "name": "linux-gcp-5.15",
+        "purl": "pkg:deb/ubuntu/linux-gcp-5.15@5.15.0-1086.95~20.04.1?arch=source&distro=esm-infra/focal"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "5.15.0-1086.95~20.04.1"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "5.15.0-1006.9~20.04.1",
+        "5.15.0-1012.17~20.04.1",
+        "5.15.0-1013.18~20.04.1",
+        "5.15.0-1016.21~20.04.1",
+        "5.15.0-1017.23~20.04.2",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_5_15_0[_|\\d]+_gcp_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:20.04:LTS",
+        "name": "linux-gcp",
+        "purl": "pkg:deb/ubuntu/linux-gcp@5.4.0-1151.160?arch=source&distro=esm-infra/focal"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "5.4.0-1151.160"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "5.3.0-1004.4",
+        "5.3.0-1009.10",
+        "5.3.0-1011.12",
+        "5.4.0-1005.5",
+        "5.4.0-1007.7",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_5_4_0[_|\\d]+_gcp_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:20.04:LTS",
+        "name": "linux-hwe-5.15",
+        "purl": "pkg:deb/ubuntu/linux-hwe-5.15@5.15.0-143.153~20.04.1?arch=source&distro=esm-infra/focal"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "5.15.0-143.153~20.04.1"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "5.15.0-33.34~20.04.1",
+        "5.15.0-41.44~20.04.1",
+        "5.15.0-43.46~20.04.1",
+        "5.15.0-46.49~20.04.1",
+        "5.15.0-48.54~20.04.1",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_5_15_0[_|\\d]+_generic_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:20.04:LTS",
+        "name": "linux-lowlatency-hwe-5.15",
+        "purl": "pkg:deb/ubuntu/linux-lowlatency-hwe-5.15@5.15.0-143.153~20.04.1?arch=source&distro=esm-infra/focal"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "5.15.0-143.153~20.04.1"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "5.15.0-33.34~20.04.1",
+        "5.15.0-42.45~20.04.1",
+        "5.15.0-43.46~20.04.1",
+        "5.15.0-46.49~20.04.1",
+        "5.15.0-48.54~20.04.1",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_5_15_0[_|\\d]+_lowlatency_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:20.04:LTS",
+        "name": "linux",
+        "purl": "pkg:deb/ubuntu/linux@5.4.0-219.239?arch=source&distro=esm-infra/focal"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "5.4.0-219.239"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "5.3.0-18.19",
+        "5.3.0-24.26",
+        "5.4.0-9.12",
+        "5.4.0-18.22",
+        "5.4.0-21.25",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_5_4_0[_|\\d]+_(?:generic|lowlatency)_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:20.04:LTS",
+        "name": "linux-gkeop",
+        "purl": "pkg:deb/ubuntu/linux-gkeop@5.4.0-1102.106?arch=source&distro=focal"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "5.4.0-1008.9",
+        "5.4.0-1009.10",
+        "5.4.0-1010.11",
+        "5.4.0-1011.12",
+        "5.4.0-1012.13",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_5_4_0[_|\\d]+_gkeop_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:20.04:LTS",
+        "name": "linux-ibm-5.15",
+        "purl": "pkg:deb/ubuntu/linux-ibm-5.15@5.15.0-1079.82~20.04.1?arch=source&distro=esm-infra/focal"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "5.15.0-1079.82~20.04.1"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "5.15.0-1033.36~20.04.1",
+        "5.15.0-1034.37~20.04.1",
+        "5.15.0-1035.38~20.04.1",
+        "5.15.0-1036.39~20.04.1",
+        "5.15.0-1037.40~20.04.1",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_5_15_0[_|\\d]+_ibm_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:20.04:LTS",
+        "name": "linux-ibm",
+        "purl": "pkg:deb/ubuntu/linux-ibm@5.4.0-1094.99?arch=source&distro=esm-infra/focal"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "5.4.0-1094.99"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "5.4.0-1003.4",
+        "5.4.0-1004.5",
+        "5.4.0-1005.6",
+        "5.4.0-1006.7",
+        "5.4.0-1007.8",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_5_4_0[_|\\d]+_ibm_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:20.04:LTS",
+        "name": "linux-oracle-5.15",
+        "purl": "pkg:deb/ubuntu/linux-oracle-5.15@5.15.0-1084.90~20.04.1?arch=source&distro=esm-infra/focal"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "5.15.0-1084.90~20.04.1"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "5.15.0-1007.9~20.04.1",
+        "5.15.0-1013.17~20.04.1",
+        "5.15.0-1016.20~20.04.1",
+        "5.15.0-1017.22~20.04.1",
+        "5.15.0-1018.23~20.04.1",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_5_15_0[_|\\d]+_oracle_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:20.04:LTS",
+        "name": "linux-oracle",
+        "purl": "pkg:deb/ubuntu/linux-oracle@5.4.0-1146.156?arch=source&distro=esm-infra/focal"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "5.4.0-1146.156"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "5.3.0-1002.2",
+        "5.3.0-1007.8",
+        "5.3.0-1008.9",
+        "5.4.0-1005.5",
+        "5.4.0-1007.7",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_5_4_0[_|\\d]+_oracle_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:22.04:LTS",
+        "name": "linux-aws",
+        "purl": "pkg:deb/ubuntu/linux-aws@5.15.0-1087.94?arch=source&distro=jammy"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "5.15.0-1087.94"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "5.13.0-1005.6",
+        "5.15.0-1002.4",
+        "5.15.0-1003.5",
+        "5.15.0-1004.6",
+        "5.15.0-1005.7",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_5_15_0[_|\\d]+_aws_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:22.04:LTS",
+        "name": "linux-azure",
+        "purl": "pkg:deb/ubuntu/linux-azure@5.15.0-1092.101?arch=source&distro=jammy"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "5.15.0-1092.101"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "5.13.0-1006.7",
+        "5.15.0-1001.2",
+        "5.15.0-1002.3",
+        "5.15.0-1003.4",
+        "5.15.0-1005.6",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_5_15_0[_|\\d]+_azure_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:22.04:LTS",
+        "name": "linux-gcp",
+        "purl": "pkg:deb/ubuntu/linux-gcp@5.15.0-1086.95?arch=source&distro=jammy"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "5.15.0-1086.95"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "5.13.0-1005.6",
+        "5.15.0-1001.3",
+        "5.15.0-1002.5",
+        "5.15.0-1003.6",
+        "5.15.0-1004.7",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_5_15_0[_|\\d]+_gcp_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:22.04:LTS",
+        "name": "linux",
+        "purl": "pkg:deb/ubuntu/linux@5.15.0-143.153?arch=source&distro=jammy"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "5.15.0-143.153"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "5.13.0-19.19",
+        "5.15.0-17.17",
+        "5.15.0-18.18",
+        "5.15.0-22.22",
+        "5.15.0-23.23",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_5_15_0[_|\\d]+_linux_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:22.04:LTS",
+        "name": "linux-gke",
+        "purl": "pkg:deb/ubuntu/linux-gke@5.15.0-1084.90?arch=source&distro=jammy"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "5.15.0-1084.90"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "5.15.0-1002.2",
+        "5.15.0-1003.3",
+        "5.15.0-1004.5",
+        "5.15.0-1005.6",
+        "5.15.0-1006.7",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_5_15_0[_|\\d]+_gke_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:22.04:LTS",
+        "name": "linux-ibm",
+        "purl": "pkg:deb/ubuntu/linux-ibm@5.15.0-1079.82?arch=source&distro=jammy"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "5.15.0-1079.82"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "5.15.0-1002.2",
+        "5.15.0-1003.3",
+        "5.15.0-1004.4",
+        "5.15.0-1005.5",
+        "5.15.0-1007.8",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_5_15_0[_|\\d]+_ibm_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:22.04:LTS",
+        "name": "linux-oracle",
+        "purl": "pkg:deb/ubuntu/linux-oracle@5.15.0-1084.90?arch=source&distro=jammy"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "5.15.0-1084.90"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "5.13.0-1008.10",
+        "5.15.0-1001.3",
+        "5.15.0-1002.4",
+        "5.15.0-1003.5",
+        "5.15.0-1006.8",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_5_15_0[_|\\d]+_oracle_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:24.04:LTS",
+        "name": "linux-aws",
+        "purl": "pkg:deb/ubuntu/linux-aws@6.8.0-1027.29?arch=source&distro=noble"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "6.8.0-1027.29"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "6.5.0-1008.8",
+        "6.6.0-1001.1",
+        "6.8.0-1001.1",
+        "6.8.0-1006.6",
+        "6.8.0-1008.8",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_6_8_0[_|\\d]+_aws_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:24.04:LTS",
+        "name": "linux-azure",
+        "purl": "pkg:deb/ubuntu/linux-azure@6.8.0-1027.32?arch=source&distro=noble"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "6.8.0-1027.32"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "6.5.0-1007.7",
+        "6.6.0-1001.1",
+        "6.8.0-1001.1",
+        "6.8.0-1005.5",
+        "6.8.0-1006.6",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_6_8_0[_|\\d]+_azure_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:24.04:LTS",
+        "name": "linux-gcp",
+        "purl": "pkg:deb/ubuntu/linux-gcp@6.8.0-1028.30?arch=source&distro=noble"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "6.8.0-1028.30"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "6.5.0-1007.7",
+        "6.6.0-1001.1",
+        "6.8.0-1002.2",
+        "6.8.0-1005.5",
+        "6.8.0-1006.6",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_6_8_0[_|\\d]+_gcp_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:24.04:LTS",
+        "name": "linux",
+        "purl": "pkg:deb/ubuntu/linux@6.8.0-58.60?arch=source&distro=noble"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "6.8.0-58.60"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "6.5.0-9.9",
+        "6.6.0-14.14",
+        "6.8.0-11.11",
+        "6.8.0-20.20",
+        "6.8.0-22.22",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_6_8_0[_|\\d]+_linux_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:24.04:LTS",
+        "name": "linux-ibm",
+        "purl": "pkg:deb/ubuntu/linux-ibm@6.8.0-1024.24?arch=source&distro=noble"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "6.8.0-1024.24"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "6.5.0-1009.9",
+        "6.8.0-1001.1",
+        "6.8.0-1003.3",
+        "6.8.0-1004.4",
+        "6.8.0-1005.5",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_6_8_0[_|\\d]+_ibm_(\\d+)",
+        "module_version": "113"
+      }
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:24.04:LTS",
+        "name": "linux-oracle",
+        "purl": "pkg:deb/ubuntu/linux-oracle@6.8.0-1024.25?arch=source&distro=noble"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "6.8.0-1024.25"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "6.5.0-1010.10",
+        "6.6.0-1001.1",
+        "6.8.0-1001.1",
+        "6.8.0-1004.4",
+        "6.8.0-1005.5",
+        "... (truncated, see full file upstream) ..."
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_6_8_0[_|\\d]+_oracle_(\\d+)",
+        "module_version": "113"
+      }
+    }
+  ],
+  "references": [
+    {
+      "type": "ADVISORY",
+      "url": "https://ubuntu.com/security/notices/LSN-0113-1"
+    },
+    {
+      "type": "REPORT",
+      "url": "https://ubuntu.com/security/CVE-2024-50047"
+    },
+    {
+      "type": "REPORT",
+      "url": "https://ubuntu.com/security/CVE-2024-53171"
+    },
+    {
+      "type": "REPORT",
+      "url": "https://ubuntu.com/security/CVE-2024-56551"
+    },
+    {
+      "type": "REPORT",
+      "url": "https://ubuntu.com/security/CVE-2024-56596"
+    },
+    {
+      "type": "REPORT",
+      "url": "https://ubuntu.com/security/CVE-2024-56608"
+    },
+    {
+      "type": "REPORT",
+      "url": "https://ubuntu.com/security/CVE-2024-57850"
+    }
+  ]
+}
