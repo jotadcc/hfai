@@ -40,3 +40,7 @@ format) was built on 2026-11-19 by `hack/oval-measure/build_inventory.py` from:
 625 rows resolved exactly. For 39 rows whose exact version is no longer in
 those indexes, the source name comes from another listed version of the same
 binary and the source version is set to the manifest version (approximation).
+
+`oval/noble-cve-2024-41079.xml` is a trimmed verbatim extract of the
+same noble OVAL capture, containing the CVE-2024-41079 definition and its
+referenced elements. The XML root and namespace declarations are retained.

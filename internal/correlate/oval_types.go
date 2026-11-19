@@ -25,7 +25,11 @@ type OVALTest struct {
 	StateRefs                              []string
 }
 type OVALObject struct{ Kind, Name, VarRef string }
-type OVALState struct{ EVR, Operation, Value, Datatype string }
+type OVALState struct {
+	EVR, Operation, Value, Datatype string
+	UnameFields                     []OVALUnameField
+}
+type OVALUnameField struct{ Name, Operation, Value string }
 type OVALLocalVariable struct {
 	Literal, Pattern, ObjectRef, ItemField, Datatype string
 	Supported                                        bool
