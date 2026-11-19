@@ -70,7 +70,7 @@ HFAI is built around those problems.
 - 🔀 **Exposure and remediation are separate.** First "are you exposed?", then, as a separate answer, "is a fix available to this machine?".
 - 🔍 **Explainable score.** 0–100 with LOW / MODERATE / HIGH / CRITICAL levels. Every point can be traced to a finding.
 - 🕒 **Recent-CVE mode.** `hfai --recent 7d` focuses on what was disclosed lately.
-- 🖼️ **Shareable card.** `hfai share` renders a 1200×630 PNG with no sensitive host data.
+- 🖼️ **Shareable card.** `hfai share` renders a vertical 1080×1350 (4:5) PNG card, easy to read on a phone, with no sensitive host data.
 - 🏠 **Local-first.** The scan runs on your machine and reads your installed dpkg packages locally.
 - 📦 **Single binary.** Built in Go, shipped for amd64 and arm64.
 
@@ -99,7 +99,7 @@ Use the `arm64` package on ARM machines. An APT repository is planned for later,
 hfai                 # run the default assessment and print your score and verdict
 hfai scan            # run the scan explicitly
 hfai --recent 7d     # focus on CVEs disclosed in the last 7 days
-hfai share           # render a 1200×630 PNG card with no sensitive host data
+hfai share           # render a vertical 1080×1350 PNG card with no sensitive host data
 hfai --version       # print the version
 hfai --help          # list commands and flags
 ```
@@ -165,7 +165,7 @@ For the research behind these choices, see [`docs/feasibility.md`](docs/feasibil
 ## Privacy
 
 - **The scan is local.** HFAI reads your installed dpkg packages on your own machine.
-- **The share card is safe to post.** `hfai share` creates a 1200×630 PNG with **no hostnames, no IP addresses and no package lists**.
+- **The share card is safe to post.** `hfai share` creates a vertical 1080×1350 PNG with **no hostnames, no IP addresses, no package lists and no OS or distribution version**.
 - You decide what to share. HFAI does not post anything for you.
 
 ## Supported distros and roadmap
