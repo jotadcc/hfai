@@ -22,5 +22,7 @@ Decompression was compared byte-for-byte with the XML excerpt in
 https://security-metadata.canonical.com/oval/com.ubuntu.noble.cve.oval.xml.bz2,
 captured 2026-11-19; Last-Modified: Wed, 18 Nov 2026 21:36:01 GMT.
 It contains definitions 100, 200224390000000, 2006100020000000,
-2020123510000000, 2020123520000000, and 2020244900000000, with their
+2020123510000000, 2020123520000000, 2020244900000000, and 2021474880000000, with their
 referenced elements.
+
+The `synthetic-*.xml` files contain hypothetical OVAL cases.

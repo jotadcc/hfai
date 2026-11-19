@@ -34,7 +34,7 @@ func TestOVALTrimmedFixture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(m.Definitions) != 6 {
+	if len(m.Definitions) != 7 {
 		t.Fatalf("definitions: %d", len(m.Definitions))
 	}
 }

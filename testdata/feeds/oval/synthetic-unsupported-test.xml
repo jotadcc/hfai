@@ -1,0 +1,2 @@
+<!-- SYNTHETIC -->
+<oval_definitions xmlns:ind="http://oval.mitre.org/XMLSchema/oval-definitions-5#independent"><definitions><definition id="d" class="vulnerability"><metadata><reference source="CVE" ref_id="CVE-SYNTHETIC"/></metadata><criteria><criterion test_ref="t"/></criteria></definition></definitions><tests><ind:variable_test id="t"/></tests></oval_definitions>
