@@ -1,6 +1,9 @@
 package correlate
 
-import "github.com/jotadcc/hfai/internal/inventory"
+import (
+	"github.com/jotadcc/hfai/internal/inventory"
+	"strings"
+)
 
 type ovalTruth uint8
 
@@ -87,6 +90,7 @@ func (m *OVALModel) eval(n *OVALNode, inv inventory.Inventory, seen map[string]b
 		if len(names) == 0 {
 			break
 		}
+		t.CheckExistence = strings.ReplaceAll(t.CheckExistence, "_", " ")
 		if t.CheckExistence != "" && t.CheckExistence != "at least one exists" && t.CheckExistence != "all exist" && t.CheckExistence != "none exist" && t.CheckExistence != "only one exists" {
 			break
 		}
@@ -159,16 +163,25 @@ func (m *OVALModel) eval(n *OVALNode, inv inventory.Inventory, seen map[string]b
 	return v
 }
 
-func (m *OVALModel) advisories(inv inventory.Inventory) map[string][]Advisory {
+func (m *OVALModel) advisories(inv inventory.Inventory) (map[string][]Advisory, []CoverageGap) {
 	out := map[string][]Advisory{}
+	var gaps []CoverageGap
 	for _, d := range m.Definitions {
-		if d.Class != "vulnerability" || len(d.CVEs) == 0 {
+		if d.Class != "vulnerability" {
 			continue
 		}
+		if len(d.CVEs) == 0 {
+			gaps = append(gaps, CoverageGap{Source: "oval", Reason: "definition has no CVE " + d.ID})
+			continue
+		}
+		attributed := false
 		var visit func(*OVALNode, ovalTruth)
 		visit = func(n *OVALNode, context ovalTruth) {
 			if n == nil {
 				return
+			}
+			if n.Negate {
+				context = ovalUnknown
 			}
 			if n.Kind == "criteria" {
 				if n.Operator == "OR" {
@@ -179,7 +192,10 @@ func (m *OVALModel) advisories(inv inventory.Inventory) map[string][]Advisory {
 				}
 				for _, c := range n.Children {
 					if c.Kind == "criterion" {
-						continue
+						t, ok := m.Tests[c.TestRef]
+						if ok && t.Kind == "dpkginfo_test" {
+							continue
+						}
 					}
 					x := m.eval(c, inv, map[string]bool{}, 0)
 					if x == ovalFalse {
@@ -215,11 +231,10 @@ func (m *OVALModel) advisories(inv inventory.Inventory) map[string][]Advisory {
 						continue
 					}
 					v := m.eval(n, inv, map[string]bool{}, 0)
-					if context == ovalFalse {
-						v = ovalFalse
-					} else if context == ovalUnknown && v != ovalFalse {
+					if context == ovalUnknown {
 						v = ovalUnknown
 					}
+					attributed = true
 					status := "unknown"
 					fixed := ""
 					if v == ovalTrue && len(t.StateRefs) == 0 {
@@ -246,6 +261,9 @@ func (m *OVALModel) advisories(inv inventory.Inventory) map[string][]Advisory {
 			}
 		}
 		visit(d.Criteria, ovalTrue)
+		if !attributed && m.eval(d.Criteria, inv, map[string]bool{}, 0) == ovalUnknown {
+			gaps = append(gaps, CoverageGap{Source: "oval", Reason: "unattributed unknown definition " + d.ID})
+		}
 	}
-	return out
+	return out, gaps
 }

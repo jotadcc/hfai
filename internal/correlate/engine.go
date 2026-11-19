@@ -25,7 +25,9 @@ func Correlate(inv inventory.Inventory, feeds FeedSet) Result {
 		for k, v := range feeds.Advisories {
 			merged[k] = append([]Advisory(nil), v...)
 		}
-		for k, v := range feeds.OVALModel.advisories(inv) {
+		ovalAdvisories, gaps := feeds.OVALModel.advisories(inv)
+		res.Coverage = append(res.Coverage, gaps...)
+		for k, v := range ovalAdvisories {
 			merged[k] = append(merged[k], v...)
 		}
 		feeds.Advisories = merged
@@ -41,7 +43,7 @@ func Correlate(inv inventory.Inventory, feeds FeedSet) Result {
 		res.Coverage = append(res.Coverage, CoverageGap{Source: "oval", Reason: reasonOr(feeds.OVAL.Reason, "unavailable, no usable cache")})
 	}
 	// Both primary feeds are required for an assessable result.
-	res.Assessable = feeds.OSV.Available && feeds.OVAL.Available
+	res.Assessable = feeds.OSV.Available && feeds.OVAL.Available && len(res.Coverage) == 0
 	for _, p := range inv.Packages {
 		if p.SourcePackage == "" || p.SourceVersion == "" {
 			res.Coverage = append(res.Coverage, CoverageGap{Source: "inventory", Reason: "unresolved source for " + p.BinaryPackage})
