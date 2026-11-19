@@ -1,0 +1,334 @@
+# HFAI — Architecture
+
+Status: planning document for Issue #3. Describes the intended shape of
+v0.1.0. Nothing here is built yet unless noted. Performance numbers are
+**targets**, not measurements — no benchmark has been run. Where
+`docs/feasibility.md` left an open question, it is carried forward here,
+not silently resolved.
+
+## Package layout
+
+```
+cmd/hfai                 CLI entry point: flag/subcommand routing, exit codes
+internal/system          os-release, architecture, uname -r kernel detection
+internal/dpkg            dpkg-query invocation + parsing, source pkg/version resolution
+internal/feeds           Canonical feed retrieval (OSV, OVAL, CVE Tracker, Launchpad)
+                          + enrichment fetchers (CISA KEV, NVD; EPSS later)
+internal/cache           offline cache: XDG storage, freshness metadata, conditional GETs
+internal/correlate       package state engine: Inventory x feeds -> []Finding
+internal/score           []Finding -> ScoreResult (see docs/scoring.md)
+internal/render          terminal summary, --recent filter, NO_COLOR/width handling
+internal/share           1200x630 PNG renderer, privacy allow-list, scan persistence
+```
+
+`poc/` (Stage 0) is throwaway and is not part of this layout; its packages
+(`dpkgquery`, `cvetracker`, `classify`) are reference implementations for
+`internal/dpkg`, `internal/feeds`, and `internal/correlate` respectively,
+not code to import.
+
+Each internal package owns one responsibility and talks to its neighbors
+only through the shared types in §Shared types. `cmd/hfai` is the only
+package allowed to import all of them.
+
+## Data flow
+
+```
+   cmd/hfai  (flag routing, exit codes)
+       |
+       +--> internal/system  (os-release, arch, uname -r kernel)  --+
+       +--> internal/dpkg    (dpkg-query parse, source pkg+version) +--> Inventory
+                                                                       |
+   internal/feeds (OSV, OVAL, CVE Tracker, Launchpad, KEV, NVD)       |
+       <--- fresh/stale, conditional GET --->  internal/cache         |
+       |  (XDG cache dir, freshness metadata, corruption recovery)    |
+       v                                                               |
+     Feeds  ----------------------------------------------------------+
+       |                                                               |
+       +-----------------------------> internal/correlate <------------+
+                                        (Inventory x Feeds -> []Finding)
+                                              |
+                                              v
+                                       internal/score
+                                     ([]Finding -> ScoreResult)
+                                              |
+                       +----------------------+----------------------+
+                       v                                             v
+              internal/render                                internal/share
+       (terminal summary, --recent filter)         (PNG card, privacy allow-list, Scan save)
+```
+
+`hfai scan` runs the full left-to-right path and persists a `Scan` record
+(see §Shared types). `hfai` (no subcommand) is equivalent to `hfai scan`
+followed by rendering the terminal summary. `hfai share` reads the most
+recent persisted `Scan` (re-scanning only if none exists or `--rescan` is
+passed — exact flag TBD in Issue #10) and renders the PNG.
+
+## Shared types (contract to freeze)
+
+These types are the seam between three workstreams that need to build on
+separate branches without blocking each other: **CLI base** (#4, #5),
+**correlation** (#6, #7), and **PNG** (#10). The sketch below is Go-ish,
+not final Go — field names/types may be adjusted, but the shape should be
+agreed in a first "contract freeze" PR (see `docs/backlog.md`) before the
+three branches diverge.
+
+```go
+type Inventory struct {
+    Release  OSRelease
+    Arch     string // "amd64" | "arm64"
+    Kernel   KernelInfo
+    Packages []ResolvedPackage // every distinct installed (binary, source) pair
+}
+
+type OSRelease struct {
+    ID, VersionID, VersionCodename string
+}
+
+// KernelInfo keeps the running kernel's *binary* package distinct from the
+// *source* package/version feeds are keyed on (see ResolvedPackage) — the
+// binary package name alone (e.g. "linux-image-6.8.0-45-generic") is not
+// what OSV/OVAL/CVE Tracker report against.
+type KernelInfo struct {
+    Running                      string // uname -r
+    RunningBinaryPackage         string // installed linux-image-* binary package matching Running; "" if unresolved
+    ResolvedSourcePackage        string // source package for RunningBinaryPackage (e.g. "linux", "linux-hwe-6.8"); "" if unresolved
+    ResolvedSourceVersion        string // source version for RunningBinaryPackage; "" if unresolved
+    InstalledNewestBinaryPackage string // newest installed linux-image-* binary package (may be ahead of Running if a reboot is pending)
+    LivepatchApplied             *bool  // nil = not checked
+}
+
+// ResolvedPackage preserves the binary-to-source association dpkg-query
+// reports (see docs/backlog.md #5): feeds key on SourcePackage/SourceVersion,
+// never on the binary package's own version string.
+type ResolvedPackage struct {
+    BinaryPackage, BinaryVersion string
+    SourcePackage, SourceVersion string
+}
+
+// ExposureState is the preserved, distinct classification from
+// docs/feasibility.md step 4. Internal logic and scoring always use this
+// 7-value set; a 4-value summary label (below) exists only for Issue #7's
+// coarser vocabulary and is derived, never computed independently.
+type ExposureState string
+
+const (
+    NotExposed             ExposureState = "NOT_EXPOSED"
+    VulnerableFixAvailable ExposureState = "VULNERABLE_FIX_AVAILABLE"
+    VulnerableNoFix        ExposureState = "VULNERABLE_NO_FIX"
+    VulnerableDeferred     ExposureState = "VULNERABLE_DEFERRED"
+    IgnoredNoFix           ExposureState = "IGNORED_NO_FIX"
+    Pending                ExposureState = "PENDING"
+    Unknown                ExposureState = "UNKNOWN" // fail-closed default
+)
+
+type RemediationStatus string
+
+const (
+    RemediationAvailableAPT       RemediationStatus = "AVAILABLE_APT"
+    RemediationRequiresPro        RemediationStatus = "REQUIRES_PRO"
+    RemediationPublishedNotEnabled RemediationStatus = "PUBLISHED_NOT_ENABLED"
+    RemediationNoVerifiedPath     RemediationStatus = "NO_VERIFIED_PATH"
+    RemediationUnknown            RemediationStatus = "UNKNOWN"
+)
+
+type Remediation struct {
+    Status RemediationStatus
+    Detail string // short, human-readable, not meant to be parsed
+}
+
+type Finding struct {
+    CVE, SourcePackage               string
+    InstalledVersion, FixedVersion   string // FixedVersion "" if n/a
+    Exposure       ExposureState
+    ExposureDetail string // e.g. "FIXED_INSTALLED"; free-form
+    Remediation    Remediation
+    KnownExploited *bool    // CISA KEV; nil = not checked
+    CVSSBaseScore  *float64 // NVD; nil = not available
+    Priority       string   // Canonical priority, "" if unassessed
+    Source         string   // "osv" | "oval" | "cve-tracker" | ...
+    DisclosureDate *string  // RFC3339 date CVE was disclosed; nil if not reported by any source. Drives --recent filtering.
+    RebootRequired *bool    // true = this finding's fix is installed but not yet running (pending reboot); false = fix running or n/a; nil = not checked
+}
+
+type ScoreResult struct {
+    Score      int    // 0-100; absent/invalid if Unavailable
+    Level      string  // LOW | MODERATE | HIGH | CRITICAL
+    Verdict    string
+    Confidence string  // HIGH | MEDIUM | LOW, see docs/scoring.md
+    Unavailable bool    // true => Score/Level/Verdict are not meaningful
+    Findings   []Finding
+}
+
+type Scan struct {
+    RunAt         string // RFC3339, stamped by caller
+    Inventory     Inventory
+    Result        ScoreResult
+    FeedFreshness []FeedFreshness
+    Coverage      []CoverageGap // non-empty => a primary feed left some package's exposure unassessed; see §UNKNOWN and error handling
+}
+
+type FeedFreshness struct {
+    Source    string
+    FetchedAt string // RFC3339
+    Stale     bool
+}
+
+// CoverageGap records a primary feed (OSV/OVAL) that could not be checked
+// for one or more packages, so those packages' exposure is unassessed —
+// not merely a Finding marked UNKNOWN, since no Finding may have been
+// produced at all for CVEs that feed would have surfaced.
+type CoverageGap struct {
+    Source string // "osv" | "oval"
+    Reason string // e.g. "unavailable, no usable cache"
+}
+```
+
+### Issue #7 label mapping (AFFECTED/FIXED/NOT_AFFECTED/UNKNOWN)
+
+Issue #7 specifies a coarser four-label vocabulary. It is a *view* over
+`ExposureState`, computed by a pure function, never an independent
+classification:
+
+| ExposureState | ExposureDetail | Summary label |
+|---|---|---|
+| `NOT_EXPOSED` | (not-affected / DNE) | `NOT_AFFECTED` |
+| `NOT_EXPOSED` | `FIXED_INSTALLED` | `FIXED` |
+| `VULNERABLE_FIX_AVAILABLE` | — | `AFFECTED` |
+| `VULNERABLE_NO_FIX` | — | `AFFECTED` |
+| `VULNERABLE_DEFERRED` | — | `AFFECTED` |
+| `IGNORED_NO_FIX` | — | `AFFECTED` |
+| `PENDING` | — | `AFFECTED` |
+| `UNKNOWN` | — | `UNKNOWN` |
+
+Rule: nothing uncertain or still-vulnerable may ever map to `NOT_AFFECTED`
+or `FIXED`. `PENDING`'s exact semantics are unconfirmed against a live
+record (`docs/feasibility.md` open question 6) — mapping it to `AFFECTED`
+rather than `UNKNOWN` is a deliberate, conservative DECISION ("never map it
+to not exposed in the meantime"), to revisit once a live `pending` example
+is confirmed.
+
+## Offline cache: refresh and staleness
+
+- **Location**: `$XDG_CACHE_HOME/hfai` (falls back to `~/.cache/hfai`). One
+  subdirectory per source (`osv/`, `oval/`, `cve-tracker/`, `kev/`, `nvd/`).
+- **Freshness metadata**: alongside each cached blob, a sidecar file
+  records fetch time, the source URL, `ETag`/`Last-Modified` if the server
+  sent one, and a schema/format version so a future HFAI version can
+  detect an incompatible cache and re-fetch rather than mis-parse it.
+- **Conditional requests**: bulk sources (OSV tarball, OVAL) are refreshed
+  with `If-None-Match`/`If-Modified-Since`; a `304` keeps the existing
+  cache and only updates the fetch timestamp.
+- **Timeouts**: per-request timeouts must be generous — `docs/data-sources.md`
+  observed individual CVE Tracker requests taking 20–60s. Proposed
+  target (not measured): 90s per request, 3 retries with backoff, an
+  overall per-source budget, and a wall-clock budget for the whole scan
+  so one slow source can't hang the CLI indefinitely.
+- **Corruption recovery**: a cached blob that fails checksum/parse
+  validation is deleted and re-fetched; if re-fetch also fails, HFAI falls
+  back to the last-known-good blob if one still exists (flagged stale) and
+  otherwise treats that source as unavailable for this run.
+- **Stale or offline**: a scan **always proceeds** using whatever cache is
+  available. Staleness is never silent: every rendered output surfaces a
+  freshness flag per source (`docs/scoring.md` §Freshness). Proposed
+  staleness thresholds (targets, not measured — `docs/feasibility.md` open
+  question 5 on rate limits/lag applies here): "fresh" under 48h, "stale"
+  up to 14 days (confidence degrades, scan still runs), beyond that or with
+  no cache at all for a required source, that source is UNAVAILABLE for
+  this run (see below).
+
+## UNKNOWN and error handling
+
+- **Fail closed**: any state HFAI cannot positively resolve — an
+  unparsable version, an unrecognized status string, a feed source that is
+  unavailable with no usable cache, a kernel that can't be resolved to an
+  installed package — becomes `ExposureState.Unknown`, never `NotExposed`.
+- **Partial results (enrichment sources)**: if an *enrichment* source
+  (CISA KEV, NVD, CVE Tracker cross-check, Launchpad) is unavailable, only
+  the findings that depended solely on it become `UNKNOWN`; the rest of
+  the scan still completes and is still scored (see `docs/scoring.md` for
+  how `UNKNOWN` contributes). HFAI never aborts a whole scan because one
+  enrichment source is down.
+- **Primary-feed coverage gaps never score clean.** OSV and OVAL are what
+  establish a package's exposure in the first place — if either is
+  unavailable (beyond the staleness window above, with no usable cache)
+  for any resolved package, there is no `Finding` to mark `UNKNOWN`,
+  because correlation never learned which CVEs that package might be
+  exposed to. This gap is recorded explicitly as a `CoverageGap`
+  (`Scan.Coverage`, see §Shared types) rather than silently scoring only
+  the subset of packages the primary feeds did cover. Any scan with a
+  non-empty `Coverage` sets `ScoreResult.Unavailable = true`: the result is
+  reported as degraded/unavailable, never a clean numeric score computed
+  from an incomplete picture, however low that partial score would read.
+- **Total failure**: if system detection fails (no readable `dpkg`
+  database) or *no* feed source is available and there is no usable cache
+  for any required source, HFAI cannot produce findings at all. This is
+  reported as `ScoreResult.Unavailable = true` with its own "could not
+  assess" verdict (`docs/scoring.md`) — never a numeric score of `0`,
+  which would read as "clean".
+- **Exit codes** (proposed, to confirm in Issue #4):
+
+  | Code | Meaning |
+  |---|---|
+  | 0 | Scan completed and produced a score (any level, including CRITICAL — a bad result is not a program error) |
+  | 1 | Usage error (bad flags/arguments) |
+  | 2 | System/inventory detection failed (can't read dpkg state) |
+  | 3 | Assessment unavailable (no feed source and no usable cache) |
+  | 4 | Unexpected internal error |
+
+## Performance targets
+
+**Targets only — nothing below has been benchmarked.**
+
+| Scenario | Target |
+|---|---|
+| Warm cache (fresh), terminal scan | under 5s |
+| Cold cache, first run (full OSV tarball ~60MB + OVAL ~12MB compressed per `docs/data-sources.md`) | under 2 minutes |
+| `hfai share` from an existing persisted `Scan` | under 1s (no network) |
+| Peak memory while parsing OVAL | stream-parse; avoid holding the ~265MB decompressed XML in memory at once |
+
+## Security and privacy
+
+- **No host data leaves the machine.** HFAI makes outbound HTTP requests
+  only to the public feed endpoints listed in `docs/data-sources.md`
+  (OSV/OVAL/CVE Tracker/Launchpad/KEV/NVD). It never uploads the local
+  package list, hostname, or any other host-identifying data.
+- **`hfai share` PNG allow-list.** The rendered PNG may contain only:
+  - the numeric score and level (e.g. "62 / 100, HIGH"),
+  - the verdict line,
+  - aggregate counts by exposure/summary label (e.g. "3 affected, 1 fix available"),
+  - the Ubuntu release version/codename (e.g. "24.04 LTS, noble") — not
+    host-identifying,
+  - the HFAI version and a generation timestamp,
+  - the confidence/freshness flag.
+
+  It must **never** contain hostnames, IP/MAC addresses, usernames, file
+  paths, the kernel version string, installed package names or versions,
+  or any other host inventory data. Issue #10's acceptance criteria must
+  include a test asserting the renderer output contains none of these.
+
+## Packaging: GoReleaser + nfpm
+
+- GoReleaser builds `linux/amd64` and `linux/arm64` from `cmd/hfai`,
+  versioned from git tags (`vX.Y.Z`).
+- An `nfpm` config packages each binary as a `.deb` (Issue #12), producing
+  `hfai_<version>_amd64.deb` and `hfai_<version>_arm64.deb`, matching the
+  install flow already previewed in `README.md`.
+- Release artifacts are checksummed (`sha256sum.txt`) — required for
+  v0.1.0. Whether those checksums are also signed is an open question for
+  the repo owner (jotadcc) to decide, not committed here (see
+  `docs/backlog.md` #12).
+
+## Open questions carried forward from `docs/feasibility.md`
+
+These are not resolved here; implementation issues should re-visit them:
+
+1. ESM-only detection reliability for brand-new CVEs with no OSV record yet (#6/#7).
+2. End-to-end kernel-flavor resolution (`uname -r` → source package) on a
+   real non-generic-flavor host (#5/#7).
+3. Exact licensing terms of `ubuntu.com` JSON content (affects attribution
+   text, not code) (#13).
+4. Whether Canonical's status taxonomy has values beyond the seven
+   confirmed in Stage 0 (#6/#7).
+5. Rate-limit/backoff behavior of `ubuntu.com/security/*.json` under
+   sustained polling — informs the cache timeout/retry constants above (#6).
+6. Exact semantics of the `pending` status relative to `needed`/`deferred` (#7).
