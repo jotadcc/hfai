@@ -1,0 +1,10 @@
+example|1.0-1|example|1.0-1+b1|amd64|install ok installed
+source|2.0-1|epoch|1:2.0-1|amd64|install ok installed
+gcc-defaults|1.2|cpp|4:12.0-1|amd64|install ok installed
+linux|6.8.0-9|linux-image-6.8.0-9-generic|6.8.0-9|amd64|install ok installed
+linux|6.8.0-10|linux-image-unsigned-6.8.0-10-generic|6.8.0-10|amd64|install ok installed
+||same|1.0|all|install ok installed
+old|1|old|1|amd64|deinstall ok installed
+old|1|old2|1|amd64|deinstall ok config-files
+old|1|old3|1|amd64|install ok half-installed
+old|1|old4|1|amd64|install ok triggers-pending
