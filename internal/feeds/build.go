@@ -34,28 +34,34 @@ func (c *Client) BuildFeedSet(ctx context.Context, opts BuildOptions) correlate.
 		Remediation: map[string]correlate.RemediationEvidence{},
 	}
 
-	// Primary feed: OSV.
-	if adv, fr, err := c.FetchOSV(ctx, opts.Codename); err == nil {
+	// Primary feed: OSV. Availability is decided by fr.Available, not by
+	// whether the refresh itself errored: within the staleness window,
+	// FetchOSVReport returns valid cached/LKG data alongside a non-nil
+	// refresh error, and that data must still be used.
+	if adv, report, fr, err := c.FetchOSVReport(ctx, opts.Codename); fr.Available {
 		mergeAdvisories(fs.Advisories, adv)
-		fs.OSV = correlate.SourceStatus{Available: fr.Available}
+		fs.Coverage = append(fs.Coverage, report.Coverage...)
+		fs.OSV = correlate.SourceStatus{Available: true}
 		fs.Freshness = append(fs.Freshness, freshnessToShared(fr))
-		if !fr.Available {
-			fs.OSV.Reason = "cache older than staleness window"
+		if err != nil {
+			fs.OSV.Reason = "refresh failed, using cached data: " + err.Error()
 		}
 	} else {
 		fs.OSV = correlate.SourceStatus{Available: false, Reason: "unavailable, no usable cache"}
+		fs.Freshness = append(fs.Freshness, freshnessToShared(fr))
 	}
 
-	// Primary feed: OVAL.
-	if adv, fr, err := c.FetchOVAL(ctx, opts.Codename); err == nil {
+	// Primary feed: OVAL. Same Available-first branching as OSV above.
+	if adv, fr, err := c.FetchOVAL(ctx, opts.Codename); fr.Available {
 		fs.OVALModel = adv
-		fs.OVAL = correlate.SourceStatus{Available: fr.Available}
+		fs.OVAL = correlate.SourceStatus{Available: true}
 		fs.Freshness = append(fs.Freshness, freshnessToShared(fr))
-		if !fr.Available {
-			fs.OVAL.Reason = "cache older than staleness window"
+		if err != nil {
+			fs.OVAL.Reason = "refresh failed, using cached data: " + err.Error()
 		}
 	} else {
 		fs.OVAL = correlate.SourceStatus{Available: false, Reason: "unavailable, no usable cache"}
+		fs.Freshness = append(fs.Freshness, freshnessToShared(fr))
 	}
 
 	// Cross-check: CVE Tracker (fail-soft).

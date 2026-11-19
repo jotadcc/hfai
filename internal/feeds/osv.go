@@ -11,6 +11,8 @@ import (
 
 	"github.com/jotadcc/hfai/internal/correlate"
 	"github.com/ulikunitz/xz"
+
+	version "github.com/knqyf263/go-deb-version"
 )
 
 // osvRecord is the subset of the OSV schema (v1.7.0) HFAI reads from the
@@ -60,13 +62,8 @@ type OSVParseReport struct {
 	Coverage  []correlate.CoverageGap
 }
 
-// ParseOSVAll parses the archive and returns its advisories.
-func ParseOSVAll(r io.Reader, codename string) (map[string][]correlate.Advisory, error) {
-	adv, _, err := ParseOSVAllReport(r, codename)
-	return adv, err
-}
-
-// ParseOSVAllReport also reports skipped entries and incomplete coverage.
+// ParseOSVAllReport parses the archive and returns its advisories alongside
+// skipped-entry and coverage-gap reporting.
 func ParseOSVAllReport(r io.Reader, codename string) (map[string][]correlate.Advisory, OSVParseReport, error) {
 	report := OSVParseReport{Skipped: make(map[string]int)}
 	if codename != "noble" {
@@ -164,15 +161,16 @@ func advisoriesFromOSVReport(rec osvRecord, codename string, report *OSVParseRep
 			continue
 		}
 		ranges := make([]correlate.OSVRange, 0, len(aff.Ranges))
-		fixed := ""
+		var fixedEvents []string
 		for _, r := range aff.Ranges {
 			ranges = append(ranges, correlate.OSVRange{Type: r.Type, Events: r.Events})
 			for _, event := range r.Events {
 				if v := event["fixed"]; v != "" {
-					fixed = v
+					fixedEvents = append(fixedEvents, v)
 				}
 			}
 		}
+		fixed := highestFixedVersion(fixedEvents)
 		status := "released"
 		if fixed == "" {
 			status = "needed"
@@ -199,6 +197,45 @@ func advisoriesFromOSVReport(rec osvRecord, codename string, report *OSVParseRep
 		}
 	}
 	return out, nil
+}
+
+// highestFixedVersion picks the greatest "fixed" event across every range of
+// one affected entry, compared with Debian EVR semantics rather than string
+// order. A record can carry multiple disjoint ranges with different fix
+// versions (e.g. a fix already present on an older point release plus a
+// newer fix on the current branch); picking whichever event JSON array
+// order happened to iterate last — as this used to do — could reference a
+// fix older than one named elsewhere in the same record. This value is only
+// ever used for Advisory.FixedVersion (display and the Launchpad-version
+// remediation check); exposure classification always evaluates the full
+// Ranges data through classifyOSVRanges, never this field. A fixed string
+// that fails to parse as a Debian version is skipped when choosing the
+// maximum (never trusted for ordering) but is still returned as a fallback
+// if no event parses, so one malformed event doesn't blank the field.
+func highestFixedVersion(events []string) string {
+	fallback := ""
+	best := ""
+	var bestVer version.Version
+	haveBest := false
+	for _, v := range events {
+		if v == "" {
+			continue
+		}
+		if fallback == "" {
+			fallback = v
+		}
+		parsed, err := version.NewVersion(v)
+		if err != nil {
+			continue
+		}
+		if !haveBest || parsed.Compare(bestVer) > 0 {
+			best, bestVer, haveBest = v, parsed, true
+		}
+	}
+	if haveBest {
+		return best
+	}
+	return fallback
 }
 
 // purlDistro extracts the distro= query parameter from an OSV package URL,

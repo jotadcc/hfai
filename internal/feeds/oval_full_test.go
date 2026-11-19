@@ -9,7 +9,11 @@ func TestOVALFullFile(t *testing.T) {
 	if testing.Short() {
 		t.Skip("full OVAL file is excluded in short mode")
 	}
-	f, err := os.Open("/workspace/oval/com.ubuntu.noble.cve.oval.xml")
+	path := os.Getenv("HFAI_OVAL_FILE")
+	if path == "" {
+		t.Skip("opt-in: set HFAI_OVAL_FILE to the full OVAL file path")
+	}
+	f, err := os.Open(path)
 	if os.IsNotExist(err) {
 		t.Skip("full OVAL file is not available")
 	}

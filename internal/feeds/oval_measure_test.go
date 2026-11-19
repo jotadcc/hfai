@@ -115,7 +115,7 @@ func TestOVALMeasureRealInventory(t *testing.T) {
 		return
 	}
 	defer xf.Close()
-	osvAdv, err := ParseOSVAll(xf, "noble")
+	osvAdv, _, err := ParseOSVAllReport(xf, "noble")
 	if err != nil {
 		t.Fatal(err)
 	}

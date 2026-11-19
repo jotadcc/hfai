@@ -81,7 +81,7 @@ func TestPrimaryFixturesAndOfflineFallback(t *testing.T) {
 	c.OSVURL = "https://synthetic.invalid/osv"
 	c.OVALBaseURL = "https://synthetic.invalid"
 	for i := 0; i < 2; i++ {
-		a, f, e := c.FetchOSV(context.Background(), "noble")
+		a, _, f, e := c.FetchOSVReport(context.Background(), "noble")
 		if !f.Available || len(a) == 0 || (i == 0 && e != nil) || (i == 1 && e == nil) {
 			t.Fatalf("OSV: %v %+v %v", len(a), f, e)
 		}

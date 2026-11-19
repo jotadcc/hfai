@@ -97,14 +97,9 @@ func (c *Client) fetch(ctx context.Context, spec fetchSpec) (cache.Result, error
 	})
 }
 
-// FetchOSV fetches and parses the OSV bulk tarball into advisories for the
-// release codename, keyed by source package.
-func (c *Client) FetchOSV(ctx context.Context, codename string) (map[string][]correlate.Advisory, cache.Freshness, error) {
-	adv, _, freshness, err := c.FetchOSVReport(ctx, codename)
-	return adv, freshness, err
-}
-
-// FetchOSVReport returns parse coverage alongside advisories and freshness.
+// FetchOSVReport fetches and parses the OSV bulk tarball into advisories for
+// the release codename, keyed by source package, alongside parse coverage
+// and freshness.
 func (c *Client) FetchOSVReport(ctx context.Context, codename string) (map[string][]correlate.Advisory, OSVParseReport, cache.Freshness, error) {
 	res, err := c.fetch(ctx, fetchSpec{source: "osv", name: "osv-all.tar.xz", url: c.OSVURL, schema: schemaOSV, validate: func(b []byte) error {
 		_, _, err := ParseOSVAllReport(bytes.NewReader(b), codename)
