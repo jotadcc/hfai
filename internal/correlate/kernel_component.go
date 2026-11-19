@@ -171,7 +171,7 @@ func mergeKernelGroup(group []Finding, inv inventory.Inventory, feeds FeedSet, k
 		merged.KnownExploited = firstFindingKEV(sorted)
 	}
 
-	// Rebuild annotations: carry the non-generated notes (dropping livepatch
+	// Rebuild annotations: carry the non-derived notes (dropping livepatch
 	// lines, which annotateRunningKernel re-adds below), then record the
 	// component merge and any cross-source state conflict.
 	merged.Annotations = carryKernelAnnotations(sorted)
@@ -255,7 +255,7 @@ func firstFindingKEV(group []Finding) *bool {
 }
 
 // carryKernelAnnotations collects the group's annotations in order, dropping
-// the generated livepatch lines (re-added by annotateRunningKernel) and
+// the derived livepatch lines (re-added by annotateRunningKernel) and
 // de-duplicating the rest.
 func carryKernelAnnotations(group []Finding) []string {
 	seen := map[string]bool{}
