@@ -260,9 +260,9 @@ non-clean findings, 1,613 of them with no fix yet).
 | Fully updated (only no-fix findings left) | 100 CRITICAL | 36 MODERATE |
 | Fully updated, kernel no-fix findings excluded | 57 HIGH | 26 MODERATE |
 
-On a fully updated host most of the remaining score is the capped tail:
-about a hundred packages each carry a medium no-fix finding (3.75 points),
-so the tail reaches its cap of 15. The 0.25 factor is a starting point, not
+On a fully updated host the capped tail is 15 of the 36 points: about a
+hundred packages each carry a medium no-fix finding (3.75 points), so the
+tail reaches its cap. The 0.25 factor is a starting point, not
 a measured value: the private
 beta (#11) should check it on real hosts and adjust it if fully updated
 hosts land consistently in HIGH or LOW.
