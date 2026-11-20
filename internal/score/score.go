@@ -45,17 +45,19 @@ const (
 // which would read as clean.
 const NoScore = -1
 
-// Constants from docs/scoring.md. Per-finding points are kept in micro-points
-// (1e-6): base points times three percent factors (KEV, remediation, reboot).
-// Weighted sums multiply that scale by 100 (rank weights in percent).
+// Constants from docs/scoring.md. Per-finding points are kept in units of
+// 1e-8 points: base points times four percent factors (KEV, remediation,
+// reboot, no-fix). Weighted sums multiply that scale by 100 (rank weights in
+// percent).
 const (
-	microScale    = 1_000_000
+	microScale    = 100_000_000
 	weightedScale = microScale * 100
 	findingCapPts = 60 // step 3
 	uncertainBase = 10 // step 1: no usable severity, and floor for UNKNOWN exposure
 	tailPercent   = 15 // step 4: 0.15 of the contributions beyond rank 5
 	tailCapPts    = 15 // step 4: tail cap
 	kevFloor      = 85 // step 6
+	noFixPercent  = 25 // step 2: no fix exists yet
 )
 
 // rankWeights are the step 4 weights for ranks 1-5, in percent.
@@ -101,8 +103,10 @@ type Counts struct {
 // Raw = round(TopPoints + Tail.Points), clamped to 100; Final applies the
 // KEV floor.
 type Explain struct {
-	// Contributions lists every non-clean (CVE, component) pair, highest
-	// first, with its rank and the weight that rank receives.
+	// Contributions lists every non-clean (CVE, component) pair: first the
+	// ranked ones (one per package, highest first, with rank and weight),
+	// then the rest, highest first, each naming the contribution that
+	// represents its package.
 	Contributions []Contribution `json:"contributions,omitempty"`
 	// TopPoints is the weighted sum of ranks 1-5.
 	TopPoints float64 `json:"top_points"`
@@ -118,7 +122,7 @@ type Explain struct {
 	Partial bool `json:"partial,omitempty"`
 }
 
-// Tail explains the capped tail term over ranks 6 and beyond.
+// Tail explains the capped tail term over ranked packages 6 and beyond.
 type Tail struct {
 	Count int `json:"count"`
 	// Sum is the sum of their points; Points is 0.15 of it, at most 15.
@@ -160,14 +164,23 @@ type Contribution struct {
 	KEVPercent         int    `json:"kev_percent"`
 	RemediationPercent int    `json:"remediation_percent"`
 	RebootPercent      int    `json:"reboot_percent"`
+	NoFixPercent       int    `json:"no_fix_percent"`
 	Remediation        string `json:"remediation"`
 	// Points after modifiers and the per-finding cap.
 	Points float64 `json:"points"`
 	Capped bool    `json:"capped,omitempty"`
+	// Ranked is set on the one contribution per package that is ranked (the
+	// package's highest); only then are Rank, WeightPercent and Weighted set.
+	// The others name the contribution that represents their package: its
+	// rank in RankedAsRank (always set) and its CVE in RankedAs (empty when
+	// that contribution has no CVE, e.g. an unresolved kernel).
+	Ranked       bool   `json:"ranked"`
+	RankedAs     string `json:"ranked_as,omitempty"`
+	RankedAsRank int    `json:"ranked_as_rank,omitempty"`
 	// WeightPercent is the rank weight (100, 70, 50, 35, 25), or 15 for the
 	// tail; Weighted is Points times it, before the tail cap.
-	WeightPercent int     `json:"weight_percent"`
-	Weighted      float64 `json:"weighted"`
+	WeightPercent int     `json:"weight_percent,omitempty"`
+	Weighted      float64 `json:"weighted,omitempty"`
 }
 
 // Component summarizes one package's non-clean findings.
@@ -342,7 +355,8 @@ func Score(res correlate.Result) Result {
 	return out
 }
 
-// explain ranks the contributions and applies steps 4-6.
+// explain keeps one contribution per package (its highest), ranks those and
+// applies steps 4-6. Every contribution is listed.
 func explain(live []scored, floor *KEVFloor) Explain {
 	sort.SliceStable(live, func(i, j int) bool {
 		if live[i].micro != live[j].micro {
@@ -353,11 +367,26 @@ func explain(live []scored, floor *KEVFloor) Explain {
 		}
 		return live[i].f.CVE < live[j].f.CVE
 	})
+	// In this order the first contribution of each package is its highest.
+	type rep struct {
+		cve  string
+		rank int
+	}
+	head := map[string]rep{}
+	var ranked, others []scored
+	for _, s := range live {
+		if _, ok := head[s.comp]; !ok {
+			ranked = append(ranked, s)
+			head[s.comp] = rep{cve: s.f.CVE, rank: len(ranked)}
+			continue
+		}
+		others = append(others, s)
+	}
 	var e Explain
 	var top, rest int64 // weightedScale, microScale
-	for i, s := range live {
+	for i, s := range ranked {
 		c := s.c
-		c.Rank = i + 1
+		c.Rank, c.Ranked = i+1, true
 		if i < len(rankWeights) {
 			c.WeightPercent = int(rankWeights[i])
 			top += s.micro * rankWeights[i]
@@ -367,6 +396,11 @@ func explain(live []scored, floor *KEVFloor) Explain {
 			e.Tail.Count++
 		}
 		c.Weighted = float64(s.micro*int64(c.WeightPercent)) / weightedScale
+		e.Contributions = append(e.Contributions, c)
+	}
+	for _, s := range others {
+		c := s.c
+		c.RankedAs, c.RankedAsRank = head[s.comp].cve, head[s.comp].rank
 		e.Contributions = append(e.Contributions, c)
 	}
 	tail := rest * tailPercent // weightedScale
@@ -490,6 +524,16 @@ func componentOf(f correlate.Finding) string {
 	return src
 }
 
+// noFixState reports the states where no fix exists yet (step 2 no-fix
+// factor). UNKNOWN is not one of them and is never discounted.
+func noFixState(s correlate.ExposureState) bool {
+	switch s {
+	case correlate.VulnerableNoFix, correlate.VulnerableDeferred, correlate.IgnoredNoFix, correlate.Pending:
+		return true
+	}
+	return false
+}
+
 func confirmedExposed(s correlate.ExposureState) bool {
 	switch s {
 	case correlate.VulnerableFixAvailable, correlate.VulnerableNoFix, correlate.VulnerableDeferred,
@@ -584,16 +628,21 @@ func scoreFinding(f correlate.Finding) scored {
 	if f.RebootRequired != nil && *f.RebootRequired {
 		reboot = 105
 	}
+	noFix := int64(100)
+	if noFixState(f.Exposure) {
+		noFix = noFixPercent
+	}
 	s.c = Contribution{
 		CVE: f.CVE, Component: s.comp, Exposure: string(f.Exposure), Priority: f.Priority,
-		BaseSource: source, Base: base, SeverityBase: severityBase, CVSS: cvssUsed(f, source, severityBase), KEVPercent: int(kev), RemediationPercent: int(rem), RebootPercent: int(reboot),
+		BaseSource: source, Base: base, SeverityBase: severityBase, CVSS: cvssUsed(f, source, severityBase), KEVPercent: int(kev), RemediationPercent: int(rem), RebootPercent: int(reboot), NoFixPercent: int(noFix),
 		Remediation: string(f.Remediation.Status),
 	}
 	if f.Exposure == correlate.NotExposed {
 		return s
 	}
-	// Steps 2-3: multipliers in order (KEV, remediation, reboot), then the cap.
-	s.micro = int64(base) * kev * rem * reboot
+	// Steps 2-3: multipliers in order (KEV, remediation, reboot, no-fix),
+	// then the cap.
+	s.micro = int64(base) * kev * rem * reboot * noFix
 	if limit := int64(findingCapPts) * microScale; s.micro > limit {
 		s.micro, s.c.Capped = limit, true
 	}
