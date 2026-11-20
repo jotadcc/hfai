@@ -139,7 +139,8 @@ func checkExplainAddsUp(t *testing.T, r Result) {
 		if !c.Ranked {
 			// Unranked contributions come after all ranked ones and belong to a
 			// package that is already ranked.
-			if c.Rank != 0 || c.WeightPercent != 0 || !seen[c.Component] {
+			if c.Rank != 0 || c.WeightPercent != 0 || !seen[c.Component] || c.RankedAsRank < 1 || c.RankedAsRank > ranked ||
+				e.Contributions[c.RankedAsRank-1].Component != c.Component {
 				t.Errorf("unranked contribution %+v", c)
 			}
 			continue
@@ -211,7 +212,7 @@ func TestExplainShowsEveryStep(t *testing.T) {
 		t.Fatalf("example 6 contributions: %+v", e6.Contributions)
 	}
 	for _, c := range e6.Contributions[1:] {
-		if c.Ranked || c.RankedAs != e6.Contributions[0].CVE || c.Points != 5 {
+		if c.Ranked || c.RankedAs != e6.Contributions[0].CVE || c.RankedAsRank != 1 || c.Points != 5 {
 			t.Fatalf("unranked contribution: %+v", c)
 		}
 	}
@@ -734,5 +735,45 @@ func TestOneContributionPerPackage(t *testing.T) {
 		fnd(2, "linux-signed", "high", correlate.VulnerableFixAvailable, correlate.RemediationUnknown))
 	if k.Score != 35 {
 		t.Fatalf("kernel ranked as two packages: %d", k.Score)
+	}
+}
+
+// The KEV floor applies even when the exploited finding is not the one that
+// represents its package in the ranking.
+func TestKEVFloorFromUnrankedFinding(t *testing.T) {
+	fixable := fnd(1, "pkg-1", "high", correlate.VulnerableFixAvailable, correlate.RemediationUnknown)
+	exploited := kev(fnd(2, "pkg-1", "low", correlate.VulnerableNoFix, correlate.RemediationUnknown))
+	r := run(fixable, exploited)
+	if r.Explain.Raw != 35 || r.Score != 85 || r.Explain.KEVFloor == nil || r.Explain.KEVFloor.CVE != exploited.CVE {
+		t.Fatalf("raw %d score %d floor %+v", r.Explain.Raw, r.Score, r.Explain.KEVFloor)
+	}
+	if len(r.Explain.Contributions) != 2 || r.Explain.Contributions[1].Ranked || r.Explain.Contributions[1].CVE != exploited.CVE {
+		t.Fatalf("contributions: %+v", r.Explain.Contributions)
+	}
+}
+
+// A representative without a CVE (unresolved kernel, UNKNOWN) is still
+// referenced by rank from the other contributions of its package.
+func TestRankedAsWithoutCVE(t *testing.T) {
+	unresolved := correlate.Finding{SourcePackage: "linux", Exposure: correlate.Unknown, Remediation: correlate.Remediation{Status: correlate.RemediationUnknown}}
+	r := run(unresolved, fnd(1, "linux-signed", "high", correlate.VulnerableNoFix, correlate.RemediationUnknown))
+	c := r.Explain.Contributions
+	if len(c) != 2 || !c[0].Ranked || c[0].CVE != "" || c[1].Ranked || c[1].RankedAs != "" || c[1].RankedAsRank != 1 {
+		t.Fatalf("contributions: %+v", c)
+	}
+}
+
+// The lowest severities with no fix still give a positive score.
+func TestNoFixMinimumSeverityStaysPositive(t *testing.T) {
+	for _, tc := range []struct {
+		priority string
+		points   float64
+	}{{"low", 1.25}, {"negligible", 0.5}} {
+		for _, st := range []correlate.ExposureState{correlate.VulnerableNoFix, correlate.VulnerableDeferred, correlate.IgnoredNoFix, correlate.Pending} {
+			r := run(fnd(1, "pkg-1", tc.priority, st, correlate.RemediationUnknown))
+			if r.Explain.Contributions[0].Points != tc.points || r.Score != 1 {
+				t.Errorf("%s %s: points %v score %d, want %v and 1", tc.priority, st, r.Explain.Contributions[0].Points, r.Score, tc.points)
+			}
+		}
 	}
 }

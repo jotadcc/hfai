@@ -171,9 +171,12 @@ type Contribution struct {
 	Capped bool    `json:"capped,omitempty"`
 	// Ranked is set on the one contribution per package that is ranked (the
 	// package's highest); only then are Rank, WeightPercent and Weighted set.
-	// The others name the CVE that represents their package in RankedAs.
-	Ranked   bool   `json:"ranked"`
-	RankedAs string `json:"ranked_as,omitempty"`
+	// The others name the contribution that represents their package: its
+	// rank in RankedAsRank (always set) and its CVE in RankedAs (empty when
+	// that contribution has no CVE, e.g. an unresolved kernel).
+	Ranked       bool   `json:"ranked"`
+	RankedAs     string `json:"ranked_as,omitempty"`
+	RankedAsRank int    `json:"ranked_as_rank,omitempty"`
 	// WeightPercent is the rank weight (100, 70, 50, 35, 25), or 15 for the
 	// tail; Weighted is Points times it, before the tail cap.
 	WeightPercent int     `json:"weight_percent,omitempty"`
@@ -365,12 +368,16 @@ func explain(live []scored, floor *KEVFloor) Explain {
 		return live[i].f.CVE < live[j].f.CVE
 	})
 	// In this order the first contribution of each package is its highest.
-	head := map[string]string{}
+	type rep struct {
+		cve  string
+		rank int
+	}
+	head := map[string]rep{}
 	var ranked, others []scored
 	for _, s := range live {
 		if _, ok := head[s.comp]; !ok {
-			head[s.comp] = s.f.CVE
 			ranked = append(ranked, s)
+			head[s.comp] = rep{cve: s.f.CVE, rank: len(ranked)}
 			continue
 		}
 		others = append(others, s)
@@ -393,7 +400,7 @@ func explain(live []scored, floor *KEVFloor) Explain {
 	}
 	for _, s := range others {
 		c := s.c
-		c.RankedAs = head[s.comp]
+		c.RankedAs, c.RankedAsRank = head[s.comp].cve, head[s.comp].rank
 		e.Contributions = append(e.Contributions, c)
 	}
 	tail := rest * tailPercent // weightedScale
