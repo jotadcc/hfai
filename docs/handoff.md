@@ -40,7 +40,7 @@ Review round 1 findings (all resolved):
   - Unavailable: `Score` is `-1` (`NoScore`), never `0`; the explanation is marked partial and has no final score.
   - Counts for the share card: unique non-clean CVEs by tier (priority, else CVSS band), `UNKNOWN` included.
 - Output: score, level, verdict, confidence, gaps, freshness notes, counts for the share card, a full explanation of every contribution, a per-component summary, and remediation actions grouped per component and fix target (one kernel update covering N CVEs is one action).
-- Verdict strings match `internal/share`; a test keeps them in sync, and another checks every output string against the denylist.
+- The scorer owns the terminal verdict lines; the share card has its own, shorter ones. A test builds a share card from a score result at every level (and unavailable) and checks it validates, and another checks every output string against the denylist.
 - **Weight adjustment (option B, approved by the maintainer).** Findings with no fix yet (`VULNERABLE_NO_FIX`, `VULNERABLE_DEFERRED`, `IGNORED_NO_FIX`, `PENDING`) are weighted ×0.25, applied before the per-finding cap. Each package enters the ranking once, with its highest contribution; every finding is still listed in the explanation and counted. `UNKNOWN` is not discounted and the KEV floor is unchanged. `docs/scoring.md` was updated first (step 2, step 4, examples 2, 6 and 7, §Calibration). On the cloud-image inventory a fully updated host now reads 36 MODERATE instead of 100 CRITICAL; the 0.25 factor should be checked in the private beta (#11).
 - Not wired into `hfai scan` yet (#9).
 
@@ -182,7 +182,7 @@ Share card (`internal/share`):
 - Header: `hfai_` with terminal icon, and `HOW F#CKED AM I?` over `CVE SECURITY CHECK`.
 - Title: `My score`. Score as `NN / 100` with a level pill, thin progress bar, three tiles (Critical, High, Medium), verdict banner, small meta line (confidence, date, version), footer with the repo URL (plus `Example data` for fixtures).
 - Never shown: OS, distro or release version, hostname, IPs, MACs, users, paths, package names or CVE ids. `Validate` enforces this.
-- Pending proposals (not yet approved): a short card-only verdict without "below", and greyed tiles when a count is 0.
+- Approved and applied: the card uses its own short verdicts without "below", and tiles with a count of 0 are greyed.
 
 Terminal output of `hfai scan` (#9):
 - Simple coloured summary: title, risk score `/100` with a level dot, Critical/High/Medium counts and the verdict, followed by the findings.

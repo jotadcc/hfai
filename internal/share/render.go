@@ -188,12 +188,20 @@ func Render(c Card) (*image.NRGBA, error) {
 	}
 	const tileGap = 20
 	colors := []color.NRGBA{red, orange, yellow}
+	counts := []int{c.Counts.Critical, c.Counts.High, c.Counts.Medium}
 	for i := 0; i < 3; i++ {
 		x := margin + i*(contentWidth+tileGap)/3
 		end := margin + (i+1)*(contentWidth+tileGap)/3 - tileGap
+		// A tile with nothing to report — a count of 0, or an unavailable card
+		// that shows "–" — is muted: the accent line and the number go grey,
+		// while the label stays readable in white.
+		accent := colors[i]
+		if c.Unavailable || counts[i] == 0 {
+			accent = grey
+		}
 		panel(dst, x, tileY, end-x, tileHeight)
-		draw.Draw(dst, image.Rect(x+20, tileY+1, end-20, tileY+4), image.NewUniform(colors[i]), image.Point{}, draw.Src)
-		textAt(dst, f.count, next(), x+24, tileY+98, colors[i])
+		draw.Draw(dst, image.Rect(x+20, tileY+1, end-20, tileY+4), image.NewUniform(accent), image.Point{}, draw.Src)
+		textAt(dst, f.count, next(), x+24, tileY+98, accent)
 		textAt(dst, f.label, next(), x+24, tileY+150, white)
 	}
 	panel(dst, margin, bannerY, contentWidth, bannerHeight)
