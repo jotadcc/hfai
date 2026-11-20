@@ -72,22 +72,43 @@ known-critical finding down to it.
 | Remediation `NO_VERIFIED_PATH` | × 1.15 |
 | Remediation `UNKNOWN` | × 1.0 (neutral — don't guess) |
 | Kernel fix installed but not yet running (reboot pending) | × 1.05, plus its own "reboot required" flag |
+| Exposure `VULNERABLE_NO_FIX`, `VULNERABLE_DEFERRED`, `IGNORED_NO_FIX` or `PENDING` (no fix exists yet) | × 0.25 |
+| Any other exposure, including `UNKNOWN` | × 1.0 |
 
 Multipliers compose in the order listed (KEV, then remediation, then
-reboot). A fix being *available* never discounts risk — only its absence
-or gating (ESM/Pro, not-enabled, no path) adds risk, and ease of fixing is
-never read as "safer right now."
+reboot, then no-fix). A fix being *available* never discounts risk — only
+its absence or gating (ESM/Pro, not-enabled, no path) adds risk, and ease
+of fixing is never read as "safer right now."
+
+The no-fix factor is the one exception, and it is about *actionability*,
+not safety. Canonical tracks every CVE it has not fixed yet (`needed`,
+`deferred`, `ignored`, `pending`), and every Ubuntu 24.04 host carries
+hundreds of them — no update can remove them. Counted at full weight they
+fill the top five ranks on any host, so a fully updated host and a host
+with thousands of pending updates both read 100 (see §Calibration). At
+× 0.25 they still contribute real, non-zero points (they are never clean),
+the KEV floor (step 6) still applies to them, and `UNKNOWN` is not
+discounted.
 
 ### Step 3 — per-finding cap
 
 Clip the modified value to **[0, 60]**. No single finding, however severe,
-can alone exceed 60 raw points — saturation across *many* findings (step
+can alone exceed 60 raw points — saturation across *many* packages (step
 4) and the KEV floor (step 6) are what reach the top of the scale.
 
-### Step 4 — diminishing returns across findings
+### Step 4 — diminishing returns across packages
 
-Sort all capped per-finding contributions descending. Weight the top 5 by
-rank, then apply a capped tail term for everything beyond:
+First, keep **one contribution per package**: its highest capped
+per-finding contribution. A package is a source package, except that a
+kernel's unsigned source, signed image and metapackage are one package
+(`linux`, `linux-signed` and `linux-meta` are one; `linux-hwe-6.14`,
+`linux-signed-hwe-6.14` and `linux-meta-hwe-6.14` are another). One update to a package resolves its fixed CVEs
+together, so 2,000 CVEs in one outdated kernel count as one package, not
+as 2,000 independent findings. Every finding is still listed in the
+explain output and the counts; only the ranking uses one per package.
+
+Sort the per-package contributions descending. Weight the top 5 by rank,
+then apply a capped tail term for everything beyond:
 
 ```
 rankWeights = [1.0, 0.7, 0.5, 0.35, 0.25]
@@ -96,7 +117,7 @@ tail        = min(0.15 * Σ contribution[i] for i >= 5, 15)
 total       = top5 + tail
 ```
 
-The tail term is capped at 15 regardless of how many low-weight findings
+The tail term is capped at 15 regardless of how many low-weight packages
 exist, so volume alone cannot drive the score up without bound.
 
 ### Step 5 — clamp
@@ -170,9 +191,10 @@ Score: 85 / 100        Level: CRITICAL        Confidence: MEDIUM (data 2d old)
 
 Why this score
   CVE-XXXX-XXXX   example-pkg   VULNERABLE_NO_FIX   base 55 x KEV 2.0 x no-verified-path 1.15
-                                                      = 126.5, capped to 60, rank 1  -> 60 pts
+                                                      x no-fix 0.25 = 31.6, rank 1  -> 31.6 pts
                                                       (known exploited: yes; KEV floor applied: 85)
-  CVE-YYYY-YYYY   other-pkg     VULNERABLE_FIX_AVAILABLE   base 5, rank 2 (x0.7)     -> 4 pts
+  CVE-YYYY-YYYY   other-pkg     VULNERABLE_FIX_AVAILABLE   base 5, rank 2 (x0.7)     -> 3.5 pts
+  (12 more CVEs in other-pkg are listed but not ranked: one contribution per package)
 
 Remediation (reported separately from exposure)
   example-pkg: no verified remediation path
@@ -181,22 +203,26 @@ Remediation (reported separately from exposure)
 
 ## Worked examples (all inputs clearly synthetic)
 
+All findings in examples 1–5 are in different packages unless stated.
+
 **Example 1 — single high-priority finding, fix available, no KEV.**
 base 35 (`high`) × KEV 1.0 × remediation `AVAILABLE_APT` 1.0 = 35, capped
 at 60 → 35. One finding: top5 = 35 × 1.0 = 35, tail = 0. `total` = 35.
 No KEV floor. **Score 35 → MODERATE.**
 
-**Example 2 — single critical finding, KEV = true, no verified remediation.**
+**Example 2 — single critical finding, no fix yet, KEV = true, no verified remediation.**
 base 55 (`critical`) × KEV 2.0 = 110 × remediation `NO_VERIFIED_PATH` 1.15
-= 126.5, capped at 60 → 60. One finding: top5 = 60 × 1.0 = 60, tail = 0.
-`raw_score` = 60. KEV floor: `final_score` = max(60, 85) = **85 → CRITICAL.**
+= 126.5 × no-fix 0.25 = 31.625, under the cap. One finding: top5 = 31.625,
+tail = 0. `raw_score` = 32. KEV floor: `final_score` = max(32, 85) =
+**85 → CRITICAL.** (With a fix available the factor is 1.0: 126.5, capped
+at 60, raw 60, and the floor still gives 85.)
 
-**Example 3 — flood of 12 low-priority findings, fix available, no KEV.**
+**Example 3 — flood of 12 low-priority findings in 12 packages, fix available, no KEV.**
 Each: base 5 × 1.0 × 1.0 = 5, capped → 5. Sorted (all equal): top5 =
 5 × (1.0+0.7+0.5+0.35+0.25) = 5 × 2.8 = 14. Remaining 7 findings sum =
 7 × 5 = 35; tail = min(0.15 × 35, 15) = min(5.25, 15) = 5.25. `total` =
 14 + 5.25 = 19.25 → round → 19. No KEV. **Score 19 → LOW.** (With the tail
-capped at 15, any number of same-priority-5 findings with no modifiers
+capped at 15, any number of same-priority-5 packages with no modifiers
 tops out at 14 + 15 = 29 — solidly within MODERATE, never CRITICAL.)
 
 **Example 4 — three UNKNOWN findings, nothing else known.**
@@ -210,6 +236,36 @@ as a clean LOW with no caveat.
 **Example 5 — total assessment failure.** No feed source reachable and no
 usable cache for any of them (`docs/architecture.md` §Total failure).
 `ScoreResult.Unavailable = true`; no numeric score is produced at all.
+
+**Example 6 — 12 low-priority findings in one package, fix available.**
+Each is 5. One contribution per package: the package contributes 5.
+top5 = 5, tail = 0. **Score 5 → LOW.** All 12 CVEs are still listed, and
+one update resolves them.
+
+**Example 7 — one high-priority finding with no fix yet.**
+base 35 × remediation `UNKNOWN` 1.0 × no-fix 0.25 = 8.75. **Score 9 →
+LOW.** It still counts (never 0); with a fix available it would be 35.
+
+## Calibration
+
+The no-fix factor and the one-per-package rule were set against a real
+inventory: the Ubuntu 24.04 cloud image used in `docs/handoff.md` (664
+packages, kernel 6.8.0-147, Canonical OSV and OVAL of 2026-11-19, 3,882
+non-clean findings, 1,613 of them with no fix yet).
+
+| Host | Before (flat, no factor) | Now |
+|---|---:|---:|
+| Cloud image with its pending updates | 100 CRITICAL | 100 CRITICAL |
+| Kernel updated, other pending updates left (high-priority fixes in `apt`, `brotli`, `needrestart`) | 100 CRITICAL | 100 CRITICAL |
+| Fully updated (only no-fix findings left) | 100 CRITICAL | 36 MODERATE |
+| Fully updated, kernel no-fix findings excluded | 57 HIGH | 26 MODERATE |
+
+On a fully updated host most of the remaining score is the capped tail:
+about a hundred packages each carry a medium no-fix finding (3.75 points),
+so the tail reaches its cap of 15. The 0.25 factor is a starting point, not
+a measured value: the private
+beta (#11) should check it on real hosts and adjust it if fully updated
+hosts land consistently in HIGH or LOW.
 
 ## Verdict and output language rule
 
