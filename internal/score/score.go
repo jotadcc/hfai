@@ -508,6 +508,9 @@ func normalizeExposure(s correlate.ExposureState) correlate.ExposureState {
 // source, signed image and metapackage ("linux", "linux-signed",
 // "linux-meta"; or "linux-hwe-6.8", "linux-signed-hwe-6.8", ...) are one
 // component, so a CVE reported under several of them counts once.
+// ComponentOf names the component a finding belongs to; see componentOf.
+func ComponentOf(f correlate.Finding) string { return componentOf(f) }
+
 func componentOf(f correlate.Finding) string {
 	src := f.SourcePackage
 	if src == "" {

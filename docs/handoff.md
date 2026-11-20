@@ -2,6 +2,34 @@
 
 Status as of 2026-11-20. #6 and #7 (correlation) are merged (PR #22) and #8 (scoring) is merged (PR #23). The approved weight adjustment (option B) is on `feat/scoring-weights`.
 
+## Scan and terminal output (`feat/scan-render`, #9)
+
+Status: PR open, waiting for merge. Review round 1 asked for changes (8 findings, all resolved below). Review round 2 (independent) is done: the 8 resolutions were verified against the diff and their tests, and no regressions were found.
+
+Review round 2 changes:
+
+- Continuation lines of wrapped entries (score contributions and their modifier lines, remediation actions, findings) are now indented two spaces deeper than the entry, so they are distinguishable from new entries at narrow widths. Lines that fit are unchanged. Goldens regenerated (`summary`, `summary_narrow`, `summary_recent`).
+- The finding 5 decision (a date-only value is eligible when any part of its UTC day falls inside the window) was confirmed as documented and tested, and was not changed.
+
+Review round 1 findings (all resolved):
+
+1. **MAJOR** `internal/render/render.go` (actions): "kernel ABI X or later" does not say it only holds within the validated kernel series, and when an action has both a kernel ABI and a fixed version the `switch` hides the version, although both are required. Show the scope and every requirement; add a test with both fields. Resolved: the action now says the ABI holds within the validated kernel series and lists the ABI and the fixed version together; test with both fields.
+2. **MAJOR** `internal/render/render.go` (width): at 40 and 50 columns truncation drops information (the exposure state is cut to `vulnerabl…`, the weighted points disappear, the remediation ABI is cut). Use continuation lines instead of truncating, and test that state, points, modifiers and fix target survive at 40 and 50 columns. Resolved: rows wrap onto continuation lines instead of truncating; tests check state, points, modifiers and fix target at 40 and 50 columns.
+3. **MINOR** `cmd/hfai/main.go`: `--recent=106752d` / `--recent=2562048h` pass `ParseUint` but overflow `time.Duration` (negative, so the filter silently turns off). Validate the limit before multiplying; test the largest valid value and the first invalid one for each unit. Resolved: the limit is checked against the maximum `time.Duration` before multiplying; tests cover the largest valid value and the first invalid one per unit.
+4. **MINOR** `internal/render/render.go`: the disclosure date per (CVE, component) is "last non-nil wins", so `linux` and `linux-signed` findings can change eligibility with input order, and an invalid date can overwrite a valid one. Use a deterministic rule (for example the earliest valid date) and test both orders. Resolved: the earliest valid disclosure date across the component findings is used, invalid dates are ignored; tests in both input orders.
+5. **MINOR** `internal/render/render.go`: date-only values are midnight UTC, so with `--recent=3h` at 12:00 UTC a finding dated today is excluded. Decide and document how day-precision dates behave when the cutoff falls inside that day; test with a fixed clock. Decision: a date-only value is eligible when any part of its UTC day falls inside the window; compare the end of that day with the cutoff. Resolved with that decision; tested with a fixed clock.
+6. **MINOR** `internal/render/render.go`: some lines exceed the width (the `--recent` notice is 68 columns, and `wrap` leaves a word longer than the line untouched, such as a URL in a gap reason). Extend `TestWidthIsRespected` to the filter and to a long token. Resolved: the `--recent` notice and long tokens (URLs) are wrapped or split to the width; `TestWidthIsRespected` covers the filter and a long token.
+7. **MINOR** `internal/render/render.go`: the counter says "showing N" before the 15-row limit is applied (20 matches say 20 but print 15), and "the score above is unchanged" is printed even when there is no score. Test with more than 15 matches and with an unavailable result. Resolved: the count reflects the rows actually shown (15 limit) and the unchanged-score note is omitted when there is no score; tests for more than 15 matches and for an unavailable result.
+8. **Tests missing in `cmd/hfai`:** one primary feed down with partial findings (exit 3, no score), a failing writer (exit 4), and comparing the whole summary before the findings list with and without `--recent`. Resolved: `cmd/hfai` tests for a primary feed down with partial findings (exit 3), a failing writer (exit 4), and the summary being identical with and without `--recent`.
+
+- `internal/render`: prints the score and level (or "not available"), confidence, counts, verdict, gaps and data-quality notes, the ranked contributions behind the score (modifiers and the KEV floor shown), remediation actions separate from exposure, and the findings list. `NO_COLOR` is honored (also in `cmd/hfai`: any non-empty value, and only a terminal is colored), width comes from `COLUMNS` (default 80, minimum 40), and lines never exceed it. Goldens in `internal/render/testdata/` are generated from synthetic findings (`go test ./internal/render -run Golden -update`).
+- `--recent 7d|3h` is a view filter on the findings list only: the score, level and explanation do not change, and findings without a usable disclosure date are counted but not shown.
+- `hfai scan` runs inventory, feeds (`BuildFeedSet`, with KEV), `Correlate`, `Score` and the summary. Exit codes: 0 scored, 2 inventory detection failed, 3 assessment unavailable (no score printed), 4 internal error. Tests use a fake feed set and make no network calls.
+- **Not done yet in #9:**
+  - Host candidate evidence (`apt-cache policy`), so `AVAILABLE_APT` stays unreachable and remediation reads "fix path not verified" for most findings.
+  - Launchpad and CVE Tracker enrichment (disabled), and NVD per-CVE enrichment (disabled; CVSS only comes from the feeds).
+  - `hfai share` and scan persistence (#10).
+
 ## Scoring (#8)
 
 - `internal/score` implements `docs/scoring.md` exactly (bases, multipliers, cap, rank weights, tail, KEV floor, levels, confidence). `docs/scoring.md` is unchanged. Where it leaves a detail open, the implementation does this:
