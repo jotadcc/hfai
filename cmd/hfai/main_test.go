@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/jotadcc/hfai/internal/dpkg"
 	"github.com/jotadcc/hfai/internal/inventory"
 	"github.com/jotadcc/hfai/internal/scanstore"
+	"github.com/jotadcc/hfai/internal/score"
 	"github.com/jotadcc/hfai/internal/share"
 	"github.com/jotadcc/hfai/internal/system"
 )
@@ -39,6 +41,8 @@ func TestRun(t *testing.T) {
 		{[]string{"--bad"}, 1, "Usage:"}, {[]string{"other"}, 1, "Usage:"}, {[]string{"--recent", "0d"}, 1, "Usage:"}, {[]string{"--recent", "7w"}, 1, "Usage:"}, {[]string{"--recent"}, 1, "Usage:"},
 		{nil, 0, "Risk score:"}, {[]string{"scan", "--recent", "7d"}, 0, "Findings disclosed in the last 7d"}, {[]string{"--recent", "3h"}, 0, "last 3h"},
 		{[]string{"share", "--bad"}, 1, "Usage:"}, {[]string{"share", "--recent", "7d"}, 1, "Usage:"}, {[]string{"--rescan"}, 1, "Usage:"}, {[]string{"-o", "x.png"}, 1, "Usage:"}, {[]string{"share", "-o"}, 1, "Usage:"},
+		// The -o/--output separate form must not swallow the next flag as a path.
+		{[]string{"share", "-o", "--rescan"}, 1, "Usage:"}, {[]string{"share", "--output", "-x"}, 1, "Usage:"},
 	}
 	for _, tt := range tests {
 		var out, stderr bytes.Buffer
@@ -373,30 +377,38 @@ func TestShareUnavailable(t *testing.T) {
 	assertCard(t, p)
 }
 
-// The stored scan holds only the score result, never the host inventory: a
-// distinctively named package must not appear in the persisted JSON.
+// The stored scan holds only a card-sized result, never the host inventory or
+// per-CVE detail: a non-clean finding with a distinctive package name and CVE
+// id must leave neither in the persisted JSON, and the card still renders at the
+// fixed dimensions.
 func TestShareCardHasNoHostData(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	oldCollect, oldFeeds, oldNow := collect, buildFeeds, now
 	defer func() { collect, buildFeeds, now = oldCollect, oldFeeds, oldNow }()
-	const pkg = "zzhostonlypkgdistinct"
+	const pkg, cve = "zzhostonlypkgdistinct", "CVE-ZZSYNTH-9999"
 	collect = func(context.Context, inventory.Dependencies) (inventory.Inventory, error) {
 		return inventory.Inventory{Packages: []dpkg.ResolvedPackage{{BinaryPackage: pkg, BinaryVersion: "2.0", SourcePackage: pkg, SourceVersion: "2.0"}}}, nil
 	}
 	buildFeeds = func(context.Context, inventory.Inventory) (correlate.FeedSet, error) {
-		return correlate.FeedSet{OSV: correlate.SourceStatus{Available: true}, OVAL: correlate.SourceStatus{Available: true}, Advisories: map[string][]correlate.Advisory{pkg: {{CVE: "CVE-ZZSYNTH-9999", SourcePackage: pkg, Status: "not-affected", Source: "osv"}}}}, nil
+		// A "needed" advisory is a real, non-clean finding, so the package and
+		// CVE flow into Explain/Components/Actions before Save strips them.
+		return correlate.FeedSet{OSV: correlate.SourceStatus{Available: true}, OVAL: correlate.SourceStatus{Available: true}, Advisories: map[string][]correlate.Advisory{pkg: {{CVE: cve, SourcePackage: pkg, Status: "needed", Source: "osv", Priority: "high"}}}}, nil
 	}
 	now = func() time.Time { return time.Date(2026, 11, 19, 0, 0, 0, 0, time.UTC) }
 	p := filepath.Join(t.TempDir(), "card.png")
 	var out, stderr bytes.Buffer
-	run([]string{"share", "-o", p}, &out, &stderr)
+	if code := run([]string{"share", "-o", p}, &out, &stderr); code != 0 {
+		t.Fatalf("code %d, stderr %q", code, stderr.String())
+	}
 	assertCard(t, p)
 	data, err := os.ReadFile(scanFilePath(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(data), pkg) {
-		t.Fatalf("stored scan leaks the inventory package name %q:\n%s", pkg, data)
+	for _, s := range []string{pkg, cve} {
+		if strings.Contains(string(data), s) {
+			t.Fatalf("stored scan leaks %q:\n%s", s, data)
+		}
 	}
 }
 
@@ -422,6 +434,157 @@ func TestShareWritesOnlyTheCard(t *testing.T) {
 		}
 		t.Fatalf("output dir has %v, want just card.png", names)
 	}
+}
+
+// seedStoredScan writes a minimal valid scan with the given RunAt, so tests can
+// exercise the stored-scan path without running the pipeline.
+func seedStoredScan(t *testing.T, runAt string) {
+	t.Helper()
+	sc := scanstore.Scan{RunAt: runAt, HFAIVersion: "dev", Result: score.Result{Score: 10, Level: "LOW", Confidence: "HIGH"}}
+	if err := scanstore.Save(sc); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// safeOutputTarget refuses to overwrite anything but a new file or a prior PNG.
+func TestSafeOutputTarget(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	scanPath := scanFilePath(t)
+	if err := os.MkdirAll(filepath.Dir(scanPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(scanPath, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	write := func(name string, data []byte) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	pngFile := write("old-card.png", append([]byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A}, 0, 1, 2))
+	nonPNG := write("notes.txt", []byte("hello there"))
+	subdir := filepath.Join(dir, "adir")
+	if err := os.MkdirAll(subdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.png")
+	if err := os.Symlink(pngFile, link); err != nil {
+		t.Fatal(err)
+	}
+	fifo := filepath.Join(dir, "pipe")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(dir, "scan-alias.json")
+	if err := os.Link(scanPath, alias); err != nil { // hard link => os.SameFile
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		output string
+		ok     bool
+	}{
+		{"new file", filepath.Join(dir, "new.png"), true},
+		{"existing png", pngFile, true},
+		{"non-png", nonPNG, false},
+		{"directory", subdir, false},
+		{"symlink", link, false},
+		{"fifo", fifo, false},
+		{"scan path", scanPath, false},
+		{"scan alias", alias, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := safeOutputTarget(tc.output, scanPath)
+			if (err == nil) != tc.ok {
+				t.Fatalf("safeOutputTarget(%q) err = %v, want ok=%v", tc.output, err, tc.ok)
+			}
+			if err != nil && !strings.HasPrefix(err.Error(), "share:") {
+				t.Fatalf("message %q does not start with \"share:\"", err.Error())
+			}
+		})
+	}
+}
+
+// Writing the "Wrote share card" line is checked: a failing stdout exits 4
+// while the card itself was already written.
+func TestShareOutputWriteFailure(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	useSyntheticSharePipeline(t)
+	p := filepath.Join(t.TempDir(), "card.png")
+	var stderr bytes.Buffer
+	if code := run([]string{"share", "-o", p}, failingWriter{}, &stderr); code != 4 {
+		t.Fatalf("code %d, want 4, stderr %q", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "share:") {
+		t.Fatalf("stderr %q missing \"share:\"", stderr.String())
+	}
+	assertCard(t, p)
+}
+
+// A stored scan dated in the future is treated as corrupt and re-scanned.
+func TestShareFutureScanRescans(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	calls := useSyntheticSharePipeline(t) // now = 2026-11-19T00:00:00Z
+	seedStoredScan(t, "2027-06-01T00:00:00Z")
+	p := filepath.Join(t.TempDir(), "card.png")
+	var out, stderr bytes.Buffer
+	if code := run([]string{"share", "-o", p}, &out, &stderr); code != 0 {
+		t.Fatalf("code %d, stderr %q", code, stderr.String())
+	}
+	if *calls != 1 {
+		t.Fatalf("collect calls = %d, want 1 (future scan must re-scan)", *calls)
+	}
+	if !strings.Contains(stderr.String(), "future") {
+		t.Fatalf("stderr %q missing future notice", stderr.String())
+	}
+	assertCard(t, p)
+}
+
+// A stored scan older than 24h still renders, with a staleness warning and no
+// pipeline re-run.
+func TestShareStaleScanWarnsButRenders(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	calls := useSyntheticSharePipeline(t)     // now = 2026-11-19T00:00:00Z
+	seedStoredScan(t, "2026-11-17T23:00:00Z") // 25h earlier
+	p := filepath.Join(t.TempDir(), "card.png")
+	var out, stderr bytes.Buffer
+	if code := run([]string{"share", "-o", p}, &out, &stderr); code != 0 {
+		t.Fatalf("code %d, stderr %q", code, stderr.String())
+	}
+	if *calls != 0 {
+		t.Fatalf("collect calls = %d, want 0 (stale scan still renders)", *calls)
+	}
+	if !strings.Contains(stderr.String(), "--rescan") || !strings.Contains(stderr.String(), "2026-11-17") {
+		t.Fatalf("stderr %q missing staleness warning", stderr.String())
+	}
+	assertCard(t, p)
+}
+
+// A stored scan that Load accepts but share.Card.Validate rejects (here the
+// score does not match the level band) is treated as corrupt and re-scanned,
+// not exit 4.
+func TestShareInvalidCardRescans(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	calls := useSyntheticSharePipeline(t)
+	sc := scanstore.Scan{RunAt: "2026-11-19T00:00:00Z", HFAIVersion: "dev", Result: score.Result{Score: 10, Level: "HIGH", Confidence: "HIGH"}}
+	if err := scanstore.Save(sc); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), "card.png")
+	var out, stderr bytes.Buffer
+	if code := run([]string{"share", "-o", p}, &out, &stderr); code != 0 {
+		t.Fatalf("code %d, stderr %q", code, stderr.String())
+	}
+	if *calls != 1 {
+		t.Fatalf("collect calls = %d, want 1 (invalid card must re-scan)", *calls)
+	}
+	if !strings.Contains(stderr.String(), "invalid") {
+		t.Fatalf("stderr %q missing invalid notice", stderr.String())
+	}
+	assertCard(t, p)
 }
 
 // An unwritable output location fails the write with exit 4 and a "share:"

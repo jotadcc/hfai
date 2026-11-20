@@ -217,6 +217,23 @@ func TestTextAndWrapping(t *testing.T) {
 	}
 }
 
+// TestFixtureTextsHaveNoSensitiveData checks that every fixture card's rendered
+// text contains none of: package-like names, CVE ids, IPs or OS/distro names.
+func TestFixtureTextsHaveNoSensitiveData(t *testing.T) {
+	sensitive := regexp.MustCompile(`(?i)CVE-\d{4}-\d+|\b(?:\d{1,3}\.){3}\d{1,3}\b|[0-9a-f]{1,4}(:[0-9a-f]{1,4}){3,}|\bubuntu\b|\bdebian\b|\bnoble\b|\bjammy\b|\bfocal\b|\bbookworm\b|\blinux-image\b|\b\d+\.\d+\.\d+-\d+\b`)
+	allowed := map[string]bool{"github.com/jotadcc/hfai": true}
+	for _, c := range cards() {
+		for _, s := range c.Texts() {
+			if allowed[s] {
+				continue
+			}
+			if sensitive.MatchString(s) {
+				t.Errorf("fixture %q text %q looks sensitive", c.Level, s)
+			}
+		}
+	}
+}
+
 func BenchmarkRender(b *testing.B) {
 	c := cards()[0]
 	for i := 0; i < b.N; i++ {
