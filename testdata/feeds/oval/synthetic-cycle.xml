@@ -1,0 +1,2 @@
+<!-- SYNTHETIC -->
+<oval_definitions><definitions><definition id="d" class="vulnerability"><metadata><reference source="CVE" ref_id="CVE-SYNTHETIC"/></metadata><criteria><extend_definition definition_ref="d"/></criteria></definition></definitions></oval_definitions>

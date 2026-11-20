@@ -1,0 +1,283 @@
+package feeds
+
+import (
+	"archive/tar"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"regexp"
+	"strings"
+
+	"github.com/jotadcc/hfai/internal/correlate"
+	"github.com/ulikunitz/xz"
+
+	version "github.com/knqyf263/go-deb-version"
+)
+
+// osvRecord is the subset of the OSV schema (v1.7.0) HFAI reads from the
+// Canonical USN/LSN/CVE export.
+type osvRecord struct {
+	ID        string        `json:"id"`
+	Published string        `json:"published"`
+	Modified  string        `json:"modified"`
+	Upstream  []string      `json:"upstream"`
+	Aliases   []string      `json:"aliases"`
+	Affected  []osvAffected `json:"affected"`
+}
+
+type osvAffected struct {
+	Package struct {
+		Ecosystem string `json:"ecosystem"`
+		Name      string `json:"name"`
+		Purl      string `json:"purl"`
+	} `json:"package"`
+	Ranges []struct {
+		Type   string              `json:"type"`
+		Events []map[string]string `json:"events"`
+	} `json:"ranges"`
+	EcosystemSpecific struct {
+		Availability string `json:"availability"`
+	} `json:"ecosystem_specific"`
+	DatabaseSpecific struct {
+		CvesMap struct {
+			Ecosystem string `json:"ecosystem"`
+			Cves      []struct {
+				ID       string `json:"id"`
+				Severity []struct {
+					Type  string `json:"type"`
+					Score string `json:"score"`
+				} `json:"severity"`
+			} `json:"cves"`
+		} `json:"cves_map"`
+	} `json:"database_specific"`
+}
+
+var osvPackageObject = regexp.MustCompile(`"package"\s*:\s*(\{[^{}]*\})`)
+
+// OSVParseReport records entries that could not be used and coverage gaps.
+type OSVParseReport struct {
+	Skipped   map[string]int
+	Malformed int
+	Coverage  []correlate.CoverageGap
+}
+
+// ParseOSVAllReport parses the archive and returns its advisories alongside
+// skipped-entry and coverage-gap reporting.
+func ParseOSVAllReport(r io.Reader, codename string) (map[string][]correlate.Advisory, OSVParseReport, error) {
+	report := OSVParseReport{Skipped: make(map[string]int)}
+	if codename != "noble" {
+		return nil, report, fmt.Errorf("feeds: unsupported OSV target release %q", codename)
+	}
+	xr, err := xz.NewReader(r)
+	if err != nil {
+		return nil, report, fmt.Errorf("feeds: open OSV xz stream: %w", err)
+	}
+	tr := tar.NewReader(xr)
+	out := make(map[string][]correlate.Advisory)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, report, fmt.Errorf("feeds: read OSV tar: %w", err)
+		}
+		if hdr.Typeflag != tar.TypeReg || !strings.HasSuffix(hdr.Name, ".json") {
+			continue
+		}
+		data, err := io.ReadAll(tr)
+		if err != nil {
+			return nil, report, fmt.Errorf("feeds: read OSV record %q: %w", hdr.Name, err)
+		}
+		var rec osvRecord
+		if err := json.Unmarshal(data, &rec); err != nil {
+			report.Malformed++
+			// A malformed document cannot reliably establish its package coverage.
+			reason := "malformed record " + hdr.Name
+			for _, match := range osvPackageObject.FindAll(data, -1) {
+				var pkg struct {
+					Ecosystem string `json:"ecosystem"`
+					Name      string `json:"name"`
+				}
+				var fields map[string]json.RawMessage
+				if json.Unmarshal(match[bytes.IndexByte(match, '{'):], &fields) == nil {
+					_ = json.Unmarshal(fields["ecosystem"], &pkg.Ecosystem)
+					_ = json.Unmarshal(fields["name"], &pkg.Name)
+					if (pkg.Ecosystem == "Ubuntu:24.04:LTS" || pkg.Ecosystem == "Ubuntu:Pro:24.04:LTS") && pkg.Name != "" {
+						reason += " package " + pkg.Name
+					}
+				}
+			}
+			report.Coverage = append(report.Coverage, correlate.CoverageGap{Source: "osv", Reason: reason})
+			continue
+		}
+		advs, err := advisoriesFromOSVReport(rec, codename, &report)
+		if err != nil {
+			return nil, report, err
+		}
+		for _, adv := range advs {
+			out[adv.SourcePackage] = append(out[adv.SourcePackage], adv)
+		}
+	}
+	return out, report, nil
+}
+
+// ParseOSVRecord parses a single OSV JSON document (one record, not the
+// tarball) and returns its advisories for codename. Used for the per-record
+// raw.githubusercontent.com endpoint and for fixtures.
+func ParseOSVRecord(r io.Reader, codename string) ([]correlate.Advisory, error) {
+	var rec osvRecord
+	if err := json.NewDecoder(r).Decode(&rec); err != nil {
+		return nil, fmt.Errorf("feeds: decode OSV record: %w", err)
+	}
+	return advisoriesFromOSV(rec, codename)
+}
+
+func advisoriesFromOSV(rec osvRecord, codename string) ([]correlate.Advisory, error) {
+	return advisoriesFromOSVReport(rec, codename, &OSVParseReport{Skipped: map[string]int{}})
+}
+
+func advisoriesFromOSVReport(rec osvRecord, codename string, report *OSVParseReport) ([]correlate.Advisory, error) {
+	var out []correlate.Advisory
+	for _, aff := range rec.Affected {
+		distro, hasDistro := purlDistro(aff.Package.Purl)
+		eco := aff.Package.Ecosystem
+		if codename != "noble" {
+			return nil, fmt.Errorf("feeds: unsupported OSV target release %q", codename)
+		}
+		ecoMatch := eco == "Ubuntu:24.04:LTS" || eco == "Ubuntu:Pro:24.04:LTS"
+		if !ecoMatch {
+			reason := "non-ubuntu ecosystem"
+			if strings.HasPrefix(eco, "Ubuntu:") {
+				reason = "other ubuntu ecosystem"
+			}
+			report.Skipped[reason]++
+			continue
+		}
+		if hasDistro && (((strings.HasPrefix(distro, "esm-") && !strings.Contains(eco, ":Pro:")) || (distro == codename && strings.Contains(eco, ":Pro:"))) || !distroMatchesCodename(distro, codename)) {
+			report.Skipped["contradictory identifiers"]++
+			report.Coverage = append(report.Coverage, correlate.CoverageGap{Source: "osv", Reason: "contradictory identifiers for " + aff.Package.Name})
+			continue
+		}
+		ranges := make([]correlate.OSVRange, 0, len(aff.Ranges))
+		var fixedEvents []string
+		for _, r := range aff.Ranges {
+			ranges = append(ranges, correlate.OSVRange{Type: r.Type, Events: r.Events})
+			for _, event := range r.Events {
+				if v := event["fixed"]; v != "" {
+					fixedEvents = append(fixedEvents, v)
+				}
+			}
+		}
+		fixed := highestFixedVersion(fixedEvents)
+		status := "released"
+		if fixed == "" {
+			status = "needed"
+		}
+		disclosure := nonEmptyPtr(rec.Published)
+		if len(aff.DatabaseSpecific.CvesMap.Cves) == 0 && strings.HasPrefix(rec.ID, "UBUNTU-CVE-") {
+			id := strings.TrimPrefix(rec.ID, "UBUNTU-")
+			out = append(out, correlate.Advisory{CVE: id, Ranges: ranges, SourcePackage: aff.Package.Name, Status: status, FixedVersion: fixed, Source: "osv", Ecosystem: eco, Availability: aff.EcosystemSpecific.Availability, DisclosureDate: disclosure})
+		}
+		for _, cm := range aff.DatabaseSpecific.CvesMap.Cves {
+			adv := correlate.Advisory{
+				CVE:            cm.ID,
+				Ranges:         ranges,
+				SourcePackage:  aff.Package.Name,
+				Status:         status,
+				FixedVersion:   fixed,
+				Source:         "osv",
+				Priority:       ubuntuSeverity(cm.Severity),
+				Ecosystem:      aff.Package.Ecosystem,
+				Availability:   aff.EcosystemSpecific.Availability,
+				DisclosureDate: disclosure,
+			}
+			out = append(out, adv)
+		}
+	}
+	return out, nil
+}
+
+// highestFixedVersion picks the greatest "fixed" event across every range of
+// one affected entry, compared with Debian EVR semantics rather than string
+// order. A record can carry multiple disjoint ranges with different fix
+// versions (e.g. a fix already present on an older point release plus a
+// newer fix on the current branch); picking whichever event JSON array
+// order happened to iterate last — as this used to do — could reference a
+// fix older than one named elsewhere in the same record. This value is only
+// ever used for Advisory.FixedVersion (display and the Launchpad-version
+// remediation check); exposure classification always evaluates the full
+// Ranges data through classifyOSVRanges, never this field. A fixed string
+// that fails to parse as a Debian version is skipped when choosing the
+// maximum (never trusted for ordering) but is still returned as a fallback
+// if no event parses, so one malformed event doesn't blank the field.
+func highestFixedVersion(events []string) string {
+	fallback := ""
+	best := ""
+	var bestVer version.Version
+	haveBest := false
+	for _, v := range events {
+		if v == "" {
+			continue
+		}
+		if fallback == "" {
+			fallback = v
+		}
+		parsed, err := version.NewVersion(v)
+		if err != nil {
+			continue
+		}
+		if !haveBest || parsed.Compare(bestVer) > 0 {
+			best, bestVer, haveBest = v, parsed, true
+		}
+	}
+	if haveBest {
+		return best
+	}
+	return fallback
+}
+
+// purlDistro extracts the distro= query parameter from an OSV package URL,
+// e.g. "distro=noble" or "distro=esm-apps/jammy".
+func purlDistro(purl string) (string, bool) {
+	idx := strings.IndexByte(purl, '?')
+	if idx < 0 {
+		return "", false
+	}
+	for _, kv := range strings.Split(purl[idx+1:], "&") {
+		if strings.HasPrefix(kv, "distro=") {
+			return strings.TrimPrefix(kv, "distro="), true
+		}
+	}
+	return "", false
+}
+
+// distroMatchesCodename matches the main-archive codename (e.g. "noble") and
+// the ESM/Pro variants whose distro is "<channel>/<codename>" (e.g.
+// "esm-apps/noble").
+func distroMatchesCodename(distro, codename string) bool {
+	return distro == codename || strings.HasSuffix(distro, "/"+codename)
+}
+
+// ubuntuSeverity returns the Canonical priority from an OSV severity list
+// (type "Ubuntu" carries the priority word, e.g. "high").
+func ubuntuSeverity(sev []struct {
+	Type  string `json:"type"`
+	Score string `json:"score"`
+}) string {
+	for _, s := range sev {
+		if s.Type == "Ubuntu" {
+			return s.Score
+		}
+	}
+	return ""
+}
+
+func nonEmptyPtr(s string) *string {
+	if s == "" {
+		return nil
+	}
+	v := s
+	return &v
+}
