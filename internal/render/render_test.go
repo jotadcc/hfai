@@ -1,0 +1,217 @@
+package render
+
+// Every finding and result in this file is SYNTHETIC (CVE-SYNTHETIC-*,
+// pkg-N, and kernel source names that mirror Ubuntu naming). The golden file
+// in testdata/ is generated from them, not captured from a host.
+
+import (
+	"bytes"
+	"flag"
+	"os"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/jotadcc/hfai/internal/correlate"
+	"github.com/jotadcc/hfai/internal/score"
+)
+
+var update = flag.Bool("update", false, "rewrite golden files")
+
+var ansi = regexp.MustCompile("\x1b\\[[0-9;]*m")
+
+func sp(s string) *string { return &s }
+func bp(b bool) *bool     { return &b }
+
+var now = time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+
+func fnd(cve, pkg, prio string, st correlate.ExposureState, rem correlate.RemediationStatus, date string) correlate.Finding {
+	f := correlate.Finding{CVE: cve, SourcePackage: pkg, InstalledVersion: "1.0-1", Exposure: st, Priority: prio, Remediation: correlate.Remediation{Status: rem}}
+	if date != "" {
+		f.DisclosureDate = sp(date)
+	}
+	return f
+}
+
+// sample is a small scan: a kernel with a pending fix, a known-exploited
+// finding with no fix, an unknown and some clean ones.
+func sample() ([]correlate.Finding, score.Result) {
+	k1 := fnd("CVE-SYNTHETIC-0001", "linux-signed", "high", correlate.VulnerableFixAvailable, correlate.RemediationNoVerifiedPath, "2026-11-18T00:00:00Z")
+	k1.FixedKernelABI = "0:6.8.0-149"
+	k2 := fnd("CVE-SYNTHETIC-0002", "linux", "medium", correlate.VulnerableFixAvailable, correlate.RemediationNoVerifiedPath, "20260301")
+	k2.FixedKernelABI = "0:6.8.0-149"
+	exploited := fnd("CVE-SYNTHETIC-0003", "pkg-1", "critical", correlate.VulnerableNoFix, correlate.RemediationUnknown, "2026-11-19")
+	exploited.KnownExploited = bp(true)
+	fs := []correlate.Finding{
+		k1, k2, exploited,
+		fnd("CVE-SYNTHETIC-0004", "pkg-2", "low", correlate.Unknown, correlate.RemediationUnknown, ""),
+		fnd("CVE-SYNTHETIC-0005", "pkg-3", "high", correlate.NotExposed, correlate.RemediationUnknown, "2026-11-10"),
+		fnd("CVE-SYNTHETIC-0006", "pkg-4", "medium", correlate.VulnerableFixAvailable, correlate.RemediationAvailableAPT, "not a date"),
+	}
+	fresh := []correlate.FeedFreshness{{Source: "osv", FetchedAt: "2026-11-19T00:00:00Z"}, {Source: "oval", FetchedAt: "2026-11-19T00:00:00Z"}}
+	return fs, score.Score(correlate.Result{Findings: fs, Assessable: true, Freshness: fresh})
+}
+
+func render(t *testing.T, res score.Result, fs []correlate.Finding, o Options) string {
+	t.Helper()
+	var b bytes.Buffer
+	if err := Summary(&b, res, fs, o); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+func TestGolden(t *testing.T) {
+	fs, res := sample()
+	cases := map[string]Options{
+		"summary.golden":        {Width: 80, Now: now},
+		"summary_recent.golden": {Width: 80, Now: now, Recent: 7 * 24 * time.Hour, RecentLabel: "7d"},
+		"summary_narrow.golden": {Width: 50, Now: now},
+	}
+	for name, o := range cases {
+		got := render(t, res, fs, o)
+		path := "testdata/" + name
+		if *update {
+			if err := os.WriteFile(path, []byte(got), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		want, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != string(want) {
+			t.Errorf("%s differs from golden:\n%s", name, got)
+		}
+	}
+}
+
+func TestNoColorHasNoEscapes(t *testing.T) {
+	fs, res := sample()
+	if out := render(t, res, fs, Options{Width: 80, Now: now}); strings.Contains(out, "\x1b") {
+		t.Fatalf("escape codes without color: %q", out)
+	}
+	colored := render(t, res, fs, Options{Color: true, Width: 80, Now: now})
+	if !strings.Contains(colored, "\x1b[") {
+		t.Fatal("expected ANSI codes with color enabled")
+	}
+	if ansi.ReplaceAllString(colored, "") != render(t, res, fs, Options{Width: 80, Now: now}) {
+		t.Fatal("color changes the text, not just the style")
+	}
+}
+
+func TestRecentDoesNotChangeTheScore(t *testing.T) {
+	fs, res := sample()
+	all := render(t, res, fs, Options{Width: 80, Now: now})
+	recent := render(t, res, fs, Options{Width: 80, Now: now, Recent: 7 * 24 * time.Hour, RecentLabel: "7d"})
+	score := func(s string) string {
+		for _, l := range strings.Split(s, "\n") {
+			if strings.HasPrefix(l, "Risk score:") {
+				return l
+			}
+		}
+		return ""
+	}
+	if score(all) == "" || score(all) != score(recent) {
+		t.Fatalf("score line changed: %q vs %q", score(all), score(recent))
+	}
+	for _, want := range []string{"Findings disclosed in the last 7d", "view filter: showing 2 of", "score above is unchanged", "no usable disclosure date"} {
+		if !strings.Contains(recent, want) {
+			t.Errorf("recent output missing %q:\n%s", want, recent)
+		}
+	}
+	// 2026-03-01 is outside the window; undated findings are reported, not shown.
+	// Only the findings list is filtered; the explanation above keeps every
+	// ranked contribution because the score is unchanged.
+	_, list, _ := strings.Cut(recent, "Findings disclosed in the last 7d")
+	if strings.Contains(list, "CVE-SYNTHETIC-0002") || strings.Contains(list, "CVE-SYNTHETIC-0004") {
+		t.Errorf("filtered findings shown:\n%s", list)
+	}
+	if !strings.Contains(list, "CVE-SYNTHETIC-0001") || !strings.Contains(list, "CVE-SYNTHETIC-0003") {
+		t.Errorf("recent findings missing:\n%s", list)
+	}
+	if !strings.Contains(recent, "Why this score") {
+		t.Error("explanation dropped by the view filter")
+	}
+	// The result itself is untouched.
+	if _, res2 := sample(); res2.Score != res.Score {
+		t.Fatal("scoring is not deterministic")
+	}
+}
+
+func TestUnavailableOutput(t *testing.T) {
+	res := score.Score(correlate.Result{Coverage: []correlate.CoverageGap{{Source: "osv", Reason: "unavailable, no usable cache"}}})
+	out := render(t, res, nil, Options{Width: 80, Now: now})
+	for _, want := range []string{"Risk score: not available", "Could not assess", "osv: unavailable, no usable cache", score.VerdictUnavailable[:30]} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "/ 100") || strings.Contains(out, "Why this score") {
+		t.Errorf("an unavailable assessment shows a score:\n%s", out)
+	}
+}
+
+func TestWidthIsRespected(t *testing.T) {
+	fs, res := sample()
+	for _, w := range []int{40, 50, 80, 120} {
+		for _, line := range strings.Split(render(t, res, fs, Options{Width: w, Now: now}), "\n") {
+			if n := utf8.RuneCountInString(line); n > w {
+				t.Errorf("width %d: line of %d runes: %q", w, n, line)
+			}
+		}
+	}
+	// A width that is too small falls back to the default.
+	if render(t, res, fs, Options{Width: 5, Now: now}) != render(t, res, fs, Options{Width: 80, Now: now}) {
+		t.Error("tiny width did not fall back to 80")
+	}
+}
+
+func TestRemediationIsSeparateAndHonest(t *testing.T) {
+	fs, res := sample()
+	out := render(t, res, fs, Options{Width: 120, Now: now})
+	if !strings.Contains(out, "Remediation (separate from exposure)") || !strings.Contains(out, "kernel ABI 0:6.8.0-149 or later") || !strings.Contains(out, "2 CVEs") || !strings.Contains(out, "1 CVE\n") {
+		t.Errorf("kernel action missing:\n%s", out)
+	}
+	// Nothing claims a fix is verified on this host.
+	for _, bad := range []string{"run apt", "apt upgrade", "apt-get"} {
+		if strings.Contains(strings.ToLower(out), bad) {
+			t.Errorf("output tells the user to run %q", bad)
+		}
+	}
+}
+
+func TestExplainShowsFloorAndModifiers(t *testing.T) {
+	fs, res := sample()
+	out := render(t, res, fs, Options{Width: 120, Now: now})
+	for _, want := range []string{"Why this score", "known exploited x2.0", "no fix yet x0.25", "known-exploited floor raises it to 85"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q:\n%s", want, out)
+		}
+	}
+}
+
+var denylist = []string{"f#ck", "f*ck", "fuck", "fck", "sh*t", "sh#t", "shit", "crap", "damn", "bitch", "asshole", "idiot", "stupid", "dumb", "screwed"}
+
+func TestOutputPassesDenylist(t *testing.T) {
+	fs, res := sample()
+	outs := []string{
+		render(t, res, fs, Options{Width: 80, Now: now}),
+		render(t, res, fs, Options{Width: 80, Now: now, Recent: 24 * time.Hour, RecentLabel: "1d"}),
+		render(t, score.Score(correlate.Result{}), nil, Options{Width: 80}),
+	}
+	for _, level := range []string{score.LevelLow, score.LevelModerate, score.LevelHigh, score.LevelCritical} {
+		outs = append(outs, score.VerdictFor(level, false))
+	}
+	for _, out := range outs {
+		low := strings.ToLower(out)
+		for _, bad := range denylist {
+			if strings.Contains(low, bad) {
+				t.Errorf("output contains %q:\n%s", bad, out)
+			}
+		}
+	}
+}
