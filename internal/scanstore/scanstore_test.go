@@ -277,17 +277,20 @@ func TestLoadRejectsSymlink(t *testing.T) {
 }
 
 // Load rejects a parsed-but-insane record (item 6): bad timestamp, level,
-// score, confidence, count or an empty version.
+// score, confidence, count or an empty version. Each case is an otherwise
+// complete record with a single bad field, so it reaches the relational checks
+// rather than tripping the missing-field guard first.
 func TestLoadRejectsInsaneRecord(t *testing.T) {
+	const good = `{"level":"LOW","score":10,"verdict":"ok","confidence":"HIGH","unavailable":false,"resolved":1,"checked":1,"counts":{"critical":0,"high":0,"medium":0}}`
 	cases := map[string]string{
-		"bad run_at":     `{"schema_version":1,"run_at":"not-a-date","hfai_version":"dev","result":{"level":"LOW","score":10,"confidence":"HIGH"}}`,
-		"empty version":  `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"","result":{"level":"LOW","score":10,"confidence":"HIGH"}}`,
-		"bad level":      `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"SEVERE","score":10,"confidence":"HIGH"}}`,
-		"empty level":    `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"","score":10,"confidence":"HIGH"}}`,
-		"score high":     `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"LOW","score":101,"confidence":"HIGH"}}`,
-		"score negative": `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"LOW","score":-1,"confidence":"HIGH"}}`,
-		"bad confidence": `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"LOW","score":10,"confidence":"MAYBE"}}`,
-		"negative count": `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"LOW","score":10,"confidence":"HIGH","counts":{"critical":-1}}}`,
+		"bad run_at":     `{"schema_version":1,"run_at":"not-a-date","hfai_version":"dev","result":` + good + `}`,
+		"empty version":  `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"","result":` + good + `}`,
+		"bad level":      `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"SEVERE","score":10,"verdict":"ok","confidence":"HIGH","unavailable":false,"resolved":1,"checked":1,"counts":{"critical":0,"high":0,"medium":0}}}`,
+		"empty level":    `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"","score":10,"verdict":"ok","confidence":"HIGH","unavailable":false,"resolved":1,"checked":1,"counts":{"critical":0,"high":0,"medium":0}}}`,
+		"score high":     `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"LOW","score":101,"verdict":"ok","confidence":"HIGH","unavailable":false,"resolved":1,"checked":1,"counts":{"critical":0,"high":0,"medium":0}}}`,
+		"score negative": `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"LOW","score":-1,"verdict":"ok","confidence":"HIGH","unavailable":false,"resolved":1,"checked":1,"counts":{"critical":0,"high":0,"medium":0}}}`,
+		"bad confidence": `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"LOW","score":10,"verdict":"ok","confidence":"MAYBE","unavailable":false,"resolved":1,"checked":1,"counts":{"critical":0,"high":0,"medium":0}}}`,
+		"negative count": `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"LOW","score":10,"verdict":"ok","confidence":"HIGH","unavailable":false,"resolved":1,"checked":1,"counts":{"critical":-1,"high":0,"medium":0}}}`,
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -300,12 +303,119 @@ func TestLoadRejectsInsaneRecord(t *testing.T) {
 	}
 }
 
-// An unavailable result with an empty level is valid (score is NoScore).
+// An unavailable result with an empty level is valid (score is NoScore). The
+// record still carries every schema field, including the zero-valued verdict,
+// counts, resolved and checked that Save emits for an unavailable result.
 func TestLoadAcceptsUnavailable(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	writeFile(t, []byte(`{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"","score":-1,"unavailable":true,"confidence":"LOW"}}`))
+	writeFile(t, []byte(`{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"","score":-1,"verdict":"","confidence":"LOW","unavailable":true,"resolved":0,"checked":0,"counts":{"critical":0,"high":0,"medium":0}}}`))
 	if _, err := Load(); err != nil {
 		t.Fatalf("unexpected err = %v", err)
+	}
+}
+
+// completeRecord is a syntactically and relationally valid stored record with
+// every schema-emitted field present, used as the base for the missing- and
+// null-field tables.
+const completeRecord = `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"LOW","score":10,"verdict":"ok","confidence":"HIGH","unavailable":false,"resolved":1,"checked":1,"counts":{"critical":0,"high":0,"medium":0}}}`
+
+// Load rejects a record that omits any field the schema always emits, so a
+// truncated or hand-edited file never reads as zero values. completeRecord
+// itself must load, proving each case fails only on the removed field.
+func TestLoadRejectsMissingField(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	writeFile(t, []byte(completeRecord))
+	if _, err := Load(); err != nil {
+		t.Fatalf("complete record should load, got %v", err)
+	}
+	cases := map[string]string{
+		"schema_version":  `{"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"LOW","score":10,"verdict":"ok","confidence":"HIGH","unavailable":false,"resolved":1,"checked":1,"counts":{"critical":0,"high":0,"medium":0}}}`,
+		"run_at":          `{"schema_version":1,"hfai_version":"dev","result":{"level":"LOW","score":10,"verdict":"ok","confidence":"HIGH","unavailable":false,"resolved":1,"checked":1,"counts":{"critical":0,"high":0,"medium":0}}}`,
+		"hfai_version":    `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","result":{"level":"LOW","score":10,"verdict":"ok","confidence":"HIGH","unavailable":false,"resolved":1,"checked":1,"counts":{"critical":0,"high":0,"medium":0}}}`,
+		"result":          `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev"}`,
+		"score":           `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"LOW","verdict":"ok","confidence":"HIGH","unavailable":false,"resolved":1,"checked":1,"counts":{"critical":0,"high":0,"medium":0}}}`,
+		"verdict":         `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"LOW","score":10,"confidence":"HIGH","unavailable":false,"resolved":1,"checked":1,"counts":{"critical":0,"high":0,"medium":0}}}`,
+		"confidence":      `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"LOW","score":10,"verdict":"ok","unavailable":false,"resolved":1,"checked":1,"counts":{"critical":0,"high":0,"medium":0}}}`,
+		"unavailable":     `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"LOW","score":10,"verdict":"ok","confidence":"HIGH","resolved":1,"checked":1,"counts":{"critical":0,"high":0,"medium":0}}}`,
+		"resolved":        `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"LOW","score":10,"verdict":"ok","confidence":"HIGH","unavailable":false,"checked":1,"counts":{"critical":0,"high":0,"medium":0}}}`,
+		"checked":         `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"LOW","score":10,"verdict":"ok","confidence":"HIGH","unavailable":false,"resolved":1,"counts":{"critical":0,"high":0,"medium":0}}}`,
+		"counts":          `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"LOW","score":10,"verdict":"ok","confidence":"HIGH","unavailable":false,"resolved":1,"checked":1}}`,
+		"counts.critical": `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"LOW","score":10,"verdict":"ok","confidence":"HIGH","unavailable":false,"resolved":1,"checked":1,"counts":{"high":0,"medium":0}}}`,
+		"counts.high":     `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"LOW","score":10,"verdict":"ok","confidence":"HIGH","unavailable":false,"resolved":1,"checked":1,"counts":{"critical":0,"medium":0}}}`,
+		"counts.medium":   `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"LOW","score":10,"verdict":"ok","confidence":"HIGH","unavailable":false,"resolved":1,"checked":1,"counts":{"critical":0,"high":0}}}`,
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			writeFile(t, []byte(body))
+			if _, err := Load(); !errors.Is(err, ErrCorrupt) {
+				t.Fatalf("err = %v, want ErrCorrupt", err)
+			}
+		})
+	}
+}
+
+// Load rejects a record where a required field is present but explicitly null,
+// which decodes to the same zero value as an absent field.
+func TestLoadRejectsNullField(t *testing.T) {
+	cases := map[string]string{
+		"schema_version":  `{"schema_version":null,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"LOW","score":10,"verdict":"ok","confidence":"HIGH","unavailable":false,"resolved":1,"checked":1,"counts":{"critical":0,"high":0,"medium":0}}}`,
+		"run_at":          `{"schema_version":1,"run_at":null,"hfai_version":"dev","result":{"level":"LOW","score":10,"verdict":"ok","confidence":"HIGH","unavailable":false,"resolved":1,"checked":1,"counts":{"critical":0,"high":0,"medium":0}}}`,
+		"hfai_version":    `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":null,"result":{"level":"LOW","score":10,"verdict":"ok","confidence":"HIGH","unavailable":false,"resolved":1,"checked":1,"counts":{"critical":0,"high":0,"medium":0}}}`,
+		"result":          `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":null}`,
+		"score":           `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"LOW","score":null,"verdict":"ok","confidence":"HIGH","unavailable":false,"resolved":1,"checked":1,"counts":{"critical":0,"high":0,"medium":0}}}`,
+		"verdict":         `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"LOW","score":10,"verdict":null,"confidence":"HIGH","unavailable":false,"resolved":1,"checked":1,"counts":{"critical":0,"high":0,"medium":0}}}`,
+		"confidence":      `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"LOW","score":10,"verdict":"ok","confidence":null,"unavailable":false,"resolved":1,"checked":1,"counts":{"critical":0,"high":0,"medium":0}}}`,
+		"unavailable":     `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"LOW","score":10,"verdict":"ok","confidence":"HIGH","unavailable":null,"resolved":1,"checked":1,"counts":{"critical":0,"high":0,"medium":0}}}`,
+		"resolved":        `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"LOW","score":10,"verdict":"ok","confidence":"HIGH","unavailable":false,"resolved":null,"checked":1,"counts":{"critical":0,"high":0,"medium":0}}}`,
+		"checked":         `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"LOW","score":10,"verdict":"ok","confidence":"HIGH","unavailable":false,"resolved":1,"checked":null,"counts":{"critical":0,"high":0,"medium":0}}}`,
+		"counts":          `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"LOW","score":10,"verdict":"ok","confidence":"HIGH","unavailable":false,"resolved":1,"checked":1,"counts":null}}`,
+		"counts.critical": `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"LOW","score":10,"verdict":"ok","confidence":"HIGH","unavailable":false,"resolved":1,"checked":1,"counts":{"critical":null,"high":0,"medium":0}}}`,
+		"counts.high":     `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"LOW","score":10,"verdict":"ok","confidence":"HIGH","unavailable":false,"resolved":1,"checked":1,"counts":{"critical":0,"high":null,"medium":0}}}`,
+		"counts.medium":   `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"LOW","score":10,"verdict":"ok","confidence":"HIGH","unavailable":false,"resolved":1,"checked":1,"counts":{"critical":0,"high":0,"medium":null}}}`,
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			writeFile(t, []byte(body))
+			if _, err := Load(); !errors.Is(err, ErrCorrupt) {
+				t.Fatalf("err = %v, want ErrCorrupt", err)
+			}
+		})
+	}
+}
+
+// The reviewer's exact example: a record carrying only level "LOW" and
+// confidence "HIGH", with no score and no counts, must not load as a zero-risk
+// card. It is rejected as corrupt (missing score).
+func TestLoadRejectsPartialResult(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	writeFile(t, []byte(`{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"LOW","confidence":"HIGH"}}`))
+	if _, err := Load(); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("err = %v, want ErrCorrupt", err)
+	}
+}
+
+// Load rejects a complete record with non-whitespace appended after the JSON.
+func TestLoadRejectsTrailingData(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	writeFile(t, []byte(completeRecord+"\ntrailing garbage"))
+	if _, err := Load(); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("err = %v, want ErrCorrupt", err)
+	}
+}
+
+// A record that Save actually produced always loads, including the unavailable
+// path where verdict, resolved, checked and counts are all zero but present.
+func TestLoadAcceptsSavedUnavailable(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	s := sampleScan()
+	s.Result = score.Result{Score: score.NoScore, Unavailable: true, Confidence: score.ConfidenceLow}
+	if err := Save(s); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(); err != nil {
+		t.Fatalf("saved unavailable scan should load, got %v", err)
 	}
 }
 

@@ -32,7 +32,7 @@ Review round 1 findings (all resolved):
 
 ## Share card and persistence (`feat/share-card`, #10)
 
-Status: implemented, two commits on top of `main`. This section records what was done, the decisions taken, the tests, and review round 1 with its resolutions. No independent review round 2 has been run yet.
+Status: implemented, with commits on top of `main`. This section records what was done, the decisions taken, the tests, review round 1 with its resolutions, and review round 2 (independent) below.
 
 What was done:
 
@@ -66,6 +66,15 @@ Review round 1 findings (all resolved):
 8. **MINOR** the "Wrote share card to ..." write error was ignored. Resolved: the write is checked and exits 4 on failure; tested with a failing writer.
 9. **MINOR** the privacy test was weak. Resolved: a non-clean synthetic finding with a distinctive package name and CVE id asserts neither reaches the stored JSON and the PNG decodes at 1080x1350; an `internal/share` test checks every fixture's texts.
 10. **MINOR** docs were stale. Resolved: `docs/handoff.md` and `docs/architecture.md` describe the implemented store, flags, exit codes, safety rules and staleness decision.
+
+Review round 2 (independent) — 4 findings:
+
+1. **Output overwrite race / existing PNG.** `hfai share -o PATH` (or the default `./hfai-card.png`) replaces an existing PNG at that path. Documented as a decision: replacing an existing PNG is intended — regenerating a card overwrites the previous card — while a non-PNG target, a non-regular target (directory, symlink, FIFO, device) and the saved scan are refused (exit 4). The same-user TOCTOU between the `safeOutputTarget` check and the write is not a threat for a CLI that only ever acts on the invoking user's own paths; the check already refuses symlinks and non-regular files. See `docs/architecture.md` §Security and privacy and §Share card and persistence. No code change.
+2. **Cache writes during a share that has to scan.** When no stored scan exists, `--rescan` is given, or the store is corrupt, `hfai share` runs the same pipeline as `hfai scan`, which writes its feed cache under the XDG cache dir (`docs/architecture.md` §Offline cache) and persists the scan it produced. Documented: these are existing `scan` writes, not a `share`-specific side effect; from a stored scan, `share` writes only the PNG. No code change.
+3. **fd-based no-follow checks.** `Save`/`Load` and `safeOutputTarget` guard against symlinks and non-regular files with an `Lstat`-then-open sequence rather than fd-based (`O_NOFOLLOW` / `fstat`) checks. For a CLI acting only on the invoking user's own paths this is not a threat. Documented as a decision; fd-based no-follow hardening is a possible future change. No code change.
+4. **Malformed records loaded as zero values.** `scanstore.Load` accepted a record with missing fields as zero values (e.g. level "LOW", confidence "HIGH", no score or counts), rendering a zero-risk card. Fixed: `Load` now decodes into a pointer-field shadow and rejects with `ErrCorrupt` any schema-emitted field that is absent or null (top level `schema_version`, `run_at`, `hfai_version`, `result`; in `result` `score`, `verdict`, `confidence`, `unavailable`, `resolved`, `checked`, `counts`; in `counts` `critical`, `high`, `medium`; `level` stays optional only when `unavailable` is true), and rejects trailing data; the existing relational checks are kept. Tests cover each missing field, each null field, the exact example above, trailing garbage, and that a record produced by `Save` (including the unavailable path) still loads.
+
+Resolution summary: finding 4 is fixed with tests; findings 1–3 are documented as decisions above. fd-based no-follow hardening (finding 3) is noted as a possible future change.
 
 ## Scoring (#8)
 

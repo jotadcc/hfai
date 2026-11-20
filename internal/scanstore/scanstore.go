@@ -46,8 +46,8 @@ const fileName = "scan.json"
 var ErrNoScan = errors.New("scanstore: no saved scan")
 
 // ErrCorrupt is returned (wrapped) by Load when the scan file exists but cannot
-// be read, is not valid JSON, exceeds the size cap, or has an unknown schema
-// version.
+// be read, is not valid JSON, has trailing data, exceeds the size cap, has an
+// unknown schema version, or omits a field the schema always emits.
 var ErrCorrupt = errors.New("scanstore: saved scan is corrupt")
 
 // Scan is the persisted record. It stores the scoring Result and the metadata
@@ -141,8 +141,9 @@ func Save(s Scan) error {
 
 // Load reads the most recent scan. It returns ErrNoScan when no file exists and
 // ErrCorrupt (wrapped) when the file exists but cannot be used: a symlink or
-// non-regular file in its place, an unreadable or oversized file, invalid JSON,
-// an unknown schema version, or a record that is not internally sane.
+// non-regular file in its place, an unreadable or oversized file, invalid JSON
+// or trailing data, an unknown schema version, a record missing a field the
+// schema always emits, or a record that is not internally sane.
 func Load() (Scan, error) {
 	p, err := path()
 	if err != nil {
@@ -183,16 +184,94 @@ func Load() (Scan, error) {
 	}
 
 	var s Scan
+	// json.Unmarshal parses a single JSON value and rejects any trailing
+	// non-whitespace, so a record with garbage appended is reported as corrupt.
 	if err := json.Unmarshal(data, &s); err != nil {
 		return Scan{}, fmt.Errorf("%w: parse: %v", ErrCorrupt, err)
 	}
+	// Gate on the format version before requiring fields: a future schema may
+	// rename or drop them, so it is reported as an unknown version, not as a
+	// missing field.
 	if s.SchemaVersion != SchemaVersion {
 		return Scan{}, fmt.Errorf("%w: unknown schema version %d", ErrCorrupt, s.SchemaVersion)
+	}
+	if err := requireFields(data); err != nil {
+		return Scan{}, fmt.Errorf("%w: %v", ErrCorrupt, err)
 	}
 	if err := validateScan(s); err != nil {
 		return Scan{}, fmt.Errorf("%w: %v", ErrCorrupt, err)
 	}
 	return s, nil
+}
+
+// requireFields rejects a record that parses but omits (or nulls) a field the
+// schema always emits. Save writes every one of these on every record, so an
+// absent field means the file was truncated or hand-edited, not written by us:
+// treat it as corrupt and re-scan rather than let a missing field read as a
+// zero value (a missing score and counts would otherwise render a zero-risk
+// "LOW"/"HIGH confidence" card). Decoding into pointer fields distinguishes
+// present-but-zero (non-nil) from absent-or-null (nil); Level stays optional
+// here because validateScan already requires it on an available result.
+func requireFields(data []byte) error {
+	type reqCounts struct {
+		Critical *int `json:"critical"`
+		High     *int `json:"high"`
+		Medium   *int `json:"medium"`
+	}
+	type reqResult struct {
+		Score       *int       `json:"score"`
+		Verdict     *string    `json:"verdict"`
+		Confidence  *string    `json:"confidence"`
+		Unavailable *bool      `json:"unavailable"`
+		Resolved    *int       `json:"resolved"`
+		Checked     *int       `json:"checked"`
+		Counts      *reqCounts `json:"counts"`
+	}
+	type reqScan struct {
+		SchemaVersion *int       `json:"schema_version"`
+		RunAt         *string    `json:"run_at"`
+		HFAIVersion   *string    `json:"hfai_version"`
+		Result        *reqResult `json:"result"`
+	}
+	var sh reqScan
+	if err := json.Unmarshal(data, &sh); err != nil {
+		return fmt.Errorf("decode: %v", err)
+	}
+	switch {
+	case sh.SchemaVersion == nil:
+		return fmt.Errorf("missing schema_version")
+	case sh.RunAt == nil:
+		return fmt.Errorf("missing run_at")
+	case sh.HFAIVersion == nil:
+		return fmt.Errorf("missing hfai_version")
+	case sh.Result == nil:
+		return fmt.Errorf("missing result")
+	}
+	switch r := sh.Result; {
+	case r.Score == nil:
+		return fmt.Errorf("missing result.score")
+	case r.Verdict == nil:
+		return fmt.Errorf("missing result.verdict")
+	case r.Confidence == nil:
+		return fmt.Errorf("missing result.confidence")
+	case r.Unavailable == nil:
+		return fmt.Errorf("missing result.unavailable")
+	case r.Resolved == nil:
+		return fmt.Errorf("missing result.resolved")
+	case r.Checked == nil:
+		return fmt.Errorf("missing result.checked")
+	case r.Counts == nil:
+		return fmt.Errorf("missing result.counts")
+	}
+	switch c := sh.Result.Counts; {
+	case c.Critical == nil:
+		return fmt.Errorf("missing counts.critical")
+	case c.High == nil:
+		return fmt.Errorf("missing counts.high")
+	case c.Medium == nil:
+		return fmt.Errorf("missing counts.medium")
+	}
+	return nil
 }
 
 // validateScan rejects a parsed-but-insane record: a RunAt that is not RFC3339,
