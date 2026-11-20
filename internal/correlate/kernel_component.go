@@ -224,12 +224,12 @@ func mergeKernelGroup(group []Finding, inv inventory.Inventory, feeds FeedSet, k
 		// gate from a same-state reading is kept only if its fixed version
 		// still reaches the merged kernel fix ABI.
 		target := merged.fixTarget()
-		if sameStatePro(sorted, merged.Exposure, target) {
+		if sameStatePro(sorted, merged.Exposure, target) && !standardPublication(target, feeds.Remediation[kernelSrc]) {
 			merged.Remediation = Remediation{Status: RemediationRequiresPro, Detail: target.withKernelABI("fix is gated behind Ubuntu Pro/ESM per OSV ecosystem")}
 		} else {
 			merged.Remediation = remediationFor(merged.Exposure, target, nil, feeds.Remediation[kernelSrc])
 		}
-	} else if best.Remediation.Status != RemediationRequiresPro && sameStatePro(sorted, merged.Exposure, merged.fixTarget()) {
+	} else if best.Remediation.Status != RemediationRequiresPro && sameStatePro(sorted, merged.Exposure, merged.fixTarget()) && !standardPublication(merged.fixTarget(), feeds.Remediation[kernelSrc]) {
 		merged.Remediation = Remediation{Status: RemediationRequiresPro, Detail: merged.fixTarget().withKernelABI("fix is gated behind Ubuntu Pro/ESM per OSV ecosystem")}
 	}
 
@@ -255,7 +255,7 @@ func mergeKernelGroup(group []Finding, inv inventory.Inventory, feeds FeedSet, k
 // when the target is unverifiable, and only if that finding's own fixed
 // version reaches the merged fixed version and kernel fix ABI.
 func sameStatePro(group []Finding, state ExposureState, target fixTarget) bool {
-	if target.unresolved {
+	if target.unresolved || target.empty() {
 		return false
 	}
 	for _, f := range group {
