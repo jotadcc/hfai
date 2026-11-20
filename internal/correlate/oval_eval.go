@@ -3,6 +3,7 @@ package correlate
 import (
 	"github.com/jotadcc/hfai/internal/inventory"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -403,18 +404,32 @@ func (m *OVALModel) kernelOnly(n *OVALNode) bool {
 	return found && !other
 }
 
-// kernelFixABI returns the ABI threshold of the kernel variable_test that
-// makes a true kernel definition true for this host (e.g. "0:6.8.0-149"), or
-// "" when there is none. Only branches that evaluate true are walked, so a
-// threshold for another flavor is never picked up. If several thresholds
-// apply, the highest wins (the fix must satisfy all of them); if they cannot
-// be compared, it fails closed to "" so the finding stays without a fix.
-func (m *OVALModel) kernelFixABI(root *OVALNode, inv inventory.Inventory) string {
-	best := ""
-	failed := false
+type kernelFixResult uint8
+
+const (
+	kernelFixNone          kernelFixResult = iota // no ABI threshold clears the definition
+	kernelFixFound                                // abi clears the definition
+	kernelFixIndeterminate                        // thresholds exist but could not be resolved
+)
+
+// kernelFixABI finds the lowest ABI threshold (e.g. "0:6.8.0-149") that makes
+// a kernel definition that is true for this host evaluate false. Candidates
+// are the thresholds of the variable_tests on branches that are true now;
+// each one is checked by re-evaluating the whole definition with the running
+// release moved to that ABI (same flavor, same architecture). That check is
+// what makes the answer correct for OR branches that stay true without a
+// version test and for several thresholds under AND.
+//
+// It reports kernelFixNone when no candidate clears the definition (no known
+// kernel fix for this flavor), and kernelFixIndeterminate when a threshold or
+// the running flavor cannot be parsed or the re-evaluation is unknown, so the
+// caller never turns uncertainty into a definite answer.
+func (m *OVALModel) kernelFixABI(root *OVALNode, inv inventory.Inventory) (string, kernelFixResult) {
+	var thresholds []string
+	bad := false
 	var walk func(*OVALNode)
 	walk = func(n *OVALNode) {
-		if n == nil || failed || n.Negate || m.eval(n, inv, map[string]bool{}, 0) != ovalTrue {
+		if n == nil || bad || n.Negate || m.eval(n, inv, map[string]bool{}, 0) != ovalTrue {
 			return
 		}
 		if n.Kind == "criterion" {
@@ -423,22 +438,11 @@ func (m *OVALModel) kernelFixABI(root *OVALNode, inv inventory.Inventory) string
 				return
 			}
 			v := m.States[t.StateRefs[0]].Value
-			if v == "" || validateDebianVersion(v) != nil {
-				failed = true
+			if validateDebianVersion(v) != nil {
+				bad = true
 				return
 			}
-			if best == "" {
-				best = v
-				return
-			}
-			cmp, err := compareVersions(v, best)
-			if err != nil {
-				failed = true
-				return
-			}
-			if cmp > 0 {
-				best = v
-			}
+			thresholds = append(thresholds, v)
 			return
 		}
 		for _, c := range n.Children {
@@ -446,10 +450,56 @@ func (m *OVALModel) kernelFixABI(root *OVALNode, inv inventory.Inventory) string
 		}
 	}
 	walk(root)
-	if failed {
-		return ""
+	if bad {
+		return "", kernelFixIndeterminate
 	}
-	return best
+	if len(thresholds) == 0 {
+		return "", kernelFixNone
+	}
+	_, flavor, ok := splitKernelRelease(inv.Kernel.Running)
+	if !ok {
+		return "", kernelFixIndeterminate
+	}
+	var sortErr error
+	sort.SliceStable(thresholds, func(i, j int) bool {
+		cmp, err := compareVersions(thresholds[i], thresholds[j])
+		if err != nil {
+			sortErr = err
+		}
+		return cmp < 0
+	})
+	if sortErr != nil {
+		return "", kernelFixIndeterminate
+	}
+	for _, th := range thresholds {
+		rel, ok := kernelReleaseAt(th, flavor)
+		if !ok {
+			return "", kernelFixIndeterminate
+		}
+		hyp := inv
+		hyp.Kernel.Running = rel
+		switch m.eval(root, hyp, map[string]bool{}, 0) {
+		case ovalFalse:
+			return th, kernelFixFound
+		case ovalUnknown:
+			return "", kernelFixIndeterminate
+		}
+	}
+	return "", kernelFixNone
+}
+
+// kernelReleaseAt turns an OVAL ABI threshold ("0:6.8.0-149") into the uname
+// release a kernel of the given flavor would report at that ABI
+// ("6.8.0-149-generic"). Only epoch 0 maps to a uname release.
+func kernelReleaseAt(threshold, flavor string) (string, bool) {
+	abi := strings.TrimPrefix(threshold, "0:")
+	if strings.Contains(abi, ":") {
+		return "", false
+	}
+	if got, ok := kernelABI(abi); !ok || got != abi {
+		return "", false
+	}
+	return abi + "-" + flavor, true
 }
 
 func (m *OVALModel) kernelCandidates(inv inventory.Inventory) map[string][]candidate {
@@ -468,12 +518,19 @@ func (m *OVALModel) kernelCandidates(inv inventory.Inventory) map[string][]candi
 		cls := classification{state: Unknown, detail: "kernel criteria could not be evaluated"}
 		fixABI := ""
 		if v == ovalTrue {
-			cls = classification{state: VulnerableNoFix, detail: "running kernel matches affected flavor"}
-			fixABI = m.kernelFixABI(d.Criteria, inv)
-			if fixABI != "" {
+			abi, res := m.kernelFixABI(d.Criteria, inv)
+			switch res {
+			case kernelFixFound:
 				// The threshold is a kernel ABI, not a source package version, so it
 				// is carried in FixedKernelABI and never in FixedVersion.
-				cls = classification{state: VulnerableFixAvailable, detail: "running kernel ABI is below " + fixABI}
+				fixABI = abi
+				cls = classification{state: VulnerableFixAvailable, detail: "running kernel ABI is below " + abi}
+			case kernelFixIndeterminate:
+				// A version test matched, so a fix exists, but its ABI could not be
+				// resolved: no ABI is recorded and reboot-required stays unknown.
+				cls = classification{state: VulnerableFixAvailable, detail: "running kernel is below a fixed ABI that could not be determined"}
+			default:
+				cls = classification{state: VulnerableNoFix, detail: "running kernel matches affected flavor"}
 			}
 		}
 		for _, cve := range d.CVEs {
