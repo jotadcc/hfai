@@ -4,7 +4,18 @@ Status as of 2026-11-20. #6 and #7 (correlation) are merged (PR #22) and #8 (sco
 
 ## Scan and terminal output (`feat/scan-render`, #9)
 
-Status: implemented and pushed, **not reviewed yet and no PR opened**. Next step: run the independent review (sol), fix, then open the PR.
+Status: implemented and pushed. Round 1 of the independent review (sol) asked for changes; **nothing below is fixed yet and no PR is open**. Next step: fix these, rerun the review until it is OK, then open the PR.
+
+Review round 1 findings:
+
+1. **MAJOR** `internal/render/render.go` (actions): "kernel ABI X or later" does not say it only holds within the validated kernel series, and when an action has both a kernel ABI and a fixed version the `switch` hides the version, although both are required. Show the scope and every requirement; add a test with both fields.
+2. **MAJOR** `internal/render/render.go` (width): at 40 and 50 columns truncation drops information (the exposure state is cut to `vulnerabl…`, the weighted points disappear, the remediation ABI is cut). Use continuation lines instead of truncating, and test that state, points, modifiers and fix target survive at 40 and 50 columns.
+3. **MINOR** `cmd/hfai/main.go`: `--recent=106752d` / `--recent=2562048h` pass `ParseUint` but overflow `time.Duration` (negative, so the filter silently turns off). Validate the limit before multiplying; test the largest valid value and the first invalid one for each unit.
+4. **MINOR** `internal/render/render.go`: the disclosure date per (CVE, component) is "last non-nil wins", so `linux` and `linux-signed` findings can change eligibility with input order, and an invalid date can overwrite a valid one. Use a deterministic rule (for example the earliest valid date) and test both orders.
+5. **MINOR** `internal/render/render.go`: date-only values are midnight UTC, so with `--recent=3h` at 12:00 UTC a finding dated today is excluded. Decide and document how day-precision dates behave when the cutoff falls inside that day; test with a fixed clock.
+6. **MINOR** `internal/render/render.go`: some lines exceed the width (the `--recent` notice is 68 columns, and `wrap` leaves a word longer than the line untouched, such as a URL in a gap reason). Extend `TestWidthIsRespected` to the filter and to a long token.
+7. **MINOR** `internal/render/render.go`: the counter says "showing N" before the 15-row limit is applied (20 matches say 20 but print 15), and "the score above is unchanged" is printed even when there is no score. Test with more than 15 matches and with an unavailable result.
+8. **Tests missing in `cmd/hfai`:** one primary feed down with partial findings (exit 3, no score), a failing writer (exit 4), and comparing the whole summary before the findings list with and without `--recent`.
 
 - `internal/render`: prints the score and level (or "not available"), confidence, counts, verdict, gaps and data-quality notes, the ranked contributions behind the score (modifiers and the KEV floor shown), remediation actions separate from exposure, and the findings list. `NO_COLOR` is honored (also in `cmd/hfai`: any non-empty value, and only a terminal is colored), width comes from `COLUMNS` (default 80, minimum 40), and lines never exceed it. Goldens in `internal/render/testdata/` are generated from synthetic findings (`go test ./internal/render -run Golden -update`).
 - `--recent 7d|3h` is a view filter on the findings list only: the score, level and explanation do not change, and findings without a usable disclosure date are counted but not shown.
