@@ -233,6 +233,12 @@ func mergeKernelGroup(group []Finding, inv inventory.Inventory, feeds FeedSet, k
 		merged.Remediation = Remediation{Status: RemediationRequiresPro, Detail: merged.fixTarget().withKernelABI("fix is gated behind Ubuntu Pro/ESM per OSV ecosystem")}
 	}
 
+	// Whatever path set it, a Pro-only gate is contradicted by the running
+	// kernel's own standard-pocket publication of the fix.
+	if merged.Remediation.Status == RemediationRequiresPro && standardPublication(merged.fixTarget(), feeds.Remediation[kernelSrc]) {
+		merged.Remediation = remediationFor(merged.Exposure, merged.fixTarget(), nil, feeds.Remediation[kernelSrc])
+	}
+
 	// Rebuild annotations: carry the non-derived notes (dropping livepatch
 	// lines, which annotateRunningKernel re-adds below), then record the
 	// component merge and any cross-source state conflict.
