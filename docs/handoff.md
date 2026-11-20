@@ -1,12 +1,12 @@
 # Handoff: correlation branch (`feat/correlation`)
 
-Status as of 2026-11-19. Draft work for #6 (feed retrieval and cache) and #7 (state engine).
+Status as of 2026-11-19 (updated after the kernel fix ABI and review follow-ups). Draft work for #6 (feed retrieval and cache) and #7 (state engine).
 
 ## Branch state
 
 - Based on `main` at f68aed6 (after the CLI base merge). It uses `internal/inventory`, `internal/system` and `internal/dpkg` types directly.
 - New packages: `internal/cache`, `internal/feeds`, `internal/correlate`. Fixtures are in `testdata/feeds/`, and the measurement helper is in `hack/oval-measure/`.
-- `gofmt -l .` is clean, `go vet ./...` passes, and `go test -race -short ./...` passes.
+- `gofmt -l .` is clean and `go vet ./...` passes. `go test -race ./...` passes except `TestRenderTime` in `internal/share` (open finding 3).
 
 ## Done
 
@@ -31,17 +31,32 @@ Status as of 2026-11-19. Draft work for #6 (feed retrieval and cache) and #7 (st
   - `BuildFeedSet` keeps usable cached or last-known-good data when a refresh fails (it now checks `Freshness.Available`).
   - `BuildFeedSet` uses `FetchOSVReport` and passes OSV coverage notes into `FeedSet.Coverage`. `FetchOSV` and `ParseOSVAll` were removed.
   - Kernel double count: OSV reported kernel CVEs under `linux` and OVAL under `linux-signed`. `internal/correlate/kernel_component.go` now merges findings for the running kernel ABI into one finding per CVE. In the measurement, combined findings went from 14,950 to 11,693, and unique CVE counts are unchanged.
+  - Kernel fix ABI: OVAL kernel findings now carry the fixing ABI threshold (for example `0:6.8.0-149`) in the structured field `Finding.FixedKernelABI` (and `Advisory.FixedKernelABI`). `FixedVersion` never receives the ABI.
+    - `kernelFixABI` (`oval_eval.go`) supports the shape Canonical publishes: AND/OR of uname flavor tests and "less than" `variable_test`s, without negation. A candidate threshold is accepted only if re-evaluating the definition with the running release moved to that ABI, and to every higher threshold in the definition, gives false. The lowest accepted threshold wins. An OR branch that stays true without a version test means no fix (`VULNERABLE_NO_FIX`).
+    - Negation, a non-zero epoch, an unparsable flavor or an unknown re-evaluation are *indeterminate*: the finding is `VULNERABLE_FIX_AVAILABLE` (the definition carries a fixed-kernel test), no ABI is recorded and `RebootRequired` stays nil. An indeterminate reading voids the ABI from other definitions of the same CVE.
+    - Several definitions per CVE: the highest same-state ABI wins. Definitions are walked in ID order, so the result and `ExposureDetail` don't depend on map order. Fixed versions and ABIs are never borrowed from a candidate with a different exposure state.
+    - `remediationFor` checks Launchpad publications against both the source fixed version and the ABI (`6.8.0-149.149` → `6.8.0-149`). `Remediation.Detail` starts with `kernel fix in ABI <abi> or later` when the ABI is the only fix evidence, including for `REQUIRES_PRO`.
+    - `RebootRequired` compares the newest installed image against every piece of fix evidence: false if either fails, nil if either is undetermined. With the ABI, the image must match the running flavor and carry no foreign architecture suffix.
+    - The running kernel's package candidates are merged with the OVAL kernel candidates once, from the raw advisories. Before, an intermediate `Finding` dropped the OSV ecosystem and lost `REQUIRES_PRO`.
+    - On the real noble OVAL, the 2,234 kernel fix-available findings all carry `0:6.8.0-149`. `RebootRequired` is false with only 6.8.0-147 installed and true with a 6.8.0-149 image (before: nil for all of them).
+  - OVAL mixed definitions (package branches OR "is kernel X running" branches, e.g. CVE-2022-25836): when the package is absent but the running kernel's branch is true, the CVE is now a running-kernel finding instead of disappearing silently. Nine definitions on the cloud-image inventory. Definitions that can't be projected safely (negation, `none exist`) and are true without attribution leave a coverage gap.
+  - OVAL AND attribution: every sibling (package tests included) now conditions a child's attribution, and a false sibling yields `not-affected`. A definition that needs two packages no longer flags the first when the second is absent.
+  - Empty primary feeds: an OSV archive with no advisory for the release, or an OVAL document with no vulnerability definition, is rejected by the cache validator and reported unavailable, so it becomes a coverage gap instead of "complete" coverage.
+  - Running-kernel component: only the running kernel's own variant merges (`linux`/`linux-signed`/`linux-meta`, or the `-hwe-6.8` triplet, and so on). Another variant that shares the ABI (`linux-lowlatency`) stays its own finding.
+  - `REQUIRES_PRO` requires a Pro/ESM advisory with a fixed version; an open Pro range is not evidence of a gated fix.
+  - The subtest that claimed `AVAILABLE_APT` was renamed to `NO_VERIFIED_PATH`. `AVAILABLE_APT` stays unreachable until host `apt-cache policy` evidence is wired in at the CLI layer (#9).
 
 ## Open review findings
 
-1. **MAJOR: kernel fixed version.** In `internal/correlate/oval_eval.go` (`kernelCandidates`), `engine.go` (`remediationFor`) and `kernel.go` (`rebootRequired`), OVAL kernel findings carry the fixing ABI (for example `0:6.8.0-149`) only in `ExposureDetail`, and `FixedVersion` stays empty. As a result, remediation is `NO_VERIFIED_PATH` with no detail, and `RebootRequired` is nil for the largest group of findings.
-   - Proposed fix: add a separate structured field for the kernel fix ABI and put it in `Remediation.Detail`.
-   - Compute `RebootRequired` from `InstalledNewestBinaryPackage` against that ABI, returning nil when it can't be parsed.
-   - Do not put the ABI into `FixedVersion`.
-2. **MINOR:** the subtest named "published in enabled pocket => AVAILABLE_APT" in `internal/correlate/engine_test.go` actually asserts `NO_VERIFIED_PATH`; rename it. `AVAILABLE_APT` is unreachable until host `apt-cache policy` evidence is wired in at the CLI layer.
-3. **MINOR:** `highestFixedVersion` in `internal/feeds/osv.go` falls back to the first fixed string when no version parses. This field is for display and remediation only; classification goes through `classifyOSVRanges`.
-4. **Not wired:** Livepatch status is never used to claim mitigation, and no Livepatch data is collected yet.
-5. **Contract freeze:** the shared Finding, exposure and coverage types live in `internal/correlate/types.go` until the contract-freeze change moves them.
+1. **MINOR:** `highestFixedVersion` in `internal/feeds/osv.go` takes the highest `fixed` event across all ranges (and falls back to the first fixed string when none parses). For a version in the first of two disjoint ranges, `FixedVersion` and the remediation check can point at the second range's fix. Classification is not affected (`classifyOSVRanges` evaluates each range). It needs the range that contains the installed version.
+2. **MINOR:** the OSV cache validator only checks that the archive parses and has advisories for the release. A 200 response with malformed-record coverage notes still replaces a healthy cached copy, which then becomes the last-known-good fallback.
+3. **MINOR:** OSV entries for unsupported Noble channels (e.g. `Ubuntu:Pro:Realtime:24.04:LTS` for `linux-realtime-*`, real fixture `USN-8177-2`) are only counted in `Skipped`. A host with such a package stays assessable without that channel. These counts should reach `FeedSet.Coverage` when an installed package matches.
+4. **MINOR:** the cache writes the blob and its metadata with two separate atomic renames. Two concurrent scans can pair one response's blob with the other's checksum, and the next offline scan deletes the pair as corrupt.
+5. **Not wired:** Livepatch status is never used to claim mitigation, and no Livepatch data is collected yet.
+6. **Test flake under `-race`:** `TestRenderTime` in `internal/share` has a 300 ms budget, and with the race detector the render takes about 600 ms. It passes without `-race`. Since the CI workflow runs `go test -race ./...`, the test should skip under the race detector or relax its budget there (separate change, outside `internal/correlate`).
+7. **Contract freeze:** the shared Finding, exposure and coverage types live in `internal/correlate/types.go` until the contract-freeze change moves them. `Finding.FixedKernelABI` is new and is reflected in `docs/architecture.md`.
+
+Design note: with an indeterminate kernel threshold the finding is `VULNERABLE_FIX_AVAILABLE` rather than `UNKNOWN`. The exposure is confirmed (the definition is true) and the definition carries Canonical's fixed-kernel version test; only the ABI that clears this host is unresolved, so no ABI is shown and reboot-required stays nil.
 
 ## Real-data measurement (opt-in)
 
@@ -60,20 +75,20 @@ Inputs:
 - https://security-metadata.canonical.com/osv/osv-all.tar.xz
 - An inventory built by `hack/oval-measure/build_inventory.py` from the Ubuntu 24.04 cloud image manifest (see `testdata/feeds/README.md`).
 
-Results on 2026-11-19 (664 packages, kernel 6.8.0-147-generic):
+Results on 2026-11-19 (664 packages, kernel 6.8.0-147-generic). Feeds re-downloaded after the review follow-ups; base and branch measured on the same files, with identical combined results:
 
 | | Count |
 |---|---|
-| Combined findings | 11,693 |
+| Combined findings | 11,711 |
 | NOT_EXPOSED | 7,829 |
 | VULNERABLE_FIX_AVAILABLE | 2,269 |
-| VULNERABLE_NO_FIX | 1,595 |
+| VULNERABLE_NO_FIX | 1,613 |
 | UNKNOWN | 0 |
 | Coverage gaps | 0 |
 | Assessable | true |
 
-- Unique CVEs at their most severe state: 2,269 fix available, 1,562 no fix.
-- Where OSV and OVAL cover the same CVE, package and version, they agree in all 4,501 cases.
+- Unique CVEs at their most severe state: 2,269 fix available, 1,580 no fix. The +18 against the earlier run came from the feed update, not the code (the base commit gives the same numbers on the new files).
+- Where OSV and OVAL cover the same CVE, package and version, they agree in all 4,528 cases. The +9 OVAL findings are the mixed kernel definitions above, which OSV already reported.
 - The running kernel accounts for 2,234 fix-available and 1,067 no-fix findings, about 85% of non-clean findings. The 2,234 are fixed by a single kernel update to 6.8.0-149.
 
 ## Next steps
@@ -89,7 +104,6 @@ Results on 2026-11-19 (664 packages, kernel 6.8.0-147-generic):
 - **#10:** scan persistence for `hfai share`. The `Scan` record includes `FeedFreshness` and `Coverage`.
 - **CI:** a workflow is prepared but not committed, because pushing workflow files needs a token with the `workflow` scope. It runs build, vet, gofmt and `go test -race -short`.
 - **Share card (PR #21):** merged. Follow-up design changes are still pending.
-- Before merging this branch, address open finding 1 and get an independent review of the code written in the last pass (`kernel_component.go`, `build.go` and the OSV report APIs).
 
 ## Process rules
 

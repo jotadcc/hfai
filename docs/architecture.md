@@ -148,6 +148,7 @@ type Finding struct {
     Source         string   // "osv" | "oval" | "cve-tracker" | ...
     DisclosureDate *string  // RFC3339 date CVE was disclosed; nil if not reported by any source. Drives --recent filtering.
     RebootRequired *bool    // true = this finding's fix is installed but not yet running (pending reboot); false = fix running or n/a; nil = not checked
+    FixedKernelABI string   // running-kernel findings only: OVAL ABI threshold (e.g. "0:6.8.0-149") the kernel must reach; never copied into FixedVersion
 }
 
 type ScoreResult struct {
