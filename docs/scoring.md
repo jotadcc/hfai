@@ -81,7 +81,10 @@ its absence or gating (ESM/Pro, not-enabled, no path) adds risk, and ease
 of fixing is never read as "safer right now."
 
 The no-fix factor is the one exception, and it is about *actionability*,
-not safety. Canonical tracks every CVE it has not fixed yet (`needed`,
+not safety. It is independent of the remediation multiplier: remediation
+describes the path to a fix (and adds risk when that path is gated or
+unverified), while the no-fix factor describes whether any fix exists at
+all. Both apply. Canonical tracks every CVE it has not fixed yet (`needed`,
 `deferred`, `ignored`, `pending`), and every Ubuntu 24.04 host carries
 hundreds of them — no update can remove them. Counted at full weight they
 fill the top five ranks on any host, so a fully updated host and a host
