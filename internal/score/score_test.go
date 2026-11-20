@@ -7,6 +7,7 @@ package score
 
 import (
 	"fmt"
+	"math"
 	"math/rand"
 	"reflect"
 	"strings"
@@ -583,5 +584,49 @@ func TestEdgeInputs(t *testing.T) {
 	r := Score(correlate.Result{Assessable: true, Freshness: []correlate.FeedFreshness{{Source: "osv"}, {Source: "oval"}}})
 	if r.Confidence != ConfidenceMedium {
 		t.Errorf("empty fetch time: confidence %s", r.Confidence)
+	}
+}
+
+// Two readings of one CVE in one component with different remediation
+// paths: one contribution to the score, both actions kept.
+func TestActionsKeepEveryRemediationPath(t *testing.T) {
+	apt := fnd(1, "pkg-1", "high", correlate.VulnerableFixAvailable, correlate.RemediationAvailableAPT)
+	apt.FixedVersion = "1.0-2"
+	nvp := fnd(1, "pkg-1", "high", correlate.VulnerableFixAvailable, correlate.RemediationNoVerifiedPath)
+	nvp.FixedVersion, nvp.InstalledVersion = "2.0-2", "2.0-1"
+	r := run(apt, nvp)
+	if len(r.Explain.Contributions) != 1 || len(r.Actions) != 2 {
+		t.Fatalf("contributions %d actions %+v", len(r.Explain.Contributions), r.Actions)
+	}
+	// Same target with different details is one action.
+	a := fnd(2, "pkg-2", "high", correlate.VulnerableFixAvailable, correlate.RemediationNoVerifiedPath)
+	b := fnd(3, "pkg-2", "high", correlate.VulnerableFixAvailable, correlate.RemediationNoVerifiedPath)
+	a.FixedVersion, b.FixedVersion = "3.0-2", "3.0-2"
+	a.Remediation.Detail, b.Remediation.Detail = "publication found; host candidate not verified", "no published fixed version found for this host's enabled pockets"
+	if acts := run(a, b).Actions; len(acts) != 1 || acts[0].CVEs != 2 {
+		t.Fatalf("same target split by detail: %+v", acts)
+	}
+}
+
+// Counts keep a CVE's highest tier even when another reading wins the points.
+func TestCountsKeepHighestTier(t *testing.T) {
+	high := kev(fnd(1, "pkg-1", "high", correlate.VulnerableNoFix, correlate.RemediationNoVerifiedPath))
+	crit := kev(fnd(1, "pkg-1", "critical", correlate.VulnerableNoFix, correlate.RemediationNoVerifiedPath))
+	high.InstalledVersion, crit.InstalledVersion = "1.0-1", "2.0-1"
+	for _, order := range [][]correlate.Finding{{high, crit}, {crit, high}} {
+		if c := run(order...).Counts; c != (Counts{Critical: 1}) {
+			t.Fatalf("counts %+v, want one critical", c)
+		}
+	}
+}
+
+// An invalid CVSS (NaN) does not break the tie-break.
+func TestTieBreakWithNaNCVSS(t *testing.T) {
+	a := fnd(1, "pkg-1", "high", correlate.VulnerableNoFix, correlate.RemediationRequiresPro)
+	b := fnd(1, "pkg-1", "high", correlate.VulnerableNoFix, correlate.RemediationNoVerifiedPath)
+	a.CVSSBaseScore, b.CVSSBaseScore = fp(math.NaN()), fp(math.NaN())
+	x, y := run(a, b), run(b, a)
+	if x.Explain.Contributions[0].Remediation != y.Explain.Contributions[0].Remediation {
+		t.Fatalf("NaN CVSS made the result order dependent: %s vs %s", x.Explain.Contributions[0].Remediation, y.Explain.Contributions[0].Remediation)
 	}
 }

@@ -9,6 +9,7 @@ package score
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 
@@ -75,8 +76,8 @@ type Result struct {
 	Gaps []string `json:"gaps,omitempty"`
 	// Notes carry freshness and confidence flags; staleness is never silent.
 	Notes []string `json:"notes,omitempty"`
-	// Resolved and Checked count (CVE, component) pairs; Resolved excludes
-	// UNKNOWN. Checked is 0 when there was nothing to check.
+	// Resolved and Checked count every correlation finding checked; Resolved
+	// excludes UNKNOWN. Checked is 0 when there was nothing to check.
 	Resolved int `json:"resolved"`
 	Checked  int `json:"checked"`
 	// Counts are unique non-clean CVEs by severity tier, for the share card.
@@ -247,6 +248,7 @@ func Score(res correlate.Result) Result {
 	var floor *KEVFloor
 	readings := map[key]int{}
 	uncertain := map[key]bool{}
+	var exposed []scored // every non-clean reading, for counts and actions
 	for _, f := range findings {
 		f.Exposure = normalizeExposure(f.Exposure)
 		// resolved_ratio is over every finding checked, not over the groups.
@@ -255,6 +257,9 @@ func Score(res correlate.Result) Result {
 			out.Resolved++
 		}
 		s := scoreFinding(f)
+		if f.Exposure != correlate.NotExposed {
+			exposed = append(exposed, s)
+		}
 		if floor == nil && confirmedExposed(f.Exposure) && f.KnownExploited != nil && *f.KnownExploited {
 			floor = &KEVFloor{CVE: f.CVE, Component: s.comp, Exposure: string(f.Exposure), Floor: kevFloor}
 		}
@@ -283,9 +288,6 @@ func Score(res correlate.Result) Result {
 			continue // contributes 0 and is not listed
 		}
 		live = append(live, s)
-		if s.f.CVE != "" && s.tier > cveTier[s.f.CVE] {
-			cveTier[s.f.CVE] = s.tier
-		}
 		c := comps[s.comp]
 		if c == nil {
 			c = &Component{Name: s.comp}
@@ -294,6 +296,13 @@ func Score(res correlate.Result) Result {
 		c.Findings++
 		if p := points(s.micro); p > c.Highest {
 			c.Highest = p
+		}
+	}
+	// Counts keep each CVE's highest tier across all its non-clean readings,
+	// whichever reading won the points.
+	for _, s := range exposed {
+		if s.f.CVE != "" && s.tier > cveTier[s.f.CVE] {
+			cveTier[s.f.CVE] = s.tier
 		}
 	}
 	for _, t := range cveTier {
@@ -309,7 +318,9 @@ func Score(res correlate.Result) Result {
 
 	out.Explain = explain(live, floor)
 	out.Components = sortedComponents(comps)
-	out.Actions = actionsFor(live)
+	// Every remediation path correlation reported is kept, not only the one
+	// on the reading that won the points.
+	out.Actions = actionsFor(exposed)
 
 	for _, g := range res.Coverage {
 		out.Gaps = append(out.Gaps, g.Source+": "+g.Reason)
@@ -420,8 +431,13 @@ func findingLess(a, b correlate.Finding) bool {
 	return a.Source < b.Source
 }
 
+// cvssKey orders CVSS values for tie-breaking; nil and NaN get fixed keys so
+// the comparison is total.
 func cvssKey(c *float64) float64 {
-	if c == nil {
+	switch {
+	case c == nil:
+		return -2
+	case math.IsNaN(*c):
 		return -1
 	}
 	return *c
@@ -625,17 +641,19 @@ func sortedComponents(m map[string]*Component) []Component {
 	return out
 }
 
-// actionsFor groups remediation per component, status, fix evidence and
-// detail.
-func actionsFor(live []scored) []Action {
-	type key struct{ comp, status, version, abi, detail string }
+// actionsFor groups remediation per component, status and fix evidence.
+// The detail shown is the first one in the deterministic input order.
+func actionsFor(readings []scored) []Action {
+	type key struct{ comp, status, version, abi string }
 	cves := map[key]map[string]bool{}
 	findings := map[key]int{}
+	detail := map[key]string{}
 	var order []key
-	for _, s := range live {
-		k := key{s.comp, string(s.f.Remediation.Status), s.f.FixedVersion, s.f.FixedKernelABI, s.f.Remediation.Detail}
+	for _, s := range readings {
+		k := key{s.comp, string(s.f.Remediation.Status), s.f.FixedVersion, s.f.FixedKernelABI}
 		if _, ok := cves[k]; !ok {
 			cves[k] = map[string]bool{}
+			detail[k] = s.f.Remediation.Detail
 			order = append(order, k)
 		}
 		findings[k]++
@@ -645,7 +663,7 @@ func actionsFor(live []scored) []Action {
 	}
 	out := make([]Action, 0, len(order))
 	for _, k := range order {
-		out = append(out, Action{Component: k.comp, Status: k.status, FixedVersion: k.version, FixedKernelABI: k.abi, Detail: k.detail, CVEs: len(cves[k]), Findings: findings[k]})
+		out = append(out, Action{Component: k.comp, Status: k.status, FixedVersion: k.version, FixedKernelABI: k.abi, Detail: detail[k], CVEs: len(cves[k]), Findings: findings[k]})
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]
@@ -658,10 +676,8 @@ func actionsFor(live []scored) []Action {
 			return a.Status < b.Status
 		case a.FixedKernelABI != b.FixedKernelABI:
 			return a.FixedKernelABI < b.FixedKernelABI
-		case a.FixedVersion != b.FixedVersion:
-			return a.FixedVersion < b.FixedVersion
 		default:
-			return a.Detail < b.Detail
+			return a.FixedVersion < b.FixedVersion
 		}
 	})
 	return out
