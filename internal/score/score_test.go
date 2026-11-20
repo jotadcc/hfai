@@ -479,7 +479,8 @@ func TestOutputStringsPassDenylist(t *testing.T) {
 			strs = append(strs, c.BaseSource, c.Remediation, c.Exposure, c.Priority, c.Component)
 		}
 		for _, a := range r.Actions {
-			strs = append(strs, a.Detail, a.Status, a.Component)
+			strs = append(strs, a.Status, a.Component)
+			strs = append(strs, a.Details...)
 		}
 	}
 	// Remediation details authored by internal/correlate reach Action.Detail
@@ -499,7 +500,7 @@ func TestOutputStringsPassDenylist(t *testing.T) {
 		g.Remediation.Detail = d
 		inv.Findings = []correlate.Finding{g}
 		for _, a := range Score(inv).Actions {
-			strs = append(strs, a.Detail)
+			strs = append(strs, a.Details...)
 		}
 	}
 	for _, s := range strs {
@@ -603,8 +604,8 @@ func TestActionsKeepEveryRemediationPath(t *testing.T) {
 	b := fnd(3, "pkg-2", "high", correlate.VulnerableFixAvailable, correlate.RemediationNoVerifiedPath)
 	a.FixedVersion, b.FixedVersion = "3.0-2", "3.0-2"
 	a.Remediation.Detail, b.Remediation.Detail = "publication found; host candidate not verified", "no published fixed version found for this host's enabled pockets"
-	if acts := run(a, b).Actions; len(acts) != 1 || acts[0].CVEs != 2 {
-		t.Fatalf("same target split by detail: %+v", acts)
+	if acts := run(a, b).Actions; len(acts) != 1 || acts[0].CVEs != 2 || len(acts[0].Details) != 2 {
+		t.Fatalf("same target split by detail, or a detail lost: %+v", acts)
 	}
 }
 
@@ -628,5 +629,24 @@ func TestTieBreakWithNaNCVSS(t *testing.T) {
 	x, y := run(a, b), run(b, a)
 	if x.Explain.Contributions[0].Remediation != y.Explain.Contributions[0].Remediation {
 		t.Fatalf("NaN CVSS made the result order dependent: %s vs %s", x.Explain.Contributions[0].Remediation, y.Explain.Contributions[0].Remediation)
+	}
+}
+
+func TestExplainShowsCVSSUsed(t *testing.T) {
+	f := fnd(1, "pkg-1", "", correlate.VulnerableFixAvailable, correlate.RemediationUnknown)
+	f.CVSSBaseScore = fp(7.5)
+	if c := run(f).Explain.Contributions[0]; c.BaseSource != "cvss" || c.CVSS == nil || *c.CVSS != 7.5 || c.Base != 35 {
+		t.Fatalf("cvss contribution: %+v", c)
+	}
+	// Priority wins: the CVSS value is not shown as the source.
+	f.Priority = "low"
+	if c := run(f).Explain.Contributions[0]; c.CVSS != nil {
+		t.Fatalf("priority contribution shows cvss: %+v", c)
+	}
+	// The floor replaced a low CVSS band: the value is kept with SeverityBase.
+	g := fnd(2, "pkg-1", "", correlate.Unknown, correlate.RemediationUnknown)
+	g.CVSSBaseScore = fp(2.0)
+	if c := run(g).Explain.Contributions[0]; c.BaseSource != "uncertainty floor" || c.SeverityBase != 5 || c.CVSS == nil || *c.CVSS != 2.0 {
+		t.Fatalf("floored cvss contribution: %+v", c)
 	}
 }

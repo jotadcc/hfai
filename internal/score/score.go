@@ -149,6 +149,9 @@ type Contribution struct {
 	BaseSource   string `json:"base_source"`
 	Base         int    `json:"base"`
 	SeverityBase int    `json:"severity_base,omitempty"`
+	// CVSS is the NVD base score the CVSS band came from, when BaseSource
+	// is "cvss".
+	CVSS *float64 `json:"cvss,omitempty"`
 	// Readings is how many correlation findings were grouped into this
 	// contribution; Uncertain is set when any of them was UNKNOWN.
 	Readings  int  `json:"readings"`
@@ -186,7 +189,9 @@ type Action struct {
 	// both when both are set. Empty when none is known.
 	FixedVersion   string `json:"fixed_version,omitempty"`
 	FixedKernelABI string `json:"fixed_kernel_abi,omitempty"`
-	Detail         string `json:"detail,omitempty"`
+	// Details are the distinct remediation details of the grouped findings,
+	// sorted, so no detail is presented as applying to the whole group.
+	Details []string `json:"details,omitempty"`
 	// CVEs counts distinct CVE IDs; Findings counts every grouped finding,
 	// including one without a CVE (an unresolved kernel).
 	CVEs     int `json:"cves"`
@@ -552,6 +557,20 @@ func remediationPercent(s correlate.RemediationStatus) int64 {
 	}
 }
 
+// cvssUsed returns the CVSS value a base came from (directly, or as the
+// severity the uncertainty floor replaced).
+func cvssUsed(f correlate.Finding, source string, severityBase int) *float64 {
+	if f.CVSSBaseScore == nil {
+		return nil
+	}
+	_, src, _, _ := baseDetail(correlate.Finding{Priority: f.Priority, CVSSBaseScore: f.CVSSBaseScore, Exposure: correlate.VulnerableFixAvailable})
+	if src != "cvss" || (source != "cvss" && severityBase == 0) {
+		return nil
+	}
+	v := *f.CVSSBaseScore
+	return &v
+}
+
 func scoreFinding(f correlate.Finding) scored {
 	s := scored{f: f, comp: componentOf(f)}
 	base, source, tier, severityBase := baseDetail(f)
@@ -567,7 +586,7 @@ func scoreFinding(f correlate.Finding) scored {
 	}
 	s.c = Contribution{
 		CVE: f.CVE, Component: s.comp, Exposure: string(f.Exposure), Priority: f.Priority,
-		BaseSource: source, Base: base, SeverityBase: severityBase, KEVPercent: int(kev), RemediationPercent: int(rem), RebootPercent: int(reboot),
+		BaseSource: source, Base: base, SeverityBase: severityBase, CVSS: cvssUsed(f, source, severityBase), KEVPercent: int(kev), RemediationPercent: int(rem), RebootPercent: int(reboot),
 		Remediation: string(f.Remediation.Status),
 	}
 	if f.Exposure == correlate.NotExposed {
@@ -642,19 +661,21 @@ func sortedComponents(m map[string]*Component) []Component {
 }
 
 // actionsFor groups remediation per component, status and fix evidence.
-// The detail shown is the first one in the deterministic input order.
 func actionsFor(readings []scored) []Action {
 	type key struct{ comp, status, version, abi string }
 	cves := map[key]map[string]bool{}
 	findings := map[key]int{}
-	detail := map[key]string{}
+	detail := map[key]map[string]bool{}
 	var order []key
 	for _, s := range readings {
 		k := key{s.comp, string(s.f.Remediation.Status), s.f.FixedVersion, s.f.FixedKernelABI}
 		if _, ok := cves[k]; !ok {
 			cves[k] = map[string]bool{}
-			detail[k] = s.f.Remediation.Detail
+			detail[k] = map[string]bool{}
 			order = append(order, k)
+		}
+		if d := s.f.Remediation.Detail; d != "" {
+			detail[k][d] = true
 		}
 		findings[k]++
 		if s.f.CVE != "" {
@@ -663,7 +684,7 @@ func actionsFor(readings []scored) []Action {
 	}
 	out := make([]Action, 0, len(order))
 	for _, k := range order {
-		out = append(out, Action{Component: k.comp, Status: k.status, FixedVersion: k.version, FixedKernelABI: k.abi, Detail: detail[k], CVEs: len(cves[k]), Findings: findings[k]})
+		out = append(out, Action{Component: k.comp, Status: k.status, FixedVersion: k.version, FixedKernelABI: k.abi, Details: sortedKeys(detail[k]), CVEs: len(cves[k]), Findings: findings[k]})
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]
@@ -680,5 +701,17 @@ func actionsFor(readings []scored) []Action {
 			return a.FixedVersion < b.FixedVersion
 		}
 	})
+	return out
+}
+
+func sortedKeys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	if len(out) == 0 {
+		return nil
+	}
 	return out
 }
