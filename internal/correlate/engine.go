@@ -271,32 +271,59 @@ func mergeCandidates(cve, pkg, installed string, cands []candidate, feeds FeedSe
 	return f
 }
 
+// pickFixedVersion keeps the fixed version consistent with the winning state:
+// the winner's own, else one from a candidate that reached the same state. It
+// is never borrowed from a candidate with a different reading (e.g. a
+// NOT_EXPOSED candidate whose fix the running version already meets), which
+// would contradict the kept exposure and drive reboot/remediation off it.
 func pickFixedVersion(best candidate, cands []candidate) string {
 	if best.adv.FixedVersion != "" {
 		return best.adv.FixedVersion
 	}
 	for _, c := range cands {
-		if c.adv.FixedVersion != "" {
+		if c.cls.state == best.cls.state && c.adv.FixedVersion != "" {
 			return c.adv.FixedVersion
 		}
 	}
 	return ""
 }
 
-// pickFixedKernelABI keeps the kernel fix ABI consistent with the winning
-// state: the winner's own threshold, else one from a candidate that reached
-// the same state. A threshold is never borrowed from a less conservative
-// reading, so a VULNERABLE_NO_FIX winner never shows a fix ABI.
+// pickFixedKernelABI takes the kernel fix ABI from the candidates that share
+// the winning state. When several OVAL definitions for one CVE each carry a
+// threshold, every one of them must be cleared, so the highest wins; the
+// result does not depend on candidate order. Incomparable thresholds fail
+// closed to "" (no ABI claimed, reboot-required stays unknown).
 func pickFixedKernelABI(best candidate, cands []candidate) string {
-	if best.adv.FixedKernelABI != "" {
-		return best.adv.FixedKernelABI
-	}
+	abis := []string{best.adv.FixedKernelABI}
 	for _, c := range cands {
-		if c.cls.state == best.cls.state && c.adv.FixedKernelABI != "" {
-			return c.adv.FixedKernelABI
+		if c.cls.state == best.cls.state {
+			abis = append(abis, c.adv.FixedKernelABI)
 		}
 	}
-	return ""
+	return highestKernelABI(abis)
+}
+
+// highestKernelABI returns the highest non-empty ABI threshold, independent of
+// input order, or "" if there is none or any two cannot be compared.
+func highestKernelABI(abis []string) string {
+	out := ""
+	for _, abi := range abis {
+		if abi == "" || abi == out {
+			continue
+		}
+		if out == "" {
+			out = abi
+			continue
+		}
+		cmp, err := compareVersions(abi, out)
+		if err != nil {
+			return ""
+		}
+		if cmp > 0 {
+			out = abi
+		}
+	}
+	return out
 }
 
 // pickPriority prefers a Canonical priority from the richer sources first
@@ -411,7 +438,7 @@ func remediationFor(state ExposureState, target fixTarget, cands []candidate, ev
 	}
 
 	if esmRequired(cands) && !standardFix(cands) {
-		return Remediation{Status: RemediationRequiresPro, Detail: "fix is gated behind Ubuntu Pro/ESM per OSV ecosystem"}
+		return Remediation{Status: RemediationRequiresPro, Detail: target.withKernelABI("fix is gated behind Ubuntu Pro/ESM per OSV ecosystem")}
 	}
 
 	if !evidence.Checked {

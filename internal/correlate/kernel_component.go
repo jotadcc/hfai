@@ -170,6 +170,27 @@ func mergeKernelGroup(group []Finding, inv inventory.Inventory, feeds FeedSet, k
 	if merged.KnownExploited == nil {
 		merged.KnownExploited = firstFindingKEV(sorted)
 	}
+	// Fix evidence is taken only from findings that reached the winning state,
+	// so it never contradicts the kept exposure: OSV typically supplies the
+	// source fixed version and OVAL the kernel ABI for the same reading.
+	fv, abis := merged.FixedVersion, []string(nil)
+	for _, f := range sorted {
+		if f.Exposure != merged.Exposure {
+			continue
+		}
+		if fv == "" {
+			fv = f.FixedVersion
+		}
+		abis = append(abis, f.FixedKernelABI)
+	}
+	if abi := highestKernelABI(abis); fv != merged.FixedVersion || abi != merged.FixedKernelABI {
+		merged.FixedVersion, merged.FixedKernelABI = fv, abi
+		// Recompute remediation against the completed fix evidence. A Pro/ESM
+		// gate found by the winner's own feed is kept as is.
+		if best.Remediation.Status != RemediationRequiresPro {
+			merged.Remediation = remediationFor(merged.Exposure, fixTarget{version: fv, kernelABI: abi}, nil, feeds.Remediation[kernelSrc])
+		}
+	}
 
 	// Rebuild annotations: carry the non-derived notes (dropping livepatch
 	// lines, which annotateRunningKernel re-adds below), then record the

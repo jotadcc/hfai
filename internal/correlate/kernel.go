@@ -64,7 +64,7 @@ func rebootRequired(f *Finding, inv inventory.Inventory) *bool {
 		// source package already carries it (reboot pending) or not.
 		if f.FixedVersion == "" {
 			if f.FixedKernelABI != "" {
-				return rebootRequiredForABI(inv.Kernel, f.FixedKernelABI)
+				return rebootRequiredForABI(inv.Kernel, inv.Arch, f.FixedKernelABI)
 			}
 			return nil
 		}
@@ -96,14 +96,18 @@ func rebootRequired(f *Finding, inv inventory.Inventory) *bool {
 // is true when the newest installed kernel image is the running kernel's
 // flavor and its ABI reaches the threshold; false when it does not. It
 // returns nil whenever that cannot be established: no newest image recorded,
-// an unparsable image name or threshold, or a different flavor (the threshold
-// was evaluated for the running flavor only).
-func rebootRequiredForABI(k system.KernelInfo, fixABI string) *bool {
+// an unparsable image name or threshold, a different flavor (the threshold
+// was evaluated for the running flavor only), or an image qualified with an
+// architecture other than the host's (it could not boot here).
+func rebootRequiredForABI(k system.KernelInfo, hostArch, fixABI string) *bool {
 	runABI, runFlavor, ok := splitKernelRelease(k.Running)
 	if !ok {
 		return nil
 	}
-	name := strings.SplitN(k.InstalledNewestBinaryPackage, ":", 2)[0]
+	name, pkgArch, qualified := strings.Cut(k.InstalledNewestBinaryPackage, ":")
+	if qualified && (hostArch == "" || pkgArch != hostArch) {
+		return nil
+	}
 	rel := strings.TrimPrefix(name, "linux-image-")
 	if rel == name {
 		return nil

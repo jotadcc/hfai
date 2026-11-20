@@ -28,6 +28,7 @@ func TestRebootRequiredForABI(t *testing.T) {
 		{"newer installed kernel still below the fix", "6.8.0-147-generic", "linux-image-6.8.0-148-generic", fix, ptrBool(false)},
 		{"only the running kernel installed", "6.8.0-147-generic", "linux-image-6.8.0-147-generic", fix, ptrBool(false)},
 		{"arch-qualified package name", "6.8.0-147-generic", "linux-image-6.8.0-149-generic:amd64", fix, ptrBool(true)},
+		{"image for another architecture", "6.8.0-147-generic", "linux-image-6.8.0-149-generic:arm64", fix, nil},
 		{"multi-part flavor", "6.8.0-147-generic-64k", "linux-image-6.8.0-149-generic-64k", fix, ptrBool(true)},
 		{"different flavor is not assumed", "6.8.0-147-generic", "linux-image-6.8.0-149-lowlatency", fix, nil},
 		{"no newest image recorded", "6.8.0-147-generic", "", fix, nil},
@@ -41,7 +42,7 @@ func TestRebootRequiredForABI(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			k := system.KernelInfo{Running: tc.running, InstalledNewestBinaryPackage: tc.newest}
-			got := rebootRequiredForABI(k, tc.fix)
+			got := rebootRequiredForABI(k, "amd64", tc.fix)
 			if (got == nil) != (tc.want == nil) || (got != nil && *got != *tc.want) {
 				t.Fatalf("rebootRequiredForABI = %v, want %v", fmtBoolPtr(got), fmtBoolPtr(tc.want))
 			}
@@ -114,6 +115,14 @@ func TestRemediationForKernelABI(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("REQUIRES_PRO keeps the kernel fix ABI", func(t *testing.T) {
+		esm := []candidate{{adv: Advisory{Source: "osv", Ecosystem: "Ubuntu:Pro:24.04:LTS"}, cls: classification{state: VulnerableFixAvailable}}}
+		got := remediationFor(VulnerableFixAvailable, target, esm, RemediationEvidence{Checked: true})
+		if got.Status != RemediationRequiresPro || !strings.Contains(got.Detail, "kernel fix in ABI 0:6.8.0-149 or later") {
+			t.Errorf("remediation = %+v", got)
+		}
+	})
 
 	t.Run("a source fixed version takes precedence and is not relabelled", func(t *testing.T) {
 		got := remediationFor(VulnerableFixAvailable, fixTarget{version: "6.8.0-149.149", kernelABI: "0:6.8.0-149"}, nil, RemediationEvidence{})
