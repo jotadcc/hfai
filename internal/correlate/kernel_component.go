@@ -194,32 +194,39 @@ func mergeKernelGroup(group []Finding, inv inventory.Inventory, feeds FeedSet, k
 	// Fix evidence is taken only from findings that reached the winning state,
 	// so it never contradicts the kept exposure: OSV typically supplies the
 	// source fixed version and OVAL the kernel ABI for the same reading.
-	fv, abis := merged.FixedVersion, []string(nil)
+	var fvs, abis []string
+	unresolved := false
 	for _, f := range sorted {
 		if f.Exposure != merged.Exposure {
 			continue
 		}
-		if fv == "" {
-			fv = f.FixedVersion
-		}
+		fvs = append(fvs, f.FixedVersion)
 		abis = append(abis, f.FixedKernelABI)
+		unresolved = unresolved || f.kernelFixUnresolved
 	}
-	if abi := highestKernelABI(abis); fv != merged.FixedVersion || abi != merged.FixedKernelABI {
-		merged.FixedVersion, merged.FixedKernelABI = fv, abi
-		if merged.ExposureDetail == "running kernel ABI is below "+best.FixedKernelABI && abi != "" {
+	fv, abi := highestVersion(fvs), highestKernelABI(abis)
+	if unresolved {
+		abi = ""
+	}
+	if fv != best.FixedVersion || abi != best.FixedKernelABI || unresolved != best.kernelFixUnresolved {
+		merged.FixedVersion, merged.FixedKernelABI, merged.kernelFixUnresolved = fv, abi, unresolved
+		switch {
+		case unresolved:
+			merged.ExposureDetail = detailKernelFixUnresolved
+		case abi != "" && merged.ExposureDetail == "running kernel ABI is below "+best.FixedKernelABI:
 			merged.ExposureDetail = "running kernel ABI is below " + abi
 		}
 		// Recompute remediation against the completed fix evidence. A Pro/ESM
-		// gate found by any same-state reading is kept, since the inputs that
-		// established it are not available at this level.
-		target := fixTarget{version: fv, kernelABI: abi}
-		if sameStatePro(sorted, merged.Exposure) {
+		// gate from a same-state reading is kept only if its fixed version
+		// still reaches the merged kernel fix ABI.
+		target := merged.fixTarget()
+		if sameStatePro(sorted, merged.Exposure, target) {
 			merged.Remediation = Remediation{Status: RemediationRequiresPro, Detail: target.withKernelABI("fix is gated behind Ubuntu Pro/ESM per OSV ecosystem")}
 		} else {
 			merged.Remediation = remediationFor(merged.Exposure, target, nil, feeds.Remediation[kernelSrc])
 		}
-	} else if best.Remediation.Status != RemediationRequiresPro && sameStatePro(sorted, merged.Exposure) {
-		merged.Remediation = Remediation{Status: RemediationRequiresPro, Detail: fixTarget{version: fv, kernelABI: merged.FixedKernelABI}.withKernelABI("fix is gated behind Ubuntu Pro/ESM per OSV ecosystem")}
+	} else if best.Remediation.Status != RemediationRequiresPro && sameStatePro(sorted, merged.Exposure, merged.fixTarget()) {
+		merged.Remediation = Remediation{Status: RemediationRequiresPro, Detail: merged.fixTarget().withKernelABI("fix is gated behind Ubuntu Pro/ESM per OSV ecosystem")}
 	}
 
 	// Rebuild annotations: carry the non-derived notes (dropping livepatch
@@ -239,13 +246,22 @@ func mergeKernelGroup(group []Finding, inv inventory.Inventory, feeds FeedSet, k
 	return merged
 }
 
-// sameStatePro reports whether any finding with the given exposure was found
-// to need Ubuntu Pro/ESM for its fix.
-func sameStatePro(group []Finding, state ExposureState) bool {
+// sameStatePro reports whether a finding with the given exposure was found to
+// need Ubuntu Pro/ESM for a fix that still satisfies the target: not when the
+// target is unresolved, and only if that finding's fixed version reaches the
+// kernel fix ABI when there is one.
+func sameStatePro(group []Finding, state ExposureState, target fixTarget) bool {
+	if target.unresolved {
+		return false
+	}
 	for _, f := range group {
-		if f.Exposure == state && f.Remediation.Status == RemediationRequiresPro {
-			return true
+		if f.Exposure != state || f.Remediation.Status != RemediationRequiresPro {
+			continue
 		}
+		if target.kernelABI != "" && !(fixTarget{kernelABI: target.kernelABI}).meetsFix(f.FixedVersion) {
+			continue
+		}
+		return true
 	}
 	return false
 }

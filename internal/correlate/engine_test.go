@@ -314,8 +314,8 @@ func TestKernelRebootRequired(t *testing.T) {
 			LivepatchApplied:      nil,
 		},
 		Packages: []dpkg.ResolvedPackage{
-			{BinaryPackage: "linux-image-old", SourcePackage: "linux", SourceVersion: "6.8.0-45.45"},
-			{BinaryPackage: "linux-image-new", SourcePackage: "linux", SourceVersion: "6.8.0-50.51"}, // newer installed, carries fix
+			{BinaryPackage: "linux-image-6.8.0-45-generic", SourcePackage: "linux", SourceVersion: "6.8.0-45.45"},
+			{BinaryPackage: "linux-image-6.8.0-50-generic", SourcePackage: "linux", SourceVersion: "6.8.0-50.51"}, // newer installed, carries fix
 		},
 	}
 	feeds := FeedSet{OSV: osv, OVAL: oval, Advisories: map[string][]Advisory{

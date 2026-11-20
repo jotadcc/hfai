@@ -149,3 +149,108 @@ func TestProWithoutFixIsNotRequiresPro(t *testing.T) {
 		t.Fatalf("exposure %s, remediation %+v", f.Exposure, f.Remediation)
 	}
 }
+
+// A clean package reading must not hide a true kernel branch of the same
+// definition when that branch cannot be projected (negation): the definition
+// leaves a gap whether the package is absent or installed and fixed.
+func TestOVALCleanPackageDoesNotHideTrueBranch(t *testing.T) {
+	m := synthKernelModel(nil)
+	addPkgTest(m, "b-lt", "pkg-b", "0:2.0-2")
+	m.Definitions["def-neg"] = &OVALDefinition{ID: "def-neg", Class: "vulnerability", CVEs: []string{"CVE-SYNTHETIC-0206"}, Criteria: or(and(crit("is-generic"), crit("abi-lt-149")), and(crit("b-lt"), &OVALNode{Kind: "criterion", TestRef: "is-generic", Negate: true}))}
+	fixed := dpkg.ResolvedPackage{BinaryPackage: "pkg-b", BinaryVersion: "2.0-2", SourcePackage: "pkg-b", SourceVersion: "2.0-2"}
+	for name, inv := range map[string]inventory.Inventory{
+		"package absent":          pkgInv("6.8.0-147-generic"),
+		"package installed fixed": pkgInv("6.8.0-147-generic", fixed),
+	} {
+		t.Run(name, func(t *testing.T) {
+			res := Correlate(inv, FeedSet{OSV: SourceStatus{Available: true}, OVAL: SourceStatus{Available: true}, OVALModel: m})
+			if res.Assessable {
+				t.Fatalf("a true, unexplained definition must not be assessable: %+v", res)
+			}
+		})
+	}
+}
+
+// NOT(AND(a, b)) is true when both package tests are false; the readings
+// under the negation are uncertain, never clean.
+func TestOVALNegatedAndIsNotClean(t *testing.T) {
+	m := synthKernelModel(nil)
+	addPkgTest(m, "a-lt", "pkg-a", "0:1.0-2")
+	addPkgTest(m, "b-lt", "pkg-b", "0:2.0-2")
+	m.Definitions["def-nand"] = &OVALDefinition{ID: "def-nand", Class: "vulnerability", CVEs: []string{"CVE-SYNTHETIC-0207"}, Criteria: &OVALNode{Kind: "criteria", Operator: "AND", Negate: true, Children: []*OVALNode{crit("a-lt"), crit("b-lt")}}}
+	inv := pkgInv("6.8.0-147-generic",
+		dpkg.ResolvedPackage{BinaryPackage: "pkg-a", BinaryVersion: "1.0-2", SourcePackage: "pkg-a", SourceVersion: "1.0-2"},
+		dpkg.ResolvedPackage{BinaryPackage: "pkg-b", BinaryVersion: "2.0-2", SourcePackage: "pkg-b", SourceVersion: "2.0-2"})
+	if got := m.eval(m.Definitions["def-nand"].Criteria, inv, map[string]bool{}, 0); got != ovalTrue {
+		t.Fatalf("precondition: definition should be true, got %v", got)
+	}
+	res := Correlate(inv, FeedSet{OSV: SourceStatus{Available: true}, OVAL: SourceStatus{Available: true}, OVALModel: m})
+	for _, pkg := range []string{"pkg-a", "pkg-b"} {
+		ver := map[string]string{"pkg-a": "1.0-2", "pkg-b": "2.0-2"}[pkg]
+		if f := findingFor(t, res, "CVE-SYNTHETIC-0207", pkg, ver); f.Exposure == NotExposed {
+			t.Errorf("%s: a reading under a negation must not be clean: %+v", pkg, f)
+		}
+	}
+}
+
+// Two package definitions for one CVE with different thresholds: the fixed
+// version is the one that clears both, whichever definition ID carries it.
+func TestOVALPackageFixedVersionClearsEveryDefinition(t *testing.T) {
+	for _, ids := range [][2]string{{"def-a", "def-b"}, {"def-b", "def-a"}} {
+		m := synthKernelModel(nil)
+		addPkgTest(m, "a-lt-2", "pkg-a", "0:1.0-2")
+		addPkgTest(m, "a-lt-3", "pkg-a", "0:1.0-3")
+		m.Definitions[ids[0]] = &OVALDefinition{ID: ids[0], Class: "vulnerability", CVEs: []string{"CVE-SYNTHETIC-0208"}, Criteria: crit("a-lt-2")}
+		m.Definitions[ids[1]] = &OVALDefinition{ID: ids[1], Class: "vulnerability", CVEs: []string{"CVE-SYNTHETIC-0208"}, Criteria: crit("a-lt-3")}
+		inv := pkgInv("6.8.0-147-generic", dpkg.ResolvedPackage{BinaryPackage: "pkg-a", BinaryVersion: "1.0-1", SourcePackage: "pkg-a", SourceVersion: "1.0-1"})
+		f := findingFor(t, Correlate(inv, FeedSet{OSV: SourceStatus{Available: true}, OVAL: SourceStatus{Available: true}, OVALModel: m}), "CVE-SYNTHETIC-0208", "pkg-a", "1.0-1")
+		if f.FixedVersion != "0:1.0-3" {
+			t.Fatalf("order %v: FixedVersion = %q, want 0:1.0-3", ids, f.FixedVersion)
+		}
+	}
+}
+
+// An unresolved OVAL kernel fix alongside an OSV fixed version: neither the
+// reboot nor a publication may be verified from the OSV version alone, both
+// for the same source and after merging linux with linux-signed.
+func TestKernelUnresolvedVetoesOSVVersion(t *testing.T) {
+	for _, osvSrc := range []string{"linux-signed", "linux"} {
+		t.Run(osvSrc, func(t *testing.T) {
+			m := synthKernelModel(map[string]*OVALNode{"def-a": and(crit("is-generic"), crit("abi-lt-raw-1:6.8.0-149"))}, "1:6.8.0-149")
+			pkgs := []dpkg.ResolvedPackage{
+				{BinaryPackage: "linux-headers-6.8.0-147", BinaryVersion: "6.8.0-147.147", SourcePackage: "linux", SourceVersion: "6.8.0-147.147"},
+				synthImage("6.8.0-147-generic"),
+			}
+			inv := synthKernelInv("6.8.0-147-generic", "linux-image-6.8.0-149-generic", pkgs...)
+			feeds := FeedSet{
+				OSV: SourceStatus{Available: true}, OVAL: SourceStatus{Available: true}, OVALModel: m,
+				Advisories:  map[string][]Advisory{osvSrc: {{CVE: "CVE-SYNTHETIC-0100", SourcePackage: osvSrc, Status: "released", FixedVersion: "6.8.0-149.149", Source: "osv"}}},
+				Remediation: map[string]RemediationEvidence{"linux-signed": {Checked: true, Published: []PublishedSource{{Version: "6.8.0-149.149", Pocket: "Proposed", Status: "Published"}}}},
+			}
+			f := findingFor(t, Correlate(inv, feeds), "CVE-SYNTHETIC-0100", "linux-signed", "6.8.0-147.147")
+			if f.Exposure != VulnerableFixAvailable || f.RebootRequired != nil {
+				t.Fatalf("exposure %s, reboot %s; want fix available, nil", f.Exposure, fmtBoolPtr(f.RebootRequired))
+			}
+			if f.Remediation.Status == RemediationPublishedNotEnabled || !strings.Contains(f.Remediation.Detail, "kernel fix ABI could not be determined") {
+				t.Errorf("remediation = %+v", f.Remediation)
+			}
+		})
+	}
+}
+
+// A uname os_release pattern outside the supported grammar (here: one that
+// matches a single ABI exactly) makes the fix analysis unsupported.
+func TestKernelFixABIRejectsABIDependentUname(t *testing.T) {
+	m := synthKernelModel(nil)
+	m.States["exact-150"] = OVALState{UnameFields: []OVALUnameField{{Name: "os_release", Operation: "pattern match", Value: `^6\.8\.0-150-generic$`}}}
+	m.Tests["is-150"] = OVALTest{Kind: "uname_test", ObjectRef: "uname", StateRefs: []string{"exact-150"}}
+	m.States["grammar-generic"] = OVALState{UnameFields: []OVALUnameField{{Name: "os_release", Operation: "pattern match", Value: `6\.8\.0\-\d+(\-generic|\-generic\-64k)`}}}
+	m.Tests["is-generic-real"] = OVALTest{Kind: "uname_test", ObjectRef: "uname", StateRefs: []string{"grammar-generic"}}
+	inv := synthKernelInv("6.8.0-147-generic", "")
+	if _, res := m.kernelFixABI(or(crit("abi-lt-149"), crit("is-150")), inv); res != kernelFixUnsupported {
+		t.Errorf("ABI-dependent uname pattern: res = %v, want unsupported", res)
+	}
+	if abi, res := m.kernelFixABI(and(crit("is-generic-real"), crit("abi-lt-149")), inv); res != kernelFixFound || abi != "0:6.8.0-149" {
+		t.Errorf("real-shape pattern: (%q, %v), want found 0:6.8.0-149", abi, res)
+	}
+}

@@ -1,12 +1,15 @@
 package correlate
 
 // Every OVAL model, inventory and advisory in this file is SYNTHETIC. The
-// model reproduces the shape of the real noble kernel definitions (a uname
-// flavor test, a variable_test against a local_variable that captures the
-// ABI from uname os_release with literal "0:"), but the thresholds, CVE IDs
-// (CVE-SYNTHETIC-*) and versions are test constructions, not captures.
+// model reproduces the shape of the real noble kernel definitions: uname
+// flavor tests with os_release patterns written like the feed's (e.g.
+// `6\.8\.0\-\d+(\-generic|\-generic\-64k)`), and variable_tests against a
+// local_variable that captures the ABI from uname os_release with literal
+// "0:". The thresholds, CVE IDs (CVE-SYNTHETIC-*) and versions are test
+// constructions, not captures.
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/jotadcc/hfai/internal/dpkg"
@@ -30,8 +33,8 @@ func synthKernelModel(defs map[string]*OVALNode, extra ...string) *OVALModel {
 			"varobj": {Kind: "variable_object", VarRef: "kver"},
 		},
 		States: map[string]OVALState{
-			"flavor-generic":    {UnameFields: []OVALUnameField{{Name: "os_release", Operation: "pattern match", Value: `-generic$`}}},
-			"flavor-lowlatency": {UnameFields: []OVALUnameField{{Name: "os_release", Operation: "pattern match", Value: `-lowlatency$`}}},
+			"flavor-generic":    {UnameFields: []OVALUnameField{{Name: "os_release", Operation: "pattern match", Value: `6\.8\.0\-\d+(\-generic|\-generic\-64k)`}}},
+			"flavor-lowlatency": {UnameFields: []OVALUnameField{{Name: "os_release", Operation: "pattern match", Value: `6\.8\.0\-\d+(\-lowlatency|\-lowlatency\-64k)`}}},
 		},
 		LocalVariables: map[string]OVALLocalVariable{
 			"kver": {Literal: "0:", Pattern: `^([\d|\.]+-\d+)[-|\w]+$`, ObjectRef: "uname", ItemField: "os_release", Datatype: "debian_evr_string", Supported: true},
@@ -58,7 +61,21 @@ func and(c ...*OVALNode) *OVALNode {
 }
 func or(c ...*OVALNode) *OVALNode { return &OVALNode{Kind: "criteria", Operator: "OR", Children: c} }
 
+// synthImage is an installed linux-image package for a kernel release such as
+// "6.8.0-149-generic", with the matching SYNTHETIC source version
+// ("6.8.0-149.149").
+func synthImage(rel string) dpkg.ResolvedPackage {
+	abi, _, _ := splitKernelRelease(rel)
+	n := abi[strings.LastIndex(abi, "-")+1:]
+	return dpkg.ResolvedPackage{BinaryPackage: "linux-image-" + rel, BinaryVersion: abi + "." + n, SourcePackage: "linux-signed", SourceVersion: abi + "." + n}
+}
+
+// synthKernelInv builds an inventory running `running`; when newest is a
+// linux-image-* name, that image is installed as well.
 func synthKernelInv(running, newest string, pkgs ...dpkg.ResolvedPackage) inventory.Inventory {
+	if strings.HasPrefix(newest, "linux-image-") {
+		pkgs = append(pkgs, synthImage(strings.TrimPrefix(newest, "linux-image-")))
+	}
 	return inventory.Inventory{
 		Release: system.OSRelease{VersionCodename: "noble"},
 		Arch:    "amd64",
@@ -86,11 +103,11 @@ func TestKernelFixABI(t *testing.T) {
 		{"two thresholds under AND: lowest that clears", and(crit("abi-lt-148"), crit("abi-lt-149")), "6.8.0-147-generic", nil, "0:6.8.0-148", kernelFixFound},
 		{"two thresholds under OR: both must be cleared", or(crit("abi-lt-148"), crit("abi-lt-149")), "6.8.0-147-generic", nil, "0:6.8.0-149", kernelFixFound},
 		{"threshold on another flavor's branch is ignored", or(and(crit("is-generic"), crit("abi-lt-149")), and(crit("is-lowlatency"), crit("abi-lt-148"))), "6.8.0-147-generic", nil, "0:6.8.0-149", kernelFixFound},
-		{"negation is indeterminate", or(and(crit("is-generic"), crit("abi-lt-149")), and(&OVALNode{Kind: "criterion", TestRef: "is-generic", Negate: true}, crit("abi-lt-148"))), "6.8.0-147-generic", nil, "", kernelFixIndeterminate},
-		{"non-monotonic definition is indeterminate", or(crit("abi-lt-148"), &OVALNode{Kind: "criterion", TestRef: "abi-lt-149", Negate: true}), "6.8.0-147-generic", nil, "", kernelFixIndeterminate},
-		{"double negation is indeterminate", &OVALNode{Kind: "criteria", Operator: "AND", Negate: true, Children: []*OVALNode{{Kind: "criterion", TestRef: "abi-lt-149", Negate: true}}}, "6.8.0-147-generic", nil, "", kernelFixIndeterminate},
+		{"negation is unsupported", or(and(crit("is-generic"), crit("abi-lt-149")), and(&OVALNode{Kind: "criterion", TestRef: "is-generic", Negate: true}, crit("abi-lt-148"))), "6.8.0-147-generic", nil, "", kernelFixUnsupported},
+		{"non-monotonic definition is unsupported", or(crit("abi-lt-148"), &OVALNode{Kind: "criterion", TestRef: "abi-lt-149", Negate: true}), "6.8.0-147-generic", nil, "", kernelFixUnsupported},
+		{"double negation is unsupported", &OVALNode{Kind: "criteria", Operator: "AND", Negate: true, Children: []*OVALNode{{Kind: "criterion", TestRef: "abi-lt-149", Negate: true}}}, "6.8.0-147-generic", nil, "", kernelFixUnsupported},
 		{"flavor only, no version test", crit("is-generic"), "6.8.0-147-generic", nil, "", kernelFixNone},
-		{"non-zero epoch has no uname form", and(crit("is-generic"), crit("abi-lt-raw-1:6.8.0-149")), "6.8.0-147-generic", []string{"1:6.8.0-149"}, "", kernelFixIndeterminate},
+		{"non-zero epoch has no uname form (unresolved)", and(crit("is-generic"), crit("abi-lt-raw-1:6.8.0-149")), "6.8.0-147-generic", []string{"1:6.8.0-149"}, "", kernelFixUnresolved},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
