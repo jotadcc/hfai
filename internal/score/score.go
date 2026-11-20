@@ -110,7 +110,11 @@ type Explain struct {
 	// KEVFloor is set when a known-exploited, confirmed-exposed CVE lifted
 	// the score to the floor.
 	KEVFloor *KEVFloor `json:"kev_floor,omitempty"`
-	Final    int       `json:"final"`
+	// Final is the score, or NoScore when Partial.
+	Final int `json:"final"`
+	// Partial marks an unavailable assessment: the contributions are what
+	// could be read, but they add up to no score.
+	Partial bool `json:"partial,omitempty"`
 }
 
 // Tail explains the capped tail term over ranks 6 and beyond.
@@ -126,7 +130,9 @@ type Tail struct {
 type KEVFloor struct {
 	CVE       string `json:"cve"`
 	Component string `json:"component"`
-	Floor     int    `json:"floor"`
+	// Exposure is the confirmed-exposed reading that triggered it.
+	Exposure string `json:"exposure"`
+	Floor    int    `json:"floor"`
 }
 
 // Contribution explains one (CVE, component) pair (steps 1-4).
@@ -136,9 +142,16 @@ type Contribution struct {
 	Component string `json:"component"`
 	Exposure  string `json:"exposure"`
 	Priority  string `json:"priority,omitempty"`
-	// BaseSource is "priority", "cvss" or "uncertainty floor".
-	BaseSource string `json:"base_source"`
-	Base       int    `json:"base"`
+	// BaseSource is "priority", "cvss" or "uncertainty floor". When the floor
+	// raised a known severity (UNKNOWN exposure), SeverityBase keeps the
+	// priority/CVSS base it replaced.
+	BaseSource   string `json:"base_source"`
+	Base         int    `json:"base"`
+	SeverityBase int    `json:"severity_base,omitempty"`
+	// Readings is how many correlation findings were grouped into this
+	// contribution; Uncertain is set when any of them was UNKNOWN.
+	Readings  int  `json:"readings"`
+	Uncertain bool `json:"uncertain,omitempty"`
 	// Multipliers in percent, in the order they apply.
 	KEVPercent         int    `json:"kev_percent"`
 	RemediationPercent int    `json:"remediation_percent"`
@@ -168,10 +181,15 @@ type Component struct {
 type Action struct {
 	Component string `json:"component"`
 	Status    string `json:"status"`
-	// Target is the kernel fix ABI or fixed version, "" when none is known.
-	Target string `json:"target,omitempty"`
-	Detail string `json:"detail,omitempty"`
-	CVEs   int    `json:"cves"`
+	// FixedVersion and FixedKernelABI are the fix evidence; a fix must reach
+	// both when both are set. Empty when none is known.
+	FixedVersion   string `json:"fixed_version,omitempty"`
+	FixedKernelABI string `json:"fixed_kernel_abi,omitempty"`
+	Detail         string `json:"detail,omitempty"`
+	// CVEs counts distinct CVE IDs; Findings counts every grouped finding,
+	// including one without a CVE (an unresolved kernel).
+	CVEs     int `json:"cves"`
+	Findings int `json:"findings"`
 }
 
 // LevelFor maps a 0-100 score to its level (step 7).
@@ -227,12 +245,24 @@ func Score(res correlate.Result) Result {
 	chosen := map[key]scored{}
 	var order []key
 	var floor *KEVFloor
+	readings := map[key]int{}
+	uncertain := map[key]bool{}
 	for _, f := range findings {
+		f.Exposure = normalizeExposure(f.Exposure)
+		// resolved_ratio is over every finding checked, not over the groups.
+		out.Checked++
+		if f.Exposure != correlate.Unknown {
+			out.Resolved++
+		}
 		s := scoreFinding(f)
 		if floor == nil && confirmedExposed(f.Exposure) && f.KnownExploited != nil && *f.KnownExploited {
-			floor = &KEVFloor{CVE: f.CVE, Component: s.comp, Floor: kevFloor}
+			floor = &KEVFloor{CVE: f.CVE, Component: s.comp, Exposure: string(f.Exposure), Floor: kevFloor}
 		}
 		k := key{f.CVE, s.comp}
+		readings[k]++
+		if f.Exposure == correlate.Unknown {
+			uncertain[k] = true
+		}
 		prev, ok := chosen[k]
 		switch {
 		case !ok:
@@ -248,10 +278,7 @@ func Score(res correlate.Result) Result {
 	comps := map[string]*Component{}
 	for _, k := range order {
 		s := chosen[k]
-		out.Checked++
-		if s.f.Exposure != correlate.Unknown {
-			out.Resolved++
-		}
+		s.c.Readings, s.c.Uncertain = readings[k], uncertain[k]
 		if s.f.Exposure == correlate.NotExposed {
 			continue // contributes 0 and is not listed
 		}
@@ -291,6 +318,7 @@ func Score(res correlate.Result) Result {
 	out.Confidence, out.Notes = confidence(res, out.Resolved, out.Checked)
 	if out.Unavailable {
 		out.Score, out.Level, out.Confidence = NoScore, "", ConfidenceLow
+		out.Explain.Partial, out.Explain.Final, out.Explain.KEVFloor = true, NoScore, nil
 	} else {
 		out.Score, out.Level = out.Explain.Final, LevelFor(out.Explain.Final)
 	}
@@ -363,7 +391,62 @@ func findingLess(a, b correlate.Finding) bool {
 	if a.Exposure != b.Exposure {
 		return a.Exposure < b.Exposure
 	}
+	// Every field that changes the contribution or the explanation breaks
+	// ties, so the result never depends on input order.
+	if a.Priority != b.Priority {
+		return a.Priority < b.Priority
+	}
+	if ca, cb := cvssKey(a.CVSSBaseScore), cvssKey(b.CVSSBaseScore); ca != cb {
+		return ca < cb
+	}
+	if ka, kb := boolKey(a.KnownExploited), boolKey(b.KnownExploited); ka != kb {
+		return ka < kb
+	}
+	if ra, rb := boolKey(a.RebootRequired), boolKey(b.RebootRequired); ra != rb {
+		return ra < rb
+	}
+	if a.Remediation.Status != b.Remediation.Status {
+		return a.Remediation.Status < b.Remediation.Status
+	}
+	if a.Remediation.Detail != b.Remediation.Detail {
+		return a.Remediation.Detail < b.Remediation.Detail
+	}
+	if a.FixedVersion != b.FixedVersion {
+		return a.FixedVersion < b.FixedVersion
+	}
+	if a.FixedKernelABI != b.FixedKernelABI {
+		return a.FixedKernelABI < b.FixedKernelABI
+	}
 	return a.Source < b.Source
+}
+
+func cvssKey(c *float64) float64 {
+	if c == nil {
+		return -1
+	}
+	return *c
+}
+
+func boolKey(b *bool) int {
+	switch {
+	case b == nil:
+		return 0
+	case *b:
+		return 2
+	default:
+		return 1
+	}
+}
+
+// normalizeExposure fails closed: any state outside the seven known values
+// (including an empty one) is UNKNOWN.
+func normalizeExposure(s correlate.ExposureState) correlate.ExposureState {
+	switch s {
+	case correlate.NotExposed, correlate.VulnerableFixAvailable, correlate.VulnerableNoFix, correlate.VulnerableDeferred,
+		correlate.IgnoredNoFix, correlate.Pending, correlate.Unknown:
+		return s
+	}
+	return correlate.Unknown
 }
 
 // componentOf names the component a finding belongs to. A kernel's unsigned
@@ -399,6 +482,13 @@ func confirmedExposed(s correlate.ExposureState) bool {
 // else the uncertainty floor. An UNKNOWN exposure never lowers a known
 // severity; it only raises an unassessable one to the floor.
 func baseFor(f correlate.Finding) (base int, source string, tier int) {
+	base, source, tier, _ = baseDetail(f)
+	return base, source, tier
+}
+
+// baseDetail is baseFor plus the severity base the uncertainty floor
+// replaced (0 when it replaced none).
+func baseDetail(f correlate.Finding) (base int, source string, tier, severityBase int) {
 	base, source, tier = uncertainBase, "uncertainty floor", 0
 	switch strings.ToLower(strings.TrimSpace(f.Priority)) {
 	case "critical":
@@ -420,15 +510,18 @@ func baseFor(f correlate.Finding) (base int, source string, tier int) {
 				base, source, tier = 35, "cvss", 2
 			case *c >= 4.0 && *c < 7.0:
 				base, source, tier = 15, "cvss", 1
-			case *c > 0 && *c < 4.0:
+			case *c >= 0.1 && *c < 4.0:
 				base, source = 5, "cvss"
 			}
 		}
 	}
 	if f.Exposure == correlate.Unknown && base < uncertainBase {
-		base = uncertainBase
+		if source != "uncertainty floor" {
+			severityBase = base
+		}
+		base, source = uncertainBase, "uncertainty floor"
 	}
-	return base, source, tier
+	return base, source, tier, severityBase
 }
 
 // remediationPercent is the step 2 remediation multiplier in percent.
@@ -445,7 +538,7 @@ func remediationPercent(s correlate.RemediationStatus) int64 {
 
 func scoreFinding(f correlate.Finding) scored {
 	s := scored{f: f, comp: componentOf(f)}
-	base, source, tier := baseFor(f)
+	base, source, tier, severityBase := baseDetail(f)
 	s.tier = tier
 	kev := int64(100)
 	if f.KnownExploited != nil && *f.KnownExploited {
@@ -458,7 +551,7 @@ func scoreFinding(f correlate.Finding) scored {
 	}
 	s.c = Contribution{
 		CVE: f.CVE, Component: s.comp, Exposure: string(f.Exposure), Priority: f.Priority,
-		BaseSource: source, Base: base, KEVPercent: int(kev), RemediationPercent: int(rem), RebootPercent: int(reboot),
+		BaseSource: source, Base: base, SeverityBase: severityBase, KEVPercent: int(kev), RemediationPercent: int(rem), RebootPercent: int(reboot),
 		Remediation: string(f.Remediation.Status),
 	}
 	if f.Exposure == correlate.NotExposed {
@@ -485,7 +578,7 @@ func confidence(res correlate.Result, resolved, checked int) (string, []string) 
 	for _, src := range []string{"osv", "oval"} {
 		ff, ok := fresh[src]
 		switch {
-		case !ok:
+		case !ok || strings.TrimSpace(ff.FetchedAt) == "":
 			unconfirmed = true
 			notes = append(notes, fmt.Sprintf("freshness of %s data could not be confirmed", src))
 		case ff.Stale:
@@ -532,40 +625,44 @@ func sortedComponents(m map[string]*Component) []Component {
 	return out
 }
 
-// actionsFor groups remediation per component, status and fix target.
+// actionsFor groups remediation per component, status, fix evidence and
+// detail.
 func actionsFor(live []scored) []Action {
-	type key struct{ comp, status, target string }
+	type key struct{ comp, status, version, abi, detail string }
 	cves := map[key]map[string]bool{}
-	detail := map[key]string{}
+	findings := map[key]int{}
 	var order []key
 	for _, s := range live {
-		target := s.f.FixedKernelABI
-		if target == "" {
-			target = s.f.FixedVersion
-		}
-		k := key{s.comp, string(s.f.Remediation.Status), target}
+		k := key{s.comp, string(s.f.Remediation.Status), s.f.FixedVersion, s.f.FixedKernelABI, s.f.Remediation.Detail}
 		if _, ok := cves[k]; !ok {
 			cves[k] = map[string]bool{}
-			detail[k] = s.f.Remediation.Detail
 			order = append(order, k)
 		}
-		cves[k][s.f.CVE] = true
+		findings[k]++
+		if s.f.CVE != "" {
+			cves[k][s.f.CVE] = true
+		}
 	}
 	out := make([]Action, 0, len(order))
 	for _, k := range order {
-		out = append(out, Action{Component: k.comp, Status: k.status, Target: k.target, Detail: detail[k], CVEs: len(cves[k])})
+		out = append(out, Action{Component: k.comp, Status: k.status, FixedVersion: k.version, FixedKernelABI: k.abi, Detail: k.detail, CVEs: len(cves[k]), Findings: findings[k]})
 	}
 	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].CVEs != out[j].CVEs {
-			return out[i].CVEs > out[j].CVEs
+		a, b := out[i], out[j]
+		switch {
+		case a.Findings != b.Findings:
+			return a.Findings > b.Findings
+		case a.Component != b.Component:
+			return a.Component < b.Component
+		case a.Status != b.Status:
+			return a.Status < b.Status
+		case a.FixedKernelABI != b.FixedKernelABI:
+			return a.FixedKernelABI < b.FixedKernelABI
+		case a.FixedVersion != b.FixedVersion:
+			return a.FixedVersion < b.FixedVersion
+		default:
+			return a.Detail < b.Detail
 		}
-		if out[i].Component != out[j].Component {
-			return out[i].Component < out[j].Component
-		}
-		if out[i].Status != out[j].Status {
-			return out[i].Status < out[j].Status
-		}
-		return out[i].Target < out[j].Target
 	})
 	return out
 }

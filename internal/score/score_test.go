@@ -8,6 +8,7 @@ package score
 import (
 	"fmt"
 	"math/rand"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -93,6 +94,15 @@ func TestScoreTable(t *testing.T) {
 		}, 60, LevelHigh, ConfidenceHigh, false},
 		{"UNKNOWN is never clean", []correlate.Finding{fnd(1, "pkg-1", "", correlate.Unknown, correlate.RemediationUnknown)}, 10, LevelLow, ConfidenceLow, false},
 		{"unresolved running kernel (no CVE) counts", []correlate.Finding{{SourcePackage: "linux", Exposure: correlate.Unknown, Remediation: correlate.Remediation{Status: correlate.RemediationUnknown}}}, 10, LevelLow, ConfidenceLow, false},
+		{"PENDING contributes", []correlate.Finding{fnd(1, "pkg-1", "high", correlate.Pending, correlate.RemediationUnknown)}, 35, LevelModerate, ConfidenceHigh, false},
+		{"IGNORED_NO_FIX contributes", []correlate.Finding{fnd(1, "pkg-1", "high", correlate.IgnoredNoFix, correlate.RemediationUnknown)}, 35, LevelModerate, ConfidenceHigh, false},
+		{"VULNERABLE_DEFERRED contributes", []correlate.Finding{fnd(1, "pkg-1", "high", correlate.VulnerableDeferred, correlate.RemediationUnknown)}, 35, LevelModerate, ConfidenceHigh, false},
+		{"KEV floor on PENDING", []correlate.Finding{kev(fnd(1, "pkg-1", "low", correlate.Pending, correlate.RemediationUnknown))}, 85, LevelCritical, ConfidenceHigh, true},
+		{"KEV floor on IGNORED_NO_FIX", []correlate.Finding{kev(fnd(1, "pkg-1", "low", correlate.IgnoredNoFix, correlate.RemediationUnknown))}, 85, LevelCritical, ConfidenceHigh, true},
+		{"KEV floor on VULNERABLE_DEFERRED", []correlate.Finding{kev(fnd(1, "pkg-1", "low", correlate.VulnerableDeferred, correlate.RemediationUnknown))}, 85, LevelCritical, ConfidenceHigh, true},
+		{"KEV floor on VULNERABLE_FIX_AVAILABLE", []correlate.Finding{kev(fnd(1, "pkg-1", "low", correlate.VulnerableFixAvailable, correlate.RemediationUnknown))}, 85, LevelCritical, ConfidenceHigh, true},
+		{"empty exposure fails closed to UNKNOWN", []correlate.Finding{fnd(1, "pkg-1", "low", "", correlate.RemediationUnknown)}, 10, LevelLow, ConfidenceLow, false},
+		{"unrecognized exposure fails closed to UNKNOWN", []correlate.Finding{fnd(1, "pkg-1", "low", "SOMETHING_NEW", correlate.RemediationUnknown)}, 10, LevelLow, ConfidenceLow, false},
 		{"one stale package with many high CVEs (spec as written)", many(3000, true, "high", correlate.VulnerableFixAvailable, correlate.RemediationUnknown), 100, LevelCritical, ConfidenceHigh, false},
 	}
 	for _, tc := range cases {
@@ -256,14 +266,14 @@ func TestGroupingPerCVEAndComponent(t *testing.T) {
 	b := fnd(1, "pkg-1", "high", correlate.VulnerableNoFix, correlate.RemediationNoVerifiedPath)
 	b.InstalledVersion = "2.0-1"
 	r := run(a, b)
-	if len(r.Explain.Contributions) != 1 || r.Explain.Contributions[0].Points != 40.25 || r.Checked != 1 {
+	if len(r.Explain.Contributions) != 1 || r.Explain.Contributions[0].Points != 40.25 || r.Checked != 2 || r.Explain.Contributions[0].Readings != 2 {
 		t.Fatalf("contributions %+v checked %d", r.Explain.Contributions, r.Checked)
 	}
 	// On a points tie the UNKNOWN reading is kept (never hidden as resolved).
 	c := fnd(2, "pkg-1", "", correlate.VulnerableNoFix, correlate.RemediationUnknown)
 	d := fnd(2, "pkg-1", "", correlate.Unknown, correlate.RemediationUnknown)
 	d.InstalledVersion = "2.0-1"
-	if r := run(c, d); r.Resolved != 0 || r.Checked != 1 || r.Explain.Contributions[0].Exposure != string(correlate.Unknown) {
+	if r := run(c, d); r.Resolved != 1 || r.Checked != 2 || r.Explain.Contributions[0].Exposure != string(correlate.Unknown) {
 		t.Fatalf("tie: resolved %d checked %d %+v", r.Resolved, r.Checked, r.Explain.Contributions)
 	}
 	// Kernel components.
@@ -370,11 +380,11 @@ func TestDeterministicUnderReordering(t *testing.T) {
 		}
 		fs = append(fs, f)
 	}
-	want := fmt.Sprintf("%+v", run(fs...))
+	want := run(fs...)
 	rng := rand.New(rand.NewSource(1))
 	for i := 0; i < 20; i++ {
 		rng.Shuffle(len(fs), func(a, b int) { fs[a], fs[b] = fs[b], fs[a] })
-		if got := fmt.Sprintf("%+v", run(fs...)); got != want {
+		if got := run(fs...); !reflect.DeepEqual(got, want) {
 			t.Fatalf("result depends on input order")
 		}
 	}
@@ -401,11 +411,27 @@ func TestActionsGroupPendingUpdates(t *testing.T) {
 	if len(r.Actions) != 2 {
 		t.Fatalf("actions: %+v", r.Actions)
 	}
-	if a := r.Actions[0]; a.Component != "linux" || a.Target != "0:6.8.0-149" || a.CVEs != 40 || a.Status != string(correlate.RemediationNoVerifiedPath) {
+	if a := r.Actions[0]; a.Component != "linux" || a.FixedKernelABI != "0:6.8.0-149" || a.CVEs != 40 || a.Findings != 40 || a.Status != string(correlate.RemediationNoVerifiedPath) {
 		t.Errorf("kernel action: %+v", a)
 	}
-	if a := r.Actions[1]; a.Target != "" || a.CVEs != 1 {
+	if a := r.Actions[1]; a.FixedKernelABI != "" || a.FixedVersion != "" || a.CVEs != 1 {
 		t.Errorf("no-fix action: %+v", a)
+	}
+
+	// Same ABI, different source fixed versions: separate actions, since a
+	// fix must reach both.
+	x := fnd(1, "linux-signed", "high", correlate.VulnerableFixAvailable, correlate.RemediationNoVerifiedPath)
+	x.FixedKernelABI, x.FixedVersion = "0:6.8.0-149", "6.8.0-149.149"
+	y := fnd(2, "linux-signed", "high", correlate.VulnerableFixAvailable, correlate.RemediationNoVerifiedPath)
+	y.FixedKernelABI, y.FixedVersion = "0:6.8.0-149", "6.8.0-149.150"
+	if acts := run(x, y).Actions; len(acts) != 2 || acts[0].FixedVersion == acts[1].FixedVersion {
+		t.Errorf("actions with different fixed versions merged: %+v", acts)
+	}
+
+	// A finding without a CVE (unresolved kernel) is a finding, not a CVE.
+	u := correlate.Finding{SourcePackage: "linux", Exposure: correlate.Unknown, Remediation: correlate.Remediation{Status: correlate.RemediationUnknown}}
+	if acts := run(u).Actions; len(acts) != 1 || acts[0].CVEs != 0 || acts[0].Findings != 1 {
+		t.Errorf("unresolved kernel action: %+v", acts)
 	}
 }
 
@@ -449,7 +475,30 @@ func TestOutputStringsPassDenylist(t *testing.T) {
 		strs = append(strs, r.Notes...)
 		strs = append(strs, r.Gaps...)
 		for _, c := range r.Explain.Contributions {
-			strs = append(strs, c.BaseSource, c.Remediation, c.Exposure)
+			strs = append(strs, c.BaseSource, c.Remediation, c.Exposure, c.Priority, c.Component)
+		}
+		for _, a := range r.Actions {
+			strs = append(strs, a.Detail, a.Status, a.Component)
+		}
+	}
+	// Remediation details authored by internal/correlate reach Action.Detail
+	// verbatim; check the ones a real correlation run produces.
+	inv := correlate.Result{Assessable: true, Freshness: freshOK()}
+	for _, d := range []string{
+		"not applicable: host is not exposed",
+		"fix is gated behind Ubuntu Pro/ESM per OSV ecosystem",
+		"remediation evidence not available; not verified on this host",
+		"no fixed version published to verify against",
+		"publication found; host candidate not verified",
+		"fixed version published only in a pocket not enabled by default on this host",
+		"no published fixed version found for this host's enabled pockets",
+		"kernel unresolved; remediation not assessable",
+	} {
+		g := fnd(1, "pkg-1", "high", correlate.VulnerableFixAvailable, correlate.RemediationNoVerifiedPath)
+		g.Remediation.Detail = d
+		inv.Findings = []correlate.Finding{g}
+		for _, a := range Score(inv).Actions {
+			strs = append(strs, a.Detail)
 		}
 	}
 	for _, s := range strs {
@@ -459,5 +508,80 @@ func TestOutputStringsPassDenylist(t *testing.T) {
 				t.Errorf("output %q contains denylisted %q", s, bad)
 			}
 		}
+	}
+}
+
+// resolved_ratio counts every finding checked: an UNKNOWN reading that loses
+// to a higher one for the same CVE still lowers confidence, and the kept
+// contribution says it had an uncertain reading.
+func TestRatioCountsEveryFinding(t *testing.T) {
+	var fs []correlate.Finding
+	for i := 1; i <= 4; i++ {
+		resolved := fnd(i, "pkg-1", "high", correlate.VulnerableFixAvailable, correlate.RemediationUnknown)
+		unknown := fnd(i, "pkg-1", "", correlate.Unknown, correlate.RemediationUnknown)
+		unknown.InstalledVersion = "2.0-1"
+		fs = append(fs, resolved, unknown)
+	}
+	r := run(fs...)
+	if r.Checked != 8 || r.Resolved != 4 || r.Confidence != ConfidenceLow {
+		t.Fatalf("checked %d resolved %d confidence %s", r.Checked, r.Resolved, r.Confidence)
+	}
+	c := r.Explain.Contributions[0]
+	if c.Readings != 2 || !c.Uncertain || c.Exposure != string(correlate.VulnerableFixAvailable) {
+		t.Fatalf("contribution: %+v", c)
+	}
+}
+
+// Readings that tie on every grouping key but differ in priority give the
+// same result in any input order.
+func TestTieBreakIsOrderIndependent(t *testing.T) {
+	a := kev(fnd(1, "pkg-1", "high", correlate.VulnerableNoFix, correlate.RemediationNoVerifiedPath))
+	b := kev(fnd(1, "pkg-1", "critical", correlate.VulnerableNoFix, correlate.RemediationNoVerifiedPath))
+	if x, y := run(a, b), run(b, a); !reflect.DeepEqual(x, y) {
+		t.Fatalf("order changed the result:\n%+v\n%+v", x, y)
+	}
+}
+
+func TestExplainUncertaintyFloorAndPartial(t *testing.T) {
+	// A low-priority UNKNOWN shows the floor and the severity it replaced.
+	c := run(fnd(1, "pkg-1", "low", correlate.Unknown, correlate.RemediationUnknown)).Explain.Contributions[0]
+	if c.Base != 10 || c.BaseSource != "uncertainty floor" || c.SeverityBase != 5 {
+		t.Fatalf("floor contribution: %+v", c)
+	}
+	// A high-priority UNKNOWN keeps its own severity.
+	c = run(fnd(1, "pkg-1", "high", correlate.Unknown, correlate.RemediationUnknown)).Explain.Contributions[0]
+	if c.Base != 35 || c.BaseSource != "priority" || c.SeverityBase != 0 {
+		t.Fatalf("high unknown: %+v", c)
+	}
+	// The KEV floor names the confirmed reading even if an UNKNOWN reading of
+	// the same CVE is the one kept.
+	confirmed := kev(fnd(1, "pkg-1", "low", correlate.VulnerableNoFix, correlate.RemediationUnknown))
+	unknown := kev(fnd(1, "pkg-1", "low", correlate.Unknown, correlate.RemediationUnknown))
+	unknown.InstalledVersion = "2.0-1"
+	e := run(confirmed, unknown).Explain
+	if e.KEVFloor == nil || e.KEVFloor.Exposure != string(correlate.VulnerableNoFix) || e.Final != 85 {
+		t.Fatalf("kev floor: %+v", e)
+	}
+	// Unavailable: the explanation is partial and has no final score.
+	r := Score(correlate.Result{Findings: []correlate.Finding{confirmed}, Assessable: true, Coverage: []correlate.CoverageGap{{Source: "osv", Reason: "malformed record"}}})
+	if !r.Explain.Partial || r.Explain.Final != NoScore || r.Explain.KEVFloor != nil {
+		t.Fatalf("partial explain: %+v", r.Explain)
+	}
+	if r := Score(correlate.Result{}); !r.Explain.Partial || r.Explain.Final != NoScore {
+		t.Fatalf("empty unavailable explain: %+v", r.Explain)
+	}
+}
+
+func TestEdgeInputs(t *testing.T) {
+	// CVSS below 0.1 is not a usable severity.
+	f := fnd(1, "pkg-1", "", correlate.VulnerableFixAvailable, correlate.RemediationUnknown)
+	f.CVSSBaseScore = fp(0.05)
+	if b, src, _ := baseFor(f); b != 10 || src != "uncertainty floor" {
+		t.Errorf("cvss 0.05: base %d (%s)", b, src)
+	}
+	// Primary feeds reported with an empty fetch time are not confirmed.
+	r := Score(correlate.Result{Assessable: true, Freshness: []correlate.FeedFreshness{{Source: "osv"}, {Source: "oval"}}})
+	if r.Confidence != ConfidenceMedium {
+		t.Errorf("empty fetch time: confidence %s", r.Confidence)
 	}
 }
