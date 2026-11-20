@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"github.com/jotadcc/hfai/internal/dpkg"
 	"github.com/jotadcc/hfai/internal/inventory"
+	"github.com/jotadcc/hfai/internal/system"
 	"strings"
 )
 
@@ -62,6 +63,9 @@ func rebootRequired(f *Finding, inv inventory.Inventory) *bool {
 		// A fix exists. Determine whether a newer installed kernel of the same
 		// source package already carries it (reboot pending) or not.
 		if f.FixedVersion == "" {
+			if f.FixedKernelABI != "" {
+				return rebootRequiredForABI(inv.Kernel, f.FixedKernelABI)
+			}
 			return nil
 		}
 		newest := newestInstalledSourceVersion(inv.Packages, inv.Kernel.ResolvedSourcePackage)
@@ -85,6 +89,52 @@ func rebootRequired(f *Finding, inv inventory.Inventory) *bool {
 	default:
 		return nil
 	}
+}
+
+// rebootRequiredForABI decides reboot-required for a running-kernel finding
+// whose fix is known only as an OVAL ABI threshold (e.g. "0:6.8.0-149"). It
+// is true when the newest installed kernel image is the running kernel's
+// flavor and its ABI reaches the threshold; false when it does not. It
+// returns nil whenever that cannot be established: no newest image recorded,
+// an unparsable image name or threshold, or a different flavor (the threshold
+// was evaluated for the running flavor only).
+func rebootRequiredForABI(k system.KernelInfo, fixABI string) *bool {
+	runABI, runFlavor, ok := splitKernelRelease(k.Running)
+	if !ok {
+		return nil
+	}
+	name := strings.SplitN(k.InstalledNewestBinaryPackage, ":", 2)[0]
+	rel := strings.TrimPrefix(name, "linux-image-")
+	if rel == name {
+		return nil
+	}
+	rel = strings.TrimPrefix(rel, "unsigned-")
+	newABI, newFlavor, ok := splitKernelRelease(rel)
+	if !ok || newFlavor != runFlavor {
+		return nil
+	}
+	if cmp, err := compareVersions(runABI, fixABI); err != nil || cmp >= 0 {
+		// The running kernel already meets the threshold (inconsistent with an
+		// exposed finding) or cannot be compared: do not guess.
+		return nil
+	}
+	cmp, err := compareVersions(newABI, fixABI)
+	if err != nil {
+		return nil
+	}
+	b := cmp >= 0
+	return &b
+}
+
+// splitKernelRelease splits a kernel release such as "6.8.0-149-generic" into
+// its upstream+ABI ("6.8.0-149") and flavor ("generic"). ok is false when
+// either part is missing.
+func splitKernelRelease(rel string) (abi, flavor string, ok bool) {
+	abi, ok = kernelABI(rel)
+	if !ok || len(rel) <= len(abi)+1 || rel[len(abi)] != '-' {
+		return "", "", false
+	}
+	return abi, rel[len(abi)+1:], true
 }
 
 // newestInstalledSourceVersion returns the highest validly-comparable source

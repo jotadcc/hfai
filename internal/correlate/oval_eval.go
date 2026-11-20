@@ -403,6 +403,55 @@ func (m *OVALModel) kernelOnly(n *OVALNode) bool {
 	return found && !other
 }
 
+// kernelFixABI returns the ABI threshold of the kernel variable_test that
+// makes a true kernel definition true for this host (e.g. "0:6.8.0-149"), or
+// "" when there is none. Only branches that evaluate true are walked, so a
+// threshold for another flavor is never picked up. If several thresholds
+// apply, the highest wins (the fix must satisfy all of them); if they cannot
+// be compared, it fails closed to "" so the finding stays without a fix.
+func (m *OVALModel) kernelFixABI(root *OVALNode, inv inventory.Inventory) string {
+	best := ""
+	failed := false
+	var walk func(*OVALNode)
+	walk = func(n *OVALNode) {
+		if n == nil || failed || n.Negate || m.eval(n, inv, map[string]bool{}, 0) != ovalTrue {
+			return
+		}
+		if n.Kind == "criterion" {
+			t := m.Tests[n.TestRef]
+			if t.Kind != "variable_test" || len(t.StateRefs) != 1 {
+				return
+			}
+			v := m.States[t.StateRefs[0]].Value
+			if v == "" || validateDebianVersion(v) != nil {
+				failed = true
+				return
+			}
+			if best == "" {
+				best = v
+				return
+			}
+			cmp, err := compareVersions(v, best)
+			if err != nil {
+				failed = true
+				return
+			}
+			if cmp > 0 {
+				best = v
+			}
+			return
+		}
+		for _, c := range n.Children {
+			walk(c)
+		}
+	}
+	walk(root)
+	if failed {
+		return ""
+	}
+	return best
+}
+
 func (m *OVALModel) kernelCandidates(inv inventory.Inventory) map[string][]candidate {
 	out := map[string][]candidate{}
 	if inv.Kernel.ResolvedSourcePackage == "" || inv.Kernel.ResolvedSourceVersion == "" {
@@ -417,27 +466,18 @@ func (m *OVALModel) kernelCandidates(inv inventory.Inventory) map[string][]candi
 			continue
 		}
 		cls := classification{state: Unknown, detail: "kernel criteria could not be evaluated"}
+		fixABI := ""
 		if v == ovalTrue {
 			cls = classification{state: VulnerableNoFix, detail: "running kernel matches affected flavor"}
-			var walk func(*OVALNode)
-			walk = func(n *OVALNode) {
-				if n == nil || m.eval(n, inv, map[string]bool{}, 0) != ovalTrue {
-					return
-				}
-				if n.Kind == "criterion" {
-					t := m.Tests[n.TestRef]
-					if t.Kind == "variable_test" && m.eval(n, inv, map[string]bool{}, 0) == ovalTrue && len(t.StateRefs) == 1 { // The threshold is an ABI version, not a source package fixed version.
-						cls = classification{state: VulnerableFixAvailable, detail: "running kernel ABI is below " + m.States[t.StateRefs[0]].Value}
-					}
-				}
-				for _, c := range n.Children {
-					walk(c)
-				}
+			fixABI = m.kernelFixABI(d.Criteria, inv)
+			if fixABI != "" {
+				// The threshold is a kernel ABI, not a source package version, so it
+				// is carried in FixedKernelABI and never in FixedVersion.
+				cls = classification{state: VulnerableFixAvailable, detail: "running kernel ABI is below " + fixABI}
 			}
-			walk(d.Criteria)
 		}
 		for _, cve := range d.CVEs {
-			a := Advisory{CVE: cve, Source: "oval", Priority: d.Priority, CVSSBaseScore: d.CVSS}
+			a := Advisory{CVE: cve, Source: "oval", Priority: d.Priority, CVSSBaseScore: d.CVSS, FixedKernelABI: fixABI}
 			if d.PublicDate != "" {
 				date := d.PublicDate
 				a.DisclosureDate = &date

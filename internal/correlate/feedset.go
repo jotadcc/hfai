@@ -37,6 +37,9 @@ type Advisory struct {
 	Availability   string
 	DisclosureDate *string  // RFC3339 (or date-only) disclosure date, nil if the source did not carry one
 	CVSSBaseScore  *float64 // from the source if it carried CVSS, nil otherwise
+	// FixedKernelABI is the OVAL running-kernel ABI threshold (see
+	// Finding.FixedKernelABI). "" for every non-kernel advisory.
+	FixedKernelABI string
 }
 
 // PublishedSource is one Launchpad getPublishedSources entry, reduced to the

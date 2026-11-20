@@ -252,14 +252,16 @@ func TestRemediationSeparateFromExposure(t *testing.T) {
 		}
 	})
 
-	t.Run("published in enabled pocket => AVAILABLE_APT", func(t *testing.T) {
+	// AVAILABLE_APT needs host candidate evidence (apt-cache policy), which is
+	// wired at the CLI layer; a Launchpad publication alone is not enough.
+	t.Run("published in enabled pocket without host evidence => NO_VERIFIED_PATH", func(t *testing.T) {
 		rem := map[string]RemediationEvidence{"needrestart": {Checked: true, Published: []PublishedSource{
 			{Version: "3.6-7ubuntu4.6", Pocket: "Updates", Status: "Published"},
 		}}}
 		res := base(relAdv, rem)
 		f := findingFor(t, res, "CVE-2026-124757", "needrestart", "3.6-7ubuntu4.5")
 		if f.Remediation.Status != RemediationNoVerifiedPath {
-			t.Errorf("remediation = %q, want AVAILABLE_APT", f.Remediation.Status)
+			t.Errorf("remediation = %q, want NO_VERIFIED_PATH", f.Remediation.Status)
 		}
 	})
 

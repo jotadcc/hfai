@@ -69,6 +69,12 @@ type Finding struct {
 	Source                         string   // "osv" | "oval" | "cve-tracker" | combinations
 	DisclosureDate                 *string  // RFC3339 date CVE was disclosed; nil if not reported by any source
 	RebootRequired                 *bool    // true = fix installed but not yet running; false = fix running or n/a; nil = not checked
+	// FixedKernelABI is the running-kernel ABI threshold OVAL compares uname
+	// against (a Debian EVR such as "0:6.8.0-149"): a kernel at or above it
+	// carries the fix. It is set only for running-kernel findings whose fix
+	// evidence is an ABI rather than a source package version, and it is never
+	// copied into FixedVersion, which stays a source package version.
+	FixedKernelABI string
 }
 
 // SummaryLabel is Issue #7's coarser four-label vocabulary. It is a view
