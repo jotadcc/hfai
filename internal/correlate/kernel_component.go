@@ -195,24 +195,28 @@ func mergeKernelGroup(group []Finding, inv inventory.Inventory, feeds FeedSet, k
 	// so it never contradicts the kept exposure: OSV typically supplies the
 	// source fixed version and OVAL the kernel ABI for the same reading.
 	var fvs, abis []string
-	unresolved := false
+	unverifiable := false
 	for _, f := range sorted {
+		// A reading in any state whose fix could not be verified voids
+		// verification for the merged finding.
+		unverifiable = unverifiable || f.fixUnverifiable
 		if f.Exposure != merged.Exposure {
 			continue
 		}
 		fvs = append(fvs, f.FixedVersion)
 		abis = append(abis, f.FixedKernelABI)
-		unresolved = unresolved || f.kernelFixUnresolved
 	}
-	fv, abi := highestVersion(fvs), highestKernelABI(abis)
-	if unresolved {
+	fv, okV := highestVersionOK(fvs)
+	abi, okA := highestVersionOK(abis)
+	unverifiable = unverifiable || !okV || !okA
+	if unverifiable {
 		abi = ""
 	}
-	if fv != best.FixedVersion || abi != best.FixedKernelABI || unresolved != best.kernelFixUnresolved {
-		merged.FixedVersion, merged.FixedKernelABI, merged.kernelFixUnresolved = fv, abi, unresolved
+	if fv != best.FixedVersion || abi != best.FixedKernelABI || unverifiable != best.fixUnverifiable {
+		merged.FixedVersion, merged.FixedKernelABI, merged.fixUnverifiable = fv, abi, unverifiable
 		switch {
-		case unresolved:
-			merged.ExposureDetail = detailKernelFixUnresolved
+		case unverifiable && best.FixedKernelABI != "":
+			merged.ExposureDetail = detailKernelFixUnverified
 		case abi != "" && merged.ExposureDetail == "running kernel ABI is below "+best.FixedKernelABI:
 			merged.ExposureDetail = "running kernel ABI is below " + abi
 		}
@@ -247,9 +251,9 @@ func mergeKernelGroup(group []Finding, inv inventory.Inventory, feeds FeedSet, k
 }
 
 // sameStatePro reports whether a finding with the given exposure was found to
-// need Ubuntu Pro/ESM for a fix that still satisfies the target: not when the
-// target is unresolved, and only if that finding's fixed version reaches the
-// kernel fix ABI when there is one.
+// need Ubuntu Pro/ESM for a fix that still satisfies the merged target: not
+// when the target is unverifiable, and only if that finding's own fixed
+// version reaches the merged fixed version and kernel fix ABI.
 func sameStatePro(group []Finding, state ExposureState, target fixTarget) bool {
 	if target.unresolved {
 		return false
@@ -258,10 +262,9 @@ func sameStatePro(group []Finding, state ExposureState, target fixTarget) bool {
 		if f.Exposure != state || f.Remediation.Status != RemediationRequiresPro {
 			continue
 		}
-		if target.kernelABI != "" && !(fixTarget{kernelABI: target.kernelABI}).meetsFix(f.FixedVersion) {
-			continue
+		if target.meetsFix(f.FixedVersion) {
+			return true
 		}
-		return true
 	}
 	return false
 }

@@ -75,20 +75,23 @@ func rebootRequired(f *Finding, inv inventory.Inventory) *bool {
 }
 
 // bootImage is the installed kernel image a reboot would move to: the newest
-// linux-image-* (signed or unsigned) of the running flavor for the host
-// architecture.
+// linux-image-* (signed or unsigned) of the running kernel's variant, upstream
+// series, flavor and host architecture. Only such an image is evidence for the
+// running kernel's fix: another series (an HWE kernel) or another variant's
+// source is not.
 type bootImage struct {
 	abi, sourceVersion string
 }
 
 // newestBootImage picks that image from the inventory. ok is false when the
-// running release, an image of that flavor, or the ordering between images
-// cannot be established.
+// running release, an eligible image, or the ordering between images cannot be
+// established.
 func newestBootImage(inv inventory.Inventory) (bootImage, bool) {
-	_, runFlavor, ok := splitKernelRelease(inv.Kernel.Running)
-	if !ok {
+	runABI, runFlavor, ok := splitKernelRelease(inv.Kernel.Running)
+	if !ok || inv.Kernel.ResolvedSourcePackage == "" {
 		return bootImage{}, false
 	}
+	variant := kernelVariant(inv.Kernel.ResolvedSourcePackage)
 	var best bootImage
 	found := false
 	for _, p := range inv.Packages {
@@ -102,7 +105,7 @@ func newestBootImage(inv inventory.Inventory) (bootImage, bool) {
 		}
 		rel = strings.TrimPrefix(rel, "unsigned-")
 		abi, flavor, ok := splitKernelRelease(rel)
-		if !ok || flavor != runFlavor {
+		if !ok || flavor != runFlavor || kernelSeries(abi) != kernelSeries(runABI) || kernelVariant(p.SourcePackage) != variant {
 			continue
 		}
 		img := bootImage{abi: abi, sourceVersion: p.SourceVersion}
@@ -139,7 +142,7 @@ func rebootRequiredForFix(t fixTarget, inv inventory.Inventory) *bool {
 	}
 	if t.kernelABI != "" {
 		runABI, ok := kernelABI(inv.Kernel.Running)
-		if !ok {
+		if !ok || kernelSeries(runABI) != kernelSeries(strings.TrimPrefix(t.kernelABI, "0:")) {
 			return nil
 		}
 		if cmp, err := compareVersions(runABI, t.kernelABI); err != nil || cmp >= 0 {
