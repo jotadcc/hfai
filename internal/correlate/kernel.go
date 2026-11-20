@@ -1,0 +1,201 @@
+package correlate
+
+import (
+	"fmt"
+	"github.com/jotadcc/hfai/internal/inventory"
+	"strings"
+)
+
+// kernelFindings produces the findings that are specific to the running
+// kernel. If the running kernel could not be resolved to an installed source
+// package/version, it emits a single UNKNOWN finding so the kernel is never
+// silently read as clean. When it is resolved, exposure findings for the
+// running kernel are produced by the main package loop in Correlate (which
+// calls annotateRunningKernel on them); this function only covers the
+// unresolved case.
+func kernelFindings(inv inventory.Inventory, _ FeedSet) []Finding {
+	if inv.Kernel.ResolvedSourcePackage != "" && inv.Kernel.ResolvedSourceVersion != "" {
+		return nil
+	}
+	detail := "running kernel could not be resolved to an installed source package; exposure is unknown, not clean"
+	if inv.Kernel.Running != "" {
+		detail = fmt.Sprintf("running kernel %q could not be resolved to an installed source package; exposure is unknown, not clean", inv.Kernel.Running)
+	}
+	return []Finding{{
+		SourcePackage:    kernelPackageLabel(inv),
+		InstalledVersion: inv.Kernel.ResolvedSourceVersion,
+		Exposure:         Unknown,
+		ExposureDetail:   detail,
+		Source:           "system",
+		Remediation:      Remediation{Status: RemediationUnknown, Detail: "kernel unresolved; remediation not assessable"},
+	}}
+}
+
+func kernelPackageLabel(inv inventory.Inventory) string {
+	if inv.Kernel.ResolvedSourcePackage != "" {
+		return inv.Kernel.ResolvedSourcePackage
+	}
+	if inv.Kernel.RunningBinaryPackage != "" {
+		return inv.Kernel.RunningBinaryPackage
+	}
+	return "linux"
+}
+
+// annotateRunningKernel adds reboot-required and Livepatch context to a
+// finding for the running kernel's (source package, version) pair.
+//
+// RebootRequired is true only when the running kernel is exposed but a newer
+// installed kernel of the same source package already carries the fix (so a
+// reboot would resolve it); false when determinable otherwise; left nil only
+// if it could not be determined. Livepatch is reported from LivepatchApplied
+// only when that field is non-nil and backed by data — otherwise the detail
+// states the status is unknown and no mitigation is claimed.
+func annotateRunningKernel(f *Finding, inv inventory.Inventory, _ FeedSet) {
+	f.RebootRequired = rebootRequired(f, inv)
+	f.Annotations = append(f.Annotations, livepatchDetail(inv.Kernel.LivepatchApplied))
+}
+
+func rebootRequired(f *Finding, inv inventory.Inventory) *bool {
+	switch f.Exposure {
+	case VulnerableFixAvailable:
+		// A fix exists. Determine whether the kernel that boots next already
+		// carries it (reboot pending) or not.
+		return rebootRequiredForFix(f.fixTarget(), inv)
+	case VulnerableNoFix, VulnerableDeferred, IgnoredNoFix, Pending:
+		// No installed fix to reboot into.
+		b := false
+		return &b
+	case NotExposed:
+		// Fix already running (or not affected).
+		b := false
+		return &b
+	default:
+		return nil
+	}
+}
+
+// bootImage is the installed kernel image a reboot would move to: the newest
+// linux-image-* (signed or unsigned) of the running kernel's variant, upstream
+// series, flavor and host architecture. Only such an image is evidence for the
+// running kernel's fix: another series (an HWE kernel) or another variant's
+// source is not.
+type bootImage struct {
+	abi, sourceVersion string
+}
+
+// newestBootImage picks that image from the inventory. ok is false when the
+// running release, an eligible image, or the ordering between images cannot be
+// established.
+func newestBootImage(inv inventory.Inventory) (bootImage, bool) {
+	runABI, runFlavor, ok := splitKernelRelease(inv.Kernel.Running)
+	if !ok || inv.Kernel.ResolvedSourcePackage == "" {
+		return bootImage{}, false
+	}
+	variant := kernelVariant(inv.Kernel.ResolvedSourcePackage)
+	var best bootImage
+	found := false
+	for _, p := range inv.Packages {
+		name, pkgArch, qualified := strings.Cut(p.BinaryPackage, ":")
+		if qualified && (inv.Arch == "" || pkgArch != inv.Arch) {
+			continue // another architecture's image cannot boot here
+		}
+		rel := strings.TrimPrefix(name, "linux-image-")
+		if rel == name {
+			continue
+		}
+		rel = strings.TrimPrefix(rel, "unsigned-")
+		abi, flavor, ok := splitKernelRelease(rel)
+		if !ok || flavor != runFlavor || kernelSeries(abi) != kernelSeries(runABI) || kernelVariant(p.SourcePackage) != variant {
+			continue
+		}
+		img := bootImage{abi: abi, sourceVersion: p.SourceVersion}
+		if !found {
+			best, found = img, true
+			continue
+		}
+		cmp, err := compareVersions(img.abi, best.abi)
+		if err != nil {
+			return bootImage{}, false
+		}
+		if cmp == 0 {
+			if cmp, err = compareVersions(img.sourceVersion, best.sourceVersion); err != nil {
+				return bootImage{}, false
+			}
+		}
+		if cmp > 0 {
+			best = img
+		}
+	}
+	return best, found
+}
+
+// rebootRequiredForFix reports whether the image a reboot would move to
+// (newestBootImage) satisfies every piece of fix evidence: its source version
+// reaches the fixed version and its ABI reaches the kernel fix ABI, whichever
+// are set. One concrete image must satisfy all of them. It is nil when the
+// target is empty or unresolved, the image cannot be determined or compared,
+// or the running kernel already meets the ABI (inconsistent with an exposed
+// finding).
+func rebootRequiredForFix(t fixTarget, inv inventory.Inventory) *bool {
+	if t.unresolved || t.empty() {
+		return nil
+	}
+	if t.kernelABI != "" {
+		runABI, ok := kernelABI(inv.Kernel.Running)
+		if !ok || kernelSeries(runABI) != kernelSeries(strings.TrimPrefix(t.kernelABI, "0:")) {
+			return nil
+		}
+		if cmp, err := compareVersions(runABI, t.kernelABI); err != nil || cmp >= 0 {
+			return nil
+		}
+	}
+	img, ok := newestBootImage(inv)
+	if !ok {
+		return nil
+	}
+	meets := true
+	if t.version != "" {
+		cmp, err := compareVersions(img.sourceVersion, t.version)
+		if err != nil {
+			return nil
+		}
+		meets = meets && cmp >= 0
+	}
+	if t.kernelABI != "" {
+		cmp, err := compareVersions(img.abi, t.kernelABI)
+		if err != nil {
+			return nil
+		}
+		meets = meets && cmp >= 0
+	}
+	return &meets
+}
+
+// splitKernelRelease splits a kernel release such as "6.8.0-149-generic" into
+// its upstream+ABI ("6.8.0-149") and flavor ("generic"). ok is false when
+// either part is missing.
+func splitKernelRelease(rel string) (abi, flavor string, ok bool) {
+	abi, ok = kernelABI(rel)
+	if !ok || len(rel) <= len(abi)+1 || rel[len(abi)] != '-' {
+		return "", "", false
+	}
+	return abi, rel[len(abi)+1:], true
+}
+
+func livepatchDetail(applied *bool) string {
+	switch {
+	case applied == nil:
+		return "livepatch status unknown; no mitigation assumed"
+	case *applied:
+		return "livepatch reported applied; not treated as changing exposure here"
+	default:
+		return "no livepatch applied"
+	}
+}
+
+func appendDetail(detail, note string) string {
+	if detail == "" {
+		return note
+	}
+	return detail + "; " + note
+}

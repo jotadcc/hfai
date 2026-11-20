@@ -1,0 +1,170 @@
+# Handoff: correlation branch (`feat/correlation`)
+
+Status as of 2026-11-19 (updated after the kernel fix ABI and review follow-ups). Draft work for #6 (feed retrieval and cache) and #7 (state engine).
+
+## Branch state
+
+- Based on `main` at f68aed6 (after the CLI base merge). It uses `internal/inventory`, `internal/system` and `internal/dpkg` types directly.
+- New packages: `internal/cache`, `internal/feeds`, `internal/correlate`. Fixtures are in `testdata/feeds/`, and the measurement helper is in `hack/oval-measure/`.
+- `gofmt -l .` is clean and `go vet ./...` passes. `go test -race ./...` passes except `TestRenderTime` in `internal/share` (open finding 3).
+
+## Done
+
+- **Cache** (`internal/cache`):
+  - XDG location, metadata sidecar with checksum, conditional GET (304 keeps the blob).
+  - Retries and timeouts.
+  - Corruption leads to a re-fetch, then the last-known-good copy marked stale.
+  - Staleness: fresh under 48h, stale up to 14 days, unavailable after that.
+- **Feeds** (`internal/feeds`):
+  - OSV bulk tar.xz. Only the `Ubuntu:24.04:LTS` and `Ubuntu:Pro:24.04:LTS` ecosystems are used. Other ecosystems are skipped per entry and counted, and a malformed record becomes a coverage note instead of failing the whole feed.
+  - OVAL bzip2, stream-parsed into a criteria model.
+  - CVE Tracker as a paginated cross-check that fails soft.
+  - Launchpad, CISA KEV and NVD.
+- **Correlation** (`internal/correlate`):
+  - Full Canonical status mapping. NOT_EXPOSED is produced only for not-affected, DNE, or a valid installed version at or above the fixed version.
+  - Strict Debian version validation, plus the guard against very long numeric parts.
+  - OVAL criteria are evaluated as true/false/unknown (AND/OR, negate, extend_definition with a cycle guard). This includes kernel `uname_test`/`variable_test` with `machine_class`.
+  - Dedupe across sources, with the most conservative state winning.
+  - Primary-feed outage gives a CoverageGap and `Assessable=false`.
+  - Packages with an unresolved source package or version produce a coverage gap.
+- **Resolved review items:**
+  - `BuildFeedSet` keeps usable cached or last-known-good data when a refresh fails (it now checks `Freshness.Available`).
+  - `BuildFeedSet` uses `FetchOSVReport` and passes OSV coverage notes into `FeedSet.Coverage`. `FetchOSV` and `ParseOSVAll` were removed.
+  - Kernel double count: OSV reported kernel CVEs under `linux` and OVAL under `linux-signed`. `internal/correlate/kernel_component.go` now merges findings for the running kernel ABI into one finding per CVE. In the measurement, combined findings went from 14,950 to 11,693, and unique CVE counts are unchanged.
+  - Kernel fix ABI: OVAL kernel findings now carry the fixing ABI threshold (for example `0:6.8.0-149`) in the structured field `Finding.FixedKernelABI` (and `Advisory.FixedKernelABI`). `FixedVersion` never receives the ABI.
+    - `kernelFixABI` (`oval_eval.go`) supports one strict shape: AND/OR without negation, uname tests limited to `machine_class` and to `os_release` patterns that fully match `<upstream>\-\d+(\-flavor|…)` (all 60 patterns in the noble feed do), and "less than" `variable_test`s with an epoch-0 ABI threshold over the feed's own capture variable (`^([\d|\.]+-\d+)[-|\w]+$` with literal `0:`, the only one in the feed).
+    - A fix is claimed only within the running kernel's upstream series (6.8.0 for 6.8.0-147). The feed has thresholds for 6.6, 6.7, 6.8, 6.11, 6.14, 6.17 and 7.0; other series' thresholds never apply. Within the series a candidate is accepted only if re-evaluating the definition at that ABI, and at every higher threshold of the series, gives false; the lowest accepted one wins. An OR branch that stays true without a version test means no fix (`VULNERABLE_NO_FIX`).
+    - Outside the shape the kernel reading is `UNKNOWN` (exposure real, fix availability unknown). That reading also marks every finding for the CVE as unverifiable, as do incomparable fixed versions or ABIs: no reboot or publication is then verified from the other readings' evidence.
+    - Several readings per CVE: the highest same-state ABI and the highest same-state fixed version win (OVAL package definitions included). Definitions are walked in ID order, so results and `ExposureDetail` don't depend on map order. Evidence is never borrowed from a candidate with a different exposure state.
+    - `remediationFor` checks Launchpad publications against every piece of fix evidence (source fixed version and ABI, `6.8.0-149.149` → `6.8.0-149`). `Remediation.Detail` names the ABI when it is the only fix evidence, or says it could not be determined. `REQUIRES_PRO` needs a non-empty target and a valid Pro/ESM fixed version, from a reading in the winning state, that reaches the whole target (fixed version and ABI). It is not claimed when Launchpad shows the fix published in a default-enabled pocket. Publications only count as the fix within the same kernel series.
+    - `RebootRequired` is decided on one concrete image: the newest installed `linux-image-*` (signed or unsigned) of the running kernel's variant, upstream series, flavor and host architecture, from `Inventory.Packages`. Its source version must reach the fixed version and its ABI the kernel fix ABI, whichever are set. With a resolved kernel and no eligible image it is nil.
+    - The running kernel's package candidates are merged with the OVAL kernel candidates once, from the raw advisories, so the OSV Pro/ESM signal survives the merge.
+    - On the real noble OVAL, the 2,234 kernel fix-available findings all carry `0:6.8.0-149`. `RebootRequired` is false with only 6.8.0-147 installed and true with a 6.8.0-149 image (before: nil for all of them). No real definition falls outside the supported shape.
+  - OVAL mixed definitions (package branches OR "is kernel X running" branches, e.g. CVE-2022-25836): when the package is absent but the running kernel's branch is true, the CVE is now a running-kernel finding instead of disappearing silently. Nine definitions on the cloud-image inventory. Definitions that can't be projected safely (negation, `none exist`) and are true without attribution leave a coverage gap.
+  - OVAL attribution: under a positive AND every sibling (package tests included) conditions a child's attribution, and a false sibling yields `not-affected`. Under a negation no reading is clean (all become uncertain). A definition that is true for the host must be carried by a vulnerable or uncertain reading or by the running kernel; otherwise it leaves a coverage gap, even if some package reading is clean.
+  - Empty primary feeds: an OSV archive with no advisory for the release, or an OVAL document with no vulnerability definition, is rejected by the cache validator and reported unavailable, so it becomes a coverage gap instead of "complete" coverage.
+  - Running-kernel component: only the running kernel's own variant merges (`linux`/`linux-signed`/`linux-meta`, or the `-hwe-6.8` triplet, and so on). Another variant that shares the ABI (`linux-lowlatency`) stays its own finding.
+  - `REQUIRES_PRO` requires a Pro/ESM advisory with a fixed version; an open Pro range is not evidence of a gated fix.
+  - The subtest that claimed `AVAILABLE_APT` was renamed to `NO_VERIFIED_PATH`. `AVAILABLE_APT` stays unreachable until host `apt-cache policy` evidence is wired in at the CLI layer (#9).
+
+## Review status
+
+The kernel fix ABI work and the code from the previous pass (`kernel_component.go`, `build.go`, the OSV report APIs) went through independent review rounds until both reviewers returned OK with no open MAJOR. The remaining items are listed below.
+
+## Open review findings
+
+1. **MINOR:** `highestFixedVersion` in `internal/feeds/osv.go` takes the highest `fixed` event across all ranges (and falls back to the first fixed string when none parses). For a version in the first of two disjoint ranges, `FixedVersion` and the remediation check can point at the second range's fix. Classification is not affected (`classifyOSVRanges` evaluates each range). It needs the range that contains the installed version.
+2. **MINOR:** the OSV cache validator only checks that the archive parses and has advisories for the release. A 200 response with malformed-record coverage notes still replaces a healthy cached copy, which then becomes the last-known-good fallback.
+3. **MINOR:** OSV entries for unsupported Noble channels (e.g. `Ubuntu:Pro:Realtime:24.04:LTS` for `linux-realtime-*`, real fixture `USN-8177-2`) are only counted in `Skipped`. A host with such a package stays assessable without that channel. These counts should reach `FeedSet.Coverage` when an installed package matches.
+4. **MINOR:** the cache writes the blob and its metadata with two separate atomic renames. Two concurrent scans can pair one response's blob with the other's checksum, and the next offline scan deletes the pair as corrupt.
+5. **Not wired:** Livepatch status is never used to claim mitigation, and no Livepatch data is collected yet.
+6. **Test flake under `-race`:** `TestRenderTime` in `internal/share` has a 300 ms budget, and with the race detector the render takes about 600 ms. It passes without `-race`. Since the CI workflow runs `go test -race ./...`, the test should skip under the race detector or relax its budget there (separate change, outside `internal/correlate`).
+7. **Not covered by tests:** the end-to-end path for an empty OVAL document through `BuildFeedSet` (Go has no bzip2 writer for a fixture; `ovalUsable` is unit-tested and the same validator guards the cache).
+8. **Contract freeze:** the shared Finding, exposure and coverage types live in `internal/correlate/types.go` until the contract-freeze change moves them. `Finding.FixedKernelABI` is new and is reflected in `docs/architecture.md`.
+
+Design note: the kernel fix analysis covers exactly the shape the noble feed publishes. Anything else gives `UNKNOWN` instead of a guessed fix, and blocks verification for the CVE.
+
+## Real-data measurement (opt-in)
+
+`TestOVALMeasureRealInventory` in `internal/feeds/oval_measure_test.go` makes no network calls. It is skipped under `-short` or when the input files are absent.
+
+```sh
+HFAI_OVAL_FILE=/path/com.ubuntu.noble.cve.oval.xml \
+HFAI_OSV_FILE=/path/osv-all.tar.xz \
+HFAI_INVENTORY_FILE=$PWD/testdata/feeds/inventory/noble-server-cloudimg-amd64.txt \
+HFAI_RUNNING_KERNEL=6.8.0-147-generic \
+go test -count=1 -run TestOVALMeasureRealInventory -v ./internal/feeds
+```
+
+Inputs:
+- https://security-metadata.canonical.com/oval/com.ubuntu.noble.cve.oval.xml.bz2 (decompress it first).
+- https://security-metadata.canonical.com/osv/osv-all.tar.xz
+- An inventory built by `hack/oval-measure/build_inventory.py` from the Ubuntu 24.04 cloud image manifest (see `testdata/feeds/README.md`).
+
+Results on 2026-11-19 (664 packages, kernel 6.8.0-147-generic). Feeds re-downloaded after the review follow-ups; base and branch measured on the same files, with identical combined results:
+
+| | Count |
+|---|---|
+| Combined findings | 11,711 |
+| NOT_EXPOSED | 7,829 |
+| VULNERABLE_FIX_AVAILABLE | 2,269 |
+| VULNERABLE_NO_FIX | 1,613 |
+| UNKNOWN | 0 |
+| Coverage gaps | 0 |
+| Assessable | true |
+
+- Unique CVEs at their most severe state: 2,269 fix available, 1,580 no fix. The +18 against the earlier run came from the feed update, not the code (the base commit gives the same numbers on the new files).
+- Where OSV and OVAL cover the same CVE, package and version, they agree in all 4,528 cases. The +9 OVAL findings are the mixed kernel definitions above, which OSV already reported.
+- The running kernel accounts for 2,234 fix-available and 1,067 no-fix findings, about 85% of non-clean findings. The 2,234 are fixed by a single kernel update to 6.8.0-149.
+
+## Next steps
+
+- **#8 scoring:**
+  - Never score raw findings. Group per CVE, at the most severe state, and per component, with diminishing returns per component, so one outdated kernel doesn't dominate.
+  - Treat the kernel as one component.
+  - Present one pending update that fixes N CVEs as a single remediation action.
+  - Weight no-fix (needed, pending, deferred) separately from fix-available.
+  - Let Canonical priority and KEV drive the level rather than raw counts.
+  - Keep the "could not assess" path strict.
+- **#9:** wire `BuildFeedSet` and `Correlate` into `hfai scan`, add host candidate evidence (`apt-cache policy`) so `AVAILABLE_APT` becomes reachable, and add the `--recent` filter on `DisclosureDate`.
+- **#10:** scan persistence for `hfai share`. The `Scan` record includes `FeedFreshness` and `Coverage`.
+- **CI:** a workflow is prepared but not committed, because pushing workflow files needs a token with the `workflow` scope. It runs build, vet, gofmt and `go test -race -short`.
+- **Share card (PR #21):** merged. Follow-up design changes are still pending.
+
+## Process rules
+
+- Work only on branches and pull requests. Never push to `main` and never merge; the maintainer merges.
+- Commits and PRs are authored as `jotadcc <julio.dcco@gmail.com>`.
+- Commit messages, PR text, review comments and code contain no mention of automated assistants, tool names, "generated" wording or co-author trailers.
+- Nobody reviews their own code. Critical logic (correlation, version comparison, scoring) gets an independent review before merge.
+- Every PR gets a one-line comment: `Review summary: OK to merge.` or `Review summary: needs attention — <reason>`.
+- Never print or commit secrets or `.env` files.
+- Never fabricate CVEs, versions, endpoints or patch status. Synthetic fixtures are labeled as synthetic.
+- Before opening a PR: `gofmt -l .`, `go vet ./...`, `go test -race ./...`.
+- Repetitive work goes into scripts.
+
+## Product rules
+
+- HFAI is read-only: it installs, upgrades or changes nothing on the system. It is a health triage.
+- Verdicts and all output are fully clean: no profanity, not even masked. Only the project name uses "How F#cked Am I?". Use "HFAI" in formal contexts.
+- Feed outages or unresolvable data mean "could not assess", never clean.
+
+## Design rules
+
+Share card (`internal/share`):
+- Vertical 1080x1350 (4:5), readable on a phone.
+- Soft charcoal background (about `#1E1F24`, subtle gradient allowed), never pure black.
+- Muted level colours: low `#6FCF8A`, moderate `#E3C766`, high `#E39A5C`, critical `#E36B77`. No glow, thin accents, modest number sizes.
+- Header: `hfai_` with terminal icon, and `HOW F#CKED AM I?` over `CVE SECURITY CHECK`.
+- Title: `My score`. Score as `NN / 100` with a level pill, thin progress bar, three tiles (Critical, High, Medium), verdict banner, small meta line (confidence, date, version), footer with the repo URL (plus `Example data` for fixtures).
+- Never shown: OS, distro or release version, hostname, IPs, MACs, users, paths, package names or CVE ids. `Validate` enforces this.
+- Pending proposals (not yet approved): a short card-only verdict without "below", and greyed tiles when a count is 0.
+
+Terminal output of `hfai scan` (#9):
+- Simple coloured summary: title, risk score `/100` with a level dot, Critical/High/Medium counts and the verdict, followed by the findings.
+
+## CI
+
+The workflow below was not pushed because the token lacked the `workflow` scope. Add it as `.github/workflows/ci.yml`:
+
+```yaml
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go build ./...
+      - run: go vet ./...
+      - name: Check formatting
+        run: test -z "$(gofmt -l .)"
+      - run: go test -race ./...
+```

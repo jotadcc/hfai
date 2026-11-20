@@ -1,0 +1,477 @@
+// Package cache is HFAI's offline feed cache: XDG-located per-source storage
+// with sidecar freshness metadata, conditional GET refresh, corruption
+// recovery with a last-known-good fallback, and staleness classification.
+//
+// It mirrors docs/architecture.md §Offline cache. The HTTP client, clock,
+// cache root, timeouts and backoff are all injectable so tests run fast and
+// never touch the network.
+package cache
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+// Freshness windows from docs/architecture.md §Offline cache: fresh under
+// 48h, stale up to 14 days, beyond that the source is unavailable for the
+// run.
+const (
+	FreshWindow = 48 * time.Hour
+	StaleWindow = 14 * 24 * time.Hour
+)
+
+// Clock returns the current time; injectable so staleness is testable.
+type Clock func() time.Time
+
+// Config configures a Cache. Zero values fall back to safe defaults.
+type Config struct {
+	// Root is the cache root directory. If empty it is resolved from
+	// $XDG_CACHE_HOME/hfai, falling back to ~/.cache/hfai.
+	Root string
+	// Clock defaults to time.Now.
+	Clock Clock
+	// HTTPClient is used for all requests. If nil a client with RequestTimeout
+	// is created.
+	HTTPClient *http.Client
+	// RequestTimeout bounds a single HTTP request. Defaults to 90s per
+	// docs/architecture.md (CVE Tracker requests were observed at 20–60s).
+	RequestTimeout time.Duration
+	// MaxRetries is the number of additional attempts after the first.
+	// Defaults to 3.
+	MaxRetries int
+	// Backoff returns the delay before retry attempt n (n starts at 1).
+	// Defaults to a short linear backoff. Injectable so tests don't sleep.
+	Backoff func(attempt int) time.Duration
+	// SourceBudget bounds the total wall-clock time spent fetching one source
+	// across all retries. Zero means no budget.
+	SourceBudget time.Duration
+	// Sleep is used to wait between retries; injectable for tests. Defaults to
+	// time.Sleep.
+	Sleep func(time.Duration)
+}
+
+// Cache fetches and caches feed blobs.
+type Cache struct {
+	cfg Config
+}
+
+// Request describes one cacheable fetch.
+type Request struct {
+	// Source is the per-source subdirectory name, e.g. "osv", "oval".
+	Source string
+	// Name is the blob file name within the source directory, e.g.
+	// "osv-all.tar.xz". Defaults to "blob".
+	Name string
+	// URL is the source URL.
+	URL string
+	// SchemaVersion lets a future HFAI detect an incompatible cache and
+	// re-fetch rather than mis-parse it. A stored blob whose SchemaVersion
+	// differs is treated as corrupt.
+	SchemaVersion int
+	// Header carries extra request headers (e.g. an NVD API key).
+	Header map[string]string
+	// Validate optionally parses the blob to confirm it is usable. A blob that
+	// fails Validate is treated as corrupt (deleted and re-fetched). It may be
+	// nil when a checksum match is sufficient.
+	Validate func([]byte) error
+}
+
+// Result is the outcome of a Fetch.
+type Result struct {
+	Data        []byte
+	Freshness   Freshness
+	NotModified bool // server returned 304 and the cached blob was kept
+	UsedLKG     bool // fell back to the last-known-good blob
+}
+
+// Freshness classifies the age of the returned data.
+type Freshness struct {
+	Source    string
+	FetchedAt time.Time
+	Age       time.Duration
+	// Stale is true for data in the (48h, 14d] window or any last-known-good
+	// fallback.
+	Stale bool
+	// Available is false when no usable data could be produced, or when the
+	// data is older than the 14-day staleness window and must be treated as a
+	// source outage for this run.
+	Available bool
+}
+
+// FeedFreshness flattens a Freshness into the shared reporting shape used in
+// docs/architecture.md §Shared types (correlate.FeedFreshness mirrors this).
+type FeedFreshness struct {
+	Source    string
+	FetchedAt string // RFC3339
+	Stale     bool
+}
+
+// ToFeedFreshness renders the Freshness for surfacing to the user.
+func (f Freshness) ToFeedFreshness() FeedFreshness {
+	ts := ""
+	if !f.FetchedAt.IsZero() {
+		ts = f.FetchedAt.UTC().Format(time.RFC3339)
+	}
+	return FeedFreshness{Source: f.Source, FetchedAt: ts, Stale: f.Stale}
+}
+
+type meta struct {
+	Source        string    `json:"source"`
+	URL           string    `json:"url"`
+	FetchedAt     time.Time `json:"fetched_at"`
+	ETag          string    `json:"etag,omitempty"`
+	LastModified  string    `json:"last_modified,omitempty"`
+	SchemaVersion int       `json:"schema_version"`
+	Checksum      string    `json:"checksum"` // sha256 hex of the blob
+}
+
+// New builds a Cache, resolving the cache root and creating it if needed.
+func New(cfg Config) (*Cache, error) {
+	if cfg.Root == "" {
+		root, err := defaultRoot()
+		if err != nil {
+			return nil, err
+		}
+		cfg.Root = root
+	}
+	if cfg.Clock == nil {
+		cfg.Clock = time.Now
+	}
+	if cfg.RequestTimeout == 0 {
+		cfg.RequestTimeout = 90 * time.Second
+	}
+	if cfg.MaxRetries == 0 {
+		cfg.MaxRetries = 3
+	}
+	if cfg.Backoff == nil {
+		cfg.Backoff = func(attempt int) time.Duration { return time.Duration(attempt) * 500 * time.Millisecond }
+	}
+	if cfg.Sleep == nil {
+		cfg.Sleep = time.Sleep
+	}
+	if cfg.HTTPClient == nil {
+		cfg.HTTPClient = &http.Client{Timeout: cfg.RequestTimeout}
+	}
+	if err := os.MkdirAll(cfg.Root, 0o755); err != nil {
+		return nil, fmt.Errorf("cache: create root %q: %w", cfg.Root, err)
+	}
+	return &Cache{cfg: cfg}, nil
+}
+
+// defaultRoot resolves $XDG_CACHE_HOME/hfai, falling back to ~/.cache/hfai.
+func defaultRoot() (string, error) {
+	if xdg := os.Getenv("XDG_CACHE_HOME"); xdg != "" {
+		return filepath.Join(xdg, "hfai"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("cache: resolve home directory: %w", err)
+	}
+	return filepath.Join(home, ".cache", "hfai"), nil
+}
+
+func (c *Cache) blobPath(r Request) string { return filepath.Join(c.cfg.Root, r.Source, r.name()) }
+func (c *Cache) metaPath(r Request) string { return c.blobPath(r) + ".meta.json" }
+func (c *Cache) lkgBlobPath(r Request) string {
+	return filepath.Join(c.cfg.Root, r.Source, r.name()+".lkg")
+}
+func (c *Cache) lkgMetaPath(r Request) string { return c.lkgBlobPath(r) + ".meta.json" }
+
+func (r Request) name() string {
+	if r.Name != "" {
+		return r.Name
+	}
+	return "blob"
+}
+
+var errCorrupt = errors.New("cached blob failed validation")
+
+// Fetch returns the blob for r, refreshing it over the network when possible
+// and otherwise serving cached data per the corruption/staleness rules in
+// docs/architecture.md §Offline cache.
+func (c *Cache) Fetch(ctx context.Context, r Request) (Result, error) {
+	if err := os.MkdirAll(filepath.Join(c.cfg.Root, r.Source), 0o755); err != nil {
+		return Result{}, fmt.Errorf("cache: create source dir for %q: %w", r.Source, err)
+	}
+
+	existing, existingData, existErr := c.loadValid(r, c.blobPath(r), c.metaPath(r))
+	if existErr != nil && !errors.Is(existErr, os.ErrNotExist) {
+		// A corrupt cached blob is deleted and re-fetched (no conditional
+		// headers, since the bytes are gone).
+		_ = os.Remove(c.blobPath(r))
+		_ = os.Remove(c.metaPath(r))
+		existing, existingData = nil, nil
+	}
+
+	resp, body, status, err := c.doRequest(ctx, r, existing)
+	switch {
+	case err == nil && status == http.StatusNotModified && existing != nil:
+		// 304: keep the blob, only bump the fetch timestamp.
+		existing.FetchedAt = c.now()
+		if werr := writeMeta(c.metaPath(r), existing); werr != nil {
+			return Result{}, werr
+		}
+		return Result{Data: existingData, NotModified: true, Freshness: c.freshness(r.Source, existing.FetchedAt)}, nil
+
+	case err == nil && status == http.StatusOK:
+		if verr := validate(r, body); verr != nil {
+			// Fetched a usable-looking response that does not parse; do not
+			// overwrite good cache — fall through to the cache/LKG fallback.
+			err = fmt.Errorf("cache: fetched blob for %q failed validation: %w", r.Source, verr)
+			break
+		}
+		// Promote the previous good blob to last-known-good before overwriting.
+		if existing != nil && existingData != nil {
+			_ = c.promoteLKG(r, existingData, existing)
+		}
+		m := &meta{
+			Source:        r.Source,
+			URL:           r.URL,
+			FetchedAt:     c.now(),
+			ETag:          resp.Header.Get("ETag"),
+			LastModified:  resp.Header.Get("Last-Modified"),
+			SchemaVersion: r.SchemaVersion,
+			Checksum:      checksum(body),
+		}
+		if werr := c.store(r, body, m); werr != nil {
+			return Result{}, werr
+		}
+		return Result{Data: body, Freshness: c.freshness(r.Source, m.FetchedAt)}, nil
+	}
+
+	// Network failed, returned an unusable status, or the fetched body did not
+	// validate. Serve whatever cache we still trust.
+	if existing != nil && existingData != nil {
+		fr := c.freshness(r.Source, existing.FetchedAt)
+		return Result{Data: existingData, Freshness: fr}, wrapFetchErr(err)
+	}
+
+	// Fall back to the last-known-good blob, flagged stale.
+	if lkgMeta, lkgData, lerr := c.loadValid(r, c.lkgBlobPath(r), c.lkgMetaPath(r)); lerr == nil {
+		fr := c.freshness(r.Source, lkgMeta.FetchedAt)
+		fr.Stale = true
+
+		return Result{Data: lkgData, UsedLKG: true, Freshness: fr}, wrapFetchErr(err)
+	}
+
+	return Result{Freshness: Freshness{Source: r.Source, Available: false}}, fmt.Errorf("cache: %q unavailable and no usable cache: %w", r.Source, wrapFetchErr(err))
+}
+
+func wrapFetchErr(err error) error {
+	if err == nil {
+		return errors.New("fetch failed")
+	}
+	return err
+}
+
+func (c *Cache) now() time.Time { return c.cfg.Clock() }
+
+// freshness classifies data fetched at fetchedAt relative to now.
+func (c *Cache) freshness(source string, fetchedAt time.Time) Freshness {
+	age := c.now().Sub(fetchedAt)
+	fr := Freshness{Source: source, FetchedAt: fetchedAt, Age: age, Available: true}
+	switch {
+	case age < FreshWindow:
+		fr.Stale = false
+	case age <= StaleWindow:
+		fr.Stale = true
+	default:
+		fr.Stale = true
+		fr.Available = false // beyond 14 days: treat as an outage for this run
+	}
+	return fr
+}
+
+// loadValid reads a blob+meta pair and verifies the checksum, schema version
+// and optional Validate. It returns os.ErrNotExist if the blob is absent and
+// errCorrupt if it exists but fails validation.
+func (c *Cache) loadValid(r Request, blobPath, metaPath string) (*meta, []byte, error) {
+	data, err := os.ReadFile(blobPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	m, err := readMeta(metaPath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: meta unreadable: %v", errCorrupt, err)
+	}
+	if m.Source != r.Source || m.URL != r.URL {
+		return nil, nil, fmt.Errorf("%w: source or URL mismatch", errCorrupt)
+	}
+	if m.SchemaVersion != r.SchemaVersion {
+		return nil, nil, fmt.Errorf("%w: schema version %d != %d", errCorrupt, m.SchemaVersion, r.SchemaVersion)
+	}
+	if checksum(data) != m.Checksum {
+		return nil, nil, fmt.Errorf("%w: checksum mismatch", errCorrupt)
+	}
+	if err := validate(r, data); err != nil {
+		return nil, nil, fmt.Errorf("%w: %v", errCorrupt, err)
+	}
+	return m, data, nil
+}
+
+func validate(r Request, data []byte) error {
+	if r.Validate == nil {
+		return nil
+	}
+	return r.Validate(data)
+}
+
+// doRequest performs the HTTP request with conditional headers, retries and a
+// per-source time budget. It returns the response, body (for 200), and status
+// code. A 304 or 200 is returned without error; other outcomes return an
+// error after retries are exhausted.
+func (c *Cache) doRequest(ctx context.Context, r Request, existing *meta) (*http.Response, []byte, int, error) {
+	if r.URL == "" {
+		return nil, nil, 0, errors.New("cache: request URL is empty")
+	}
+
+	reqCtx := ctx
+	var cancel context.CancelFunc
+	if c.cfg.SourceBudget > 0 {
+		reqCtx, cancel = context.WithTimeout(ctx, c.cfg.SourceBudget)
+		defer cancel()
+	}
+
+	var lastErr error
+	attempts := c.cfg.MaxRetries + 1
+	for attempt := 0; attempt < attempts; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-reqCtx.Done():
+				return nil, nil, 0, fmt.Errorf("cache: source budget exceeded for %q: %w", r.Source, reqCtx.Err())
+			default:
+			}
+			c.cfg.Sleep(c.cfg.Backoff(attempt))
+		}
+
+		resp, body, status, err := c.attempt(reqCtx, r, existing)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		switch {
+		case status == http.StatusNotModified, status == http.StatusOK:
+			return resp, body, status, nil
+		case status >= 500 || status == http.StatusTooManyRequests:
+			lastErr = fmt.Errorf("cache: %q returned HTTP %d", r.Source, status)
+			continue // retryable
+		default:
+			return resp, body, status, fmt.Errorf("cache: %q returned HTTP %d", r.Source, status)
+		}
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("cache: %q exhausted %d attempts", r.Source, attempts)
+	}
+	return nil, nil, 0, lastErr
+}
+
+func (c *Cache) attempt(ctx context.Context, r Request, existing *meta) (*http.Response, []byte, int, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, c.cfg.RequestTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, r.URL, nil)
+	if err != nil {
+		return nil, nil, 0, fmt.Errorf("cache: build request for %q: %w", r.Source, err)
+	}
+	for k, v := range r.Header {
+		req.Header.Set(k, v)
+	}
+	if existing != nil {
+		if existing.ETag != "" {
+			req.Header.Set("If-None-Match", existing.ETag)
+		}
+		if existing.LastModified != "" {
+			req.Header.Set("If-Modified-Since", existing.LastModified)
+		}
+	}
+
+	resp, err := c.cfg.HTTPClient.Do(req)
+	if err != nil {
+		return nil, nil, 0, fmt.Errorf("cache: request %q: %w", r.Source, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusNotModified {
+		return resp, nil, resp.StatusCode, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return resp, nil, resp.StatusCode, nil
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, nil, 0, fmt.Errorf("cache: read body for %q: %w", r.Source, err)
+	}
+	return resp, body, resp.StatusCode, nil
+}
+
+func (c *Cache) store(r Request, data []byte, m *meta) error {
+	if err := writeFileAtomic(c.blobPath(r), data); err != nil {
+		return fmt.Errorf("cache: write blob for %q: %w", r.Source, err)
+	}
+	if err := writeMeta(c.metaPath(r), m); err != nil {
+		return fmt.Errorf("cache: write meta for %q: %w", r.Source, err)
+	}
+	return nil
+}
+
+func (c *Cache) promoteLKG(r Request, data []byte, m *meta) error {
+	if err := writeFileAtomic(c.lkgBlobPath(r), data); err != nil {
+		return err
+	}
+	return writeMeta(c.lkgMetaPath(r), m)
+}
+
+func checksum(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func readMeta(path string) (*meta, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var m meta
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+func writeMeta(path string, m *meta) error {
+	raw, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(path, raw)
+}
+
+// writeFileAtomic writes via a temp file and rename so a crash mid-write can
+// never leave a half-written blob that would later fail its checksum.
+func writeFileAtomic(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpName)
+		return err
+	}
+	return os.Rename(tmpName, path)
+}

@@ -1,0 +1,123 @@
+// Package correlate holds the shared domain types for HFAI and the package
+// state engine that turns an Inventory plus feed data into findings.
+//
+// The types in this file mirror the contract in docs/architecture.md
+// §Shared types. They live here, with no logic, until the planned
+// "contract freeze" change moves them into a dedicated shared package; at
+// that point this file's type/const definitions move verbatim and the
+// engine below keeps importing them from their new home. Field names and
+// shapes intentionally match the architecture document so the three
+// workstreams (CLI base, correlation, PNG) agree on one seam.
+package correlate
+
+// ExposureState is the preserved, distinct classification from
+// docs/feasibility.md step 4. Internal logic and scoring always use this
+// 7-value set; the 4-value summary label below is derived, never computed
+// independently.
+type ExposureState string
+
+const (
+	NotExposed             ExposureState = "NOT_EXPOSED"
+	VulnerableFixAvailable ExposureState = "VULNERABLE_FIX_AVAILABLE"
+	VulnerableNoFix        ExposureState = "VULNERABLE_NO_FIX"
+	VulnerableDeferred     ExposureState = "VULNERABLE_DEFERRED"
+	IgnoredNoFix           ExposureState = "IGNORED_NO_FIX"
+	Pending                ExposureState = "PENDING"
+	Unknown                ExposureState = "UNKNOWN" // fail-closed default
+)
+
+// Exposure-detail markers. ExposureDetail is otherwise free-form text, but
+// DetailFixedInstalled is matched exactly by SummaryLabelFor to distinguish
+// a NOT_EXPOSED that is "fix already installed" from a bare not-affected.
+const (
+	DetailNotAffected    = "NOT_AFFECTED"
+	DetailDNE            = "DNE"
+	DetailFixedInstalled = "FIXED_INSTALLED"
+)
+
+// RemediationStatus reports whether a fix is actually reachable on this
+// host. It is always a field separate from ExposureState and is never
+// inferred from exposure alone.
+type RemediationStatus string
+
+const (
+	RemediationAvailableAPT        RemediationStatus = "AVAILABLE_APT"
+	RemediationRequiresPro         RemediationStatus = "REQUIRES_PRO"
+	RemediationPublishedNotEnabled RemediationStatus = "PUBLISHED_NOT_ENABLED"
+	RemediationNoVerifiedPath      RemediationStatus = "NO_VERIFIED_PATH"
+	RemediationUnknown             RemediationStatus = "UNKNOWN"
+)
+
+// Remediation is the result of the host-specific remediation check.
+type Remediation struct {
+	Status RemediationStatus
+	Detail string // short, human-readable, not meant to be parsed
+}
+
+// Finding is the per-(CVE, source package, installed version) result of
+// correlation. It mirrors docs/architecture.md §Shared types.
+type Finding struct {
+	CVE, SourcePackage             string
+	InstalledVersion, FixedVersion string // FixedVersion "" if n/a
+	Exposure                       ExposureState
+	ExposureDetail                 string // classification marker
+	Annotations                    []string
+	Remediation                    Remediation
+	KnownExploited                 *bool    // CISA KEV; nil = not checked
+	CVSSBaseScore                  *float64 // NVD; nil = not available
+	Priority                       string   // Canonical priority, "" if unassessed
+	Source                         string   // "osv" | "oval" | "cve-tracker" | combinations
+	DisclosureDate                 *string  // RFC3339 date CVE was disclosed; nil if not reported by any source
+	RebootRequired                 *bool    // true = fix installed but not yet running; false = fix running or n/a; nil = not checked
+	// FixedKernelABI is the running-kernel ABI threshold OVAL compares uname
+	// against (a Debian EVR such as "0:6.8.0-149"): a kernel at or above it
+	// carries the fix. It is set only for running-kernel findings whose fix
+	// evidence is an ABI rather than a source package version, and it is never
+	// copied into FixedVersion, which stays a source package version.
+	FixedKernelABI string
+
+	// fixUnverifiable marks a finding whose fix evidence cannot be verified:
+	// some reading for the CVE has fix availability that could not be
+	// determined, or its readings carry fixed versions/ABIs that cannot be
+	// compared. No reboot or publication is then verified against FixedVersion
+	// or FixedKernelABI. Internal to correlation; not part of the contract.
+	fixUnverifiable bool
+}
+
+// SummaryLabel is Issue #7's coarser four-label vocabulary. It is a view
+// over ExposureState, produced only by SummaryLabelFor.
+type SummaryLabel string
+
+const (
+	LabelAffected    SummaryLabel = "AFFECTED"
+	LabelFixed       SummaryLabel = "FIXED"
+	LabelNotAffected SummaryLabel = "NOT_AFFECTED"
+	LabelUnknown     SummaryLabel = "UNKNOWN"
+)
+
+// FeedFreshness is surfaced per source so staleness is never silent.
+type FeedFreshness struct {
+	Source    string
+	FetchedAt string // RFC3339
+	Stale     bool
+}
+
+// CoverageGap records a primary feed (OSV/OVAL) that could not be checked
+// for one or more packages, so those packages' exposure is unassessed — not
+// merely a Finding marked UNKNOWN, since no Finding may have been produced
+// at all for CVEs that feed would have surfaced.
+type CoverageGap struct {
+	Source string // "osv" | "oval"
+	Reason string // e.g. "unavailable, no usable cache"
+}
+
+// Result is the full output of Correlate. A caller can never present it as
+// clean when Coverage is non-empty or Assessable is false.
+type Result struct {
+	Findings  []Finding
+	Coverage  []CoverageGap
+	Freshness []FeedFreshness
+	// Assessable is false when no primary feed produced usable data at all
+	// (total outage): the scan "could not assess" and must never read clean.
+	Assessable bool
+}
