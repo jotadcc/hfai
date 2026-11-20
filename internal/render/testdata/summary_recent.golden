@@ -23,7 +23,7 @@ Why this score
 
 Remediation (separate from exposure)
   linux: no verified fix path, kernel ABI 0:6.8.0-149 or later within the
-  validated kernel series - 2 CVEs
+    validated kernel series - 2 CVEs
   pkg-1: fix path not verified - 1 CVE
   pkg-2: fix path not verified - 1 CVE
   pkg-4: fix available through apt - 1 CVE
