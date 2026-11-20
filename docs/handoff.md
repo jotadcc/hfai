@@ -28,7 +28,53 @@ Review round 1 findings (all resolved):
 - **Not done yet in #9:**
   - Host candidate evidence (`apt-cache policy`), so `AVAILABLE_APT` stays unreachable and remediation reads "fix path not verified" for most findings.
   - Launchpad and CVE Tracker enrichment (disabled), and NVD per-CVE enrichment (disabled; CVSS only comes from the feeds).
-  - `hfai share` and scan persistence (#10).
+  - `hfai share` and scan persistence (#10) — now implemented on `feat/share-card`; see "Share card and persistence" below.
+
+## Share card and persistence (`feat/share-card`, #10)
+
+Status: implemented, with commits on top of `main`. This section records what was done, the decisions taken, the tests, review round 1 with its resolutions, and review round 2 (independent) below.
+
+What was done:
+
+- `internal/scanstore` persists the most recent scan to `$XDG_STATE_HOME/hfai/scan.json` (falling back to `~/.local/state/hfai`): a 0700 directory with a single 0600 file, written atomically (temp file + rename), schema-versioned, capped at 8 MiB.
+- The stored record is **card-sized**. `Save` zeroes `Result.Explain`, `Result.Components` and `Result.Actions` (the only fields that hold package names and CVE ids) before writing, keeping `Score`, `Level`, `Verdict`, `Confidence`, `Unavailable`, `Gaps`, `Notes`, `Resolved`, `Checked` and `Counts`. No host `Inventory` is ever stored.
+- `hfai share` renders a 1080x1350 PNG from the stored scan without touching the network. Flags: `--rescan` (ignore the store and re-assess) and `-o`/`--output PATH` (default `./hfai-card.png`). Exit codes match `scan`: 0 scored, 2 inventory detection failed, 3 assessment unavailable (card still written), 4 internal/write error, 1 usage error. A save failure during a scan is only a warning.
+- `hfai scan` (and the default command) persists the scan it just produced; `hfai share` reuses it. `--rescan` never calls `Load`, so a broken state directory cannot block a fresh scan.
+
+Decisions:
+
+- **Freshness is not re-evaluated at share time.** The card shows the scan's date and the confidence as of that scan. A stored scan dated more than 5 minutes in the future is treated as corrupt and re-scanned; one older than 24h still renders, with a staleness warning on stderr (`saved scan is from <date> UTC; run hfai share --rescan for a fresh one`).
+- **Overwrite safety.** `hfai share -o PATH` refuses (exit 4, message starting `share:`) to write over a directory, a symlink, any non-regular file, the saved scan (by `os.SameFile` identity or cleaned absolute path), or an existing regular file that is not a PNG (checked by the 8-byte signature). Overwriting a previous card (a PNG) is allowed.
+- **Directory/file safety in the store.** `Save` never follows a symlink in place of the state directory and tightens a too-wide directory back to 0700. `Load` rejects a symlink or non-regular file (FIFO, device, directory) in place of the scan as `ErrCorrupt` without opening it, and validates the parsed record (RunAt is RFC3339; level/score/confidence/counts/version are sane) before returning it.
+- **Invalid stored scan in the CLI.** If `share.Card.Validate` rejects a stored scan, share treats it as corrupt and re-scans rather than exiting 4.
+
+Tests:
+
+- `internal/scanstore`: card-sized round-trip (explain/components/actions emptied, rest equal, package/CVE strings absent from the JSON), symlinked state dir refused, wide-perm dir tightened, FIFO and symlinked scan file rejected, parsed-but-insane records rejected, unavailable record accepted, 8 MiB cap.
+- `cmd/hfai`: `safeOutputTarget` for each case (new file, prior PNG, non-PNG, directory, symlink, FIFO, scan path, scan hard-link alias); `-o --rescan` rejected (exit 1); failing stdout writer on the "Wrote" line (exit 4, card still written); future scan re-scans; stale scan warns but renders; a card that fails validation re-scans; the stored JSON leaks neither a distinctive package name nor a CVE id for a non-clean finding, and the card decodes at 1080x1350.
+- `internal/share`: every fixture card's rendered text contains no package-like names, CVE ids, IPs or OS/distro names (alongside the existing allow-list and denylist tests).
+
+Review round 1 findings (all resolved):
+
+1. **BLOCKING** `hfai share -o PATH` could overwrite any file. Resolved: `safeOutputTarget` refuses a directory, symlink, non-regular file, the saved scan (same-file or cleaned-abs-path), or a non-PNG regular file; a prior PNG is allowed; tested per case.
+2. **MAJOR** the store persisted package names/CVE ids via `Explain`/`Components`/`Actions`. Resolved: `Save` strips those three fields and enforces the 8 MiB cap before replacing; documented; round-trip and no-leak tests.
+3. **MAJOR** directory safety. Resolved: `Save` refuses a symlinked state dir and tightens wide permissions; `Load` rejects a symlink or non-regular file without opening it; tests with a symlinked dir, a FIFO and a wide-perm dir.
+4. **MAJOR** `--rescan` still called `Load`, so a broken state dir blocked a fresh scan. Resolved: `--rescan` skips the store entirely.
+5. **MAJOR** stale/invalid stored scans. Resolved with the freshness decision above (5-minute future cutoff re-scans; 24h warns); tests with an injectable clock.
+6. **MAJOR** malformed-but-valid JSON. Resolved: `Load` validates RunAt and the Result's internal sanity; the CLI re-scans when `Card.Validate` rejects a stored scan; tests for each malformed record.
+7. **MINOR** `-o`/`--output` separate form accepted a value starting with `-`. Resolved: the separate form rejects a leading-`-` value (usage, exit 1); `--output=...` still allows any non-empty value; tested with `share -o --rescan`.
+8. **MINOR** the "Wrote share card to ..." write error was ignored. Resolved: the write is checked and exits 4 on failure; tested with a failing writer.
+9. **MINOR** the privacy test was weak. Resolved: a non-clean synthetic finding with a distinctive package name and CVE id asserts neither reaches the stored JSON and the PNG decodes at 1080x1350; an `internal/share` test checks every fixture's texts.
+10. **MINOR** docs were stale. Resolved: `docs/handoff.md` and `docs/architecture.md` describe the implemented store, flags, exit codes, safety rules and staleness decision.
+
+Review round 2 (independent) — 4 findings:
+
+1. **Output overwrite race / existing PNG.** `hfai share -o PATH` (or the default `./hfai-card.png`) replaces an existing PNG at that path. Documented as a decision: replacing an existing PNG is intended — regenerating a card overwrites the previous card — while a non-PNG target, a non-regular target (directory, symlink, FIFO, device) and the saved scan are refused (exit 4). The same-user TOCTOU between the `safeOutputTarget` check and the write is not a threat for a CLI that only ever acts on the invoking user's own paths; the check already refuses symlinks and non-regular files. See `docs/architecture.md` §Security and privacy and §Share card and persistence. No code change.
+2. **Cache writes during a share that has to scan.** When no stored scan exists, `--rescan` is given, or the store is corrupt, `hfai share` runs the same pipeline as `hfai scan`, which writes its feed cache under the XDG cache dir (`docs/architecture.md` §Offline cache) and persists the scan it produced. Documented: these are existing `scan` writes, not a `share`-specific side effect; from a stored scan, `share` writes only the PNG. No code change.
+3. **fd-based no-follow checks.** `Save`/`Load` and `safeOutputTarget` guard against symlinks and non-regular files with an `Lstat`-then-open sequence rather than fd-based (`O_NOFOLLOW` / `fstat`) checks. For a CLI acting only on the invoking user's own paths this is not a threat. Documented as a decision; fd-based no-follow hardening is a possible future change. No code change.
+4. **Malformed records loaded as zero values.** `scanstore.Load` accepted a record with missing fields as zero values (e.g. level "LOW", confidence "HIGH", no score or counts), rendering a zero-risk card. Fixed: `Load` now decodes into a pointer-field shadow and rejects with `ErrCorrupt` any schema-emitted field that is absent or null (top level `schema_version`, `run_at`, `hfai_version`, `result`; in `result` `score`, `verdict`, `confidence`, `unavailable`, `resolved`, `checked`, `counts`; in `counts` `critical`, `high`, `medium`; `level` stays optional only when `unavailable` is true), and rejects trailing data; the existing relational checks are kept. Tests cover each missing field, each null field, the exact example above, trailing garbage, and that a record produced by `Save` (including the unavailable path) still loads.
+
+Resolution summary: finding 4 is fixed with tests; findings 1–3 are documented as decisions above. fd-based no-follow hardening (finding 3) is noted as a possible future change.
 
 ## Scoring (#8)
 
@@ -40,7 +86,7 @@ Review round 1 findings (all resolved):
   - Unavailable: `Score` is `-1` (`NoScore`), never `0`; the explanation is marked partial and has no final score.
   - Counts for the share card: unique non-clean CVEs by tier (priority, else CVSS band), `UNKNOWN` included.
 - Output: score, level, verdict, confidence, gaps, freshness notes, counts for the share card, a full explanation of every contribution, a per-component summary, and remediation actions grouped per component and fix target (one kernel update covering N CVEs is one action).
-- Verdict strings match `internal/share`; a test keeps them in sync, and another checks every output string against the denylist.
+- The scorer owns the terminal verdict lines; the share card has its own, shorter ones. A test builds a share card from a score result at every level (and unavailable) and checks it validates, and another checks every output string against the denylist.
 - **Weight adjustment (option B, approved by the maintainer).** Findings with no fix yet (`VULNERABLE_NO_FIX`, `VULNERABLE_DEFERRED`, `IGNORED_NO_FIX`, `PENDING`) are weighted ×0.25, applied before the per-finding cap. Each package enters the ranking once, with its highest contribution; every finding is still listed in the explanation and counted. `UNKNOWN` is not discounted and the KEV floor is unchanged. `docs/scoring.md` was updated first (step 2, step 4, examples 2, 6 and 7, §Calibration). On the cloud-image inventory a fully updated host now reads 36 MODERATE instead of 100 CRITICAL; the 0.25 factor should be checked in the private beta (#11).
 - Not wired into `hfai scan` yet (#9).
 
@@ -151,7 +197,7 @@ Results on 2026-11-19 (664 packages, kernel 6.8.0-147-generic). Feeds re-downloa
   - Let Canonical priority and KEV drive the level rather than raw counts.
   - Keep the "could not assess" path strict.
 - **#9:** wire `BuildFeedSet` and `Correlate` into `hfai scan`, add host candidate evidence (`apt-cache policy`) so `AVAILABLE_APT` becomes reachable, and add the `--recent` filter on `DisclosureDate`.
-- **#10:** scan persistence for `hfai share`. The `Scan` record includes `FeedFreshness` and `Coverage`.
+- **#10:** scan persistence for `hfai share` — implemented on `feat/share-card`. The stored `Scan` is card-sized: the score `Result` with `Explain`, `Components` and `Actions` stripped (they carry package names and CVE ids), plus `RunAt` and `HFAIVersion`. There is no host `Inventory`, and feed freshness and coverage survive only as the derived `Confidence`, `Notes` and `Gaps` fields of the `Result`, not as separate `FeedFreshness`/`Coverage`. See "Share card and persistence" below.
 - **CI:** a workflow is prepared but not committed, because pushing workflow files needs a token with the `workflow` scope. It runs build, vet, gofmt and `go test -race -short`.
 - **Share card (PR #21):** merged. Follow-up design changes are still pending.
 
@@ -182,7 +228,7 @@ Share card (`internal/share`):
 - Header: `hfai_` with terminal icon, and `HOW F#CKED AM I?` over `CVE SECURITY CHECK`.
 - Title: `My score`. Score as `NN / 100` with a level pill, thin progress bar, three tiles (Critical, High, Medium), verdict banner, small meta line (confidence, date, version), footer with the repo URL (plus `Example data` for fixtures).
 - Never shown: OS, distro or release version, hostname, IPs, MACs, users, paths, package names or CVE ids. `Validate` enforces this.
-- Pending proposals (not yet approved): a short card-only verdict without "below", and greyed tiles when a count is 0.
+- Approved and applied: the card uses its own short verdicts without "below", and tiles with a count of 0 are greyed.
 
 Terminal output of `hfai scan` (#9):
 - Simple coloured summary: title, risk score `/100` with a level dot, Critical/High/Medium counts and the verdict, followed by the findings.

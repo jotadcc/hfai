@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -15,7 +17,9 @@ import (
 	"github.com/jotadcc/hfai/internal/feeds"
 	"github.com/jotadcc/hfai/internal/inventory"
 	"github.com/jotadcc/hfai/internal/render"
+	"github.com/jotadcc/hfai/internal/scanstore"
 	"github.com/jotadcc/hfai/internal/score"
+	"github.com/jotadcc/hfai/internal/share"
 )
 
 // Build with: go build -ldflags "-X main.version=VERSION -X main.commit=COMMIT -X main.date=DATE" ./cmd/hfai
@@ -38,7 +42,7 @@ var now = time.Now
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 func usage(w io.Writer) {
-	fmt.Fprintln(w, "Usage: hfai [scan|share] [flags]\n\nCommands:\n  scan       assess this host (default)\n  share      create a share card\n\nFlags:\n  --recent DURATION  filter by a positive number of days or hours (e.g. 7d)\n  --version, -version  print version information\n  --help, -h  show this help")
+	fmt.Fprintln(w, "Usage: hfai [scan|share] [flags]\n\nCommands:\n  scan       assess this host (default)\n  share      create a share card\n\nFlags:\n  --recent DURATION    (scan) filter by a positive number of days or hours (e.g. 7d)\n  --rescan             (share) ignore the saved scan and assess again\n  -o, --output PATH    (share) write the card to PATH (default ./hfai-card.png)\n  --version, -version  print version information\n  --help, -h           show this help")
 }
 
 var recentPattern = regexp.MustCompile(`^[0-9]+[dh]$`)
@@ -48,6 +52,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	seenCommand := false
 	var recent time.Duration
 	recentLabel := ""
+	rescan := false
+	output := ""
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch {
@@ -65,7 +71,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			command = arg
 			seenCommand = true
 		case arg == "--recent" || strings.HasPrefix(arg, "--recent="):
-			if command == "share" {
+			if command != "scan" {
 				usage(stderr)
 				return 1
 			}
@@ -96,35 +102,87 @@ func run(args []string, stdout, stderr io.Writer) int {
 				return 1
 			}
 			recent, recentLabel = time.Duration(n)*unit, v
+		case arg == "--rescan":
+			if command != "share" {
+				usage(stderr)
+				return 1
+			}
+			rescan = true
+		case arg == "-o" || arg == "--output" || strings.HasPrefix(arg, "--output="):
+			if command != "share" {
+				usage(stderr)
+				return 1
+			}
+			v := strings.TrimPrefix(arg, "--output=")
+			if arg == "-o" || arg == "--output" {
+				if i+1 == len(args) {
+					usage(stderr)
+					return 1
+				}
+				i++
+				v = args[i]
+				// The separate form must not swallow the next flag as a path.
+				// The --output=... form still allows any non-empty value.
+				if strings.HasPrefix(v, "-") {
+					usage(stderr)
+					return 1
+				}
+			}
+			if v == "" {
+				usage(stderr)
+				return 1
+			}
+			output = v
 		default:
 			usage(stderr)
 			return 1
 		}
 	}
 	if command == "share" {
-		fmt.Fprintln(stderr, "share is not implemented yet")
-		return 4
+		return shareCard(stdout, stderr, rescan, output)
 	}
 	return scan(stdout, stderr, recent, recentLabel)
 }
 
-// scan runs the full pipeline: inventory, feeds, correlation, scoring and the
-// terminal summary. Exit codes follow docs/architecture.md: 0 scored, 2
-// inventory detection failed, 3 assessment unavailable, 4 internal error.
-func scan(stdout, stderr io.Writer, recent time.Duration, recentLabel string) int {
+// runScan runs the assessment pipeline (inventory, feeds, correlation,
+// scoring), persists the resulting Scan, and returns the score result, the
+// correlation result (for the terminal summary) and the saved Scan. On failure
+// it writes a message to stderr and returns a non-negative exit code; on
+// success the returned code is -1. A save failure is only a warning and never
+// changes the exit code — the scan itself succeeded.
+func runScan(stderr io.Writer) (score.Result, correlate.Result, scanstore.Scan, int) {
 	ctx := context.Background()
 	inv, err := collect(ctx, inventory.Dependencies{})
 	if err != nil {
 		fmt.Fprintf(stderr, "system/inventory detection failed: %v\n", err)
-		return 2
+		return score.Result{}, correlate.Result{}, scanstore.Scan{}, 2
 	}
 	fs, err := buildFeeds(ctx, inv)
 	if err != nil {
 		fmt.Fprintf(stderr, "feeds: %v\n", err)
-		return 4
+		return score.Result{}, correlate.Result{}, scanstore.Scan{}, 4
 	}
 	res := correlate.Correlate(inv, fs)
 	result := score.Score(res)
+	sc := scanstore.Scan{
+		RunAt:       now().UTC().Format(time.RFC3339),
+		HFAIVersion: version,
+		Result:      result,
+	}
+	if err := scanstore.Save(sc); err != nil {
+		fmt.Fprintf(stderr, "warning: could not save scan: %v\n", err)
+	}
+	return result, res, sc, -1
+}
+
+// scan runs the pipeline and renders the terminal summary. Exit codes follow
+// docs/architecture.md: 0 scored, 2 inventory detection failed, 3 assessment
+// unavailable, 4 internal error.
+func scan(stdout, stderr io.Writer, recent time.Duration, recentLabel string) int {
+	result, res, _, code := runScan(stderr)
+	if code >= 0 {
+		return code
+	}
 	opts := render.Options{Color: useColor(), Width: terminalWidth(), Recent: recent, RecentLabel: recentLabel, Now: now()}
 	if err := render.Summary(stdout, result, res.Findings, opts); err != nil {
 		fmt.Fprintf(stderr, "write summary: %v\n", err)
@@ -134,6 +192,189 @@ func scan(stdout, stderr io.Writer, recent time.Duration, recentLabel string) in
 		return 3
 	}
 	return 0
+}
+
+// share renders a PNG card from the most recent persisted scan. It re-scans
+// only when no scan exists, when the stored scan is corrupt (unreadable,
+// internally insane, dated in the future, or failing card validation), or when
+// --rescan is given; otherwise it reads the card entirely from disk with no
+// pipeline call. A scan older than 24h still renders, with a staleness warning
+// on stderr. An unavailable result still writes a card, then exits 3 like scan;
+// card-building and write errors exit 4.
+func shareCard(stdout, stderr io.Writer, rescan bool, output string) int {
+	if output == "" {
+		output = "hfai-card.png"
+	}
+	var card share.Card
+	haveCard := false
+	// --rescan must not touch the store at all: a broken state directory must
+	// never block a fresh scan.
+	if !rescan {
+		sc, err := scanstore.Load()
+		switch {
+		case errors.Is(err, scanstore.ErrNoScan):
+			// No saved scan: fall through to a fresh scan.
+		case errors.Is(err, scanstore.ErrCorrupt):
+			fmt.Fprintf(stderr, "stored scan is unreadable (%v); running a fresh scan\n", err)
+		case err != nil:
+			fmt.Fprintf(stderr, "share: %v\n", err)
+			return 4
+		default:
+			if c, ok := storedCard(sc, stderr); ok {
+				card, haveCard = c, true
+			}
+		}
+	}
+	if !haveCard {
+		// Use the in-memory Scan: a save warning must not stop the card, and
+		// reloading would miss a result that failed to persist.
+		_, _, freshScan, code := runScan(stderr)
+		if code >= 0 {
+			return code
+		}
+		c, err := buildCard(freshScan)
+		if err != nil {
+			fmt.Fprintf(stderr, "share: %v\n", err)
+			return 4
+		}
+		card = c
+	}
+
+	scanPath, _ := scanstore.Path()
+	if err := safeOutputTarget(output, scanPath); err != nil {
+		fmt.Fprintf(stderr, "%v\n", err)
+		return 4
+	}
+	if err := share.WriteFile(output, card); err != nil {
+		fmt.Fprintf(stderr, "share: %v\n", err)
+		return 4
+	}
+	if _, err := fmt.Fprintf(stdout, "Wrote share card to %s\n", output); err != nil {
+		fmt.Fprintf(stderr, "share: write output: %v\n", err)
+		return 4
+	}
+	if card.Unavailable {
+		return 3
+	}
+	return 0
+}
+
+// buildCard assembles and validates the share card from a scan. Feed freshness
+// is not re-evaluated here: the card reports the scan's date and the confidence
+// as of that scan.
+func buildCard(sc scanstore.Scan) (share.Card, error) {
+	result := sc.Result
+	createdAt, err := time.Parse(time.RFC3339, sc.RunAt)
+	if err != nil {
+		return share.Card{}, fmt.Errorf("invalid scan timestamp %q: %v", sc.RunAt, err)
+	}
+	verdict, err := share.VerdictFor(result.Level, result.Unavailable)
+	if err != nil {
+		return share.Card{}, err
+	}
+	card := share.Card{
+		Score:       result.Score,
+		Level:       result.Level,
+		Verdict:     verdict,
+		Confidence:  result.Confidence,
+		Unavailable: result.Unavailable,
+		Counts:      share.SeverityCounts{Critical: result.Counts.Critical, High: result.Counts.High, Medium: result.Counts.Medium},
+		HFAIVersion: sc.HFAIVersion,
+		CreatedAt:   createdAt,
+	}
+	if err := card.Validate(); err != nil {
+		return share.Card{}, err
+	}
+	return card, nil
+}
+
+// storedCard decides whether a loaded scan can be rendered as-is. A scan dated
+// more than 5 minutes in the future, or one whose card fails validation, is
+// treated as corrupt: a message is printed and a fresh scan is run instead. A
+// scan older than 24h still renders, with a staleness warning. Freshness of the
+// feeds is not re-checked — the card shows the confidence as of that scan.
+func storedCard(sc scanstore.Scan, stderr io.Writer) (share.Card, bool) {
+	createdAt, err := time.Parse(time.RFC3339, sc.RunAt)
+	if err != nil {
+		fmt.Fprintf(stderr, "stored scan has an invalid timestamp (%v); running a fresh scan\n", err)
+		return share.Card{}, false
+	}
+	nowUTC := now().UTC()
+	if createdAt.After(nowUTC.Add(5 * time.Minute)) {
+		fmt.Fprintf(stderr, "stored scan is dated in the future; running a fresh scan\n")
+		return share.Card{}, false
+	}
+	card, err := buildCard(sc)
+	if err != nil {
+		fmt.Fprintf(stderr, "stored scan is invalid (%v); running a fresh scan\n", err)
+		return share.Card{}, false
+	}
+	if nowUTC.Sub(createdAt) > 24*time.Hour {
+		fmt.Fprintf(stderr, "saved scan is from %s UTC; run hfai share --rescan for a fresh one\n", createdAt.UTC().Format("2006-01-02"))
+	}
+	return card, true
+}
+
+// pngSignature is the 8-byte PNG magic number.
+var pngSignature = [8]byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A}
+
+// safeOutputTarget refuses to write the card over anything that is not a new
+// file or an existing PNG (a previous card). It rejects a directory, a symlink,
+// any other non-regular file, the saved scan (by same-file identity or by
+// cleaned absolute path), and any existing regular file that does not begin
+// with the PNG signature. All messages start with "share:" so the caller can
+// print them verbatim and exit 4.
+func safeOutputTarget(output, scanPath string) error {
+	absOut, err := filepath.Abs(output)
+	if err != nil {
+		return fmt.Errorf("share: resolve output path %q: %v", output, err)
+	}
+	if scanPath != "" {
+		if absScan, err := filepath.Abs(scanPath); err == nil && absScan == absOut {
+			return fmt.Errorf("share: refusing to overwrite the saved scan at %s", output)
+		}
+	}
+	fi, err := os.Lstat(output)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil // a new file is fine
+		}
+		return fmt.Errorf("share: inspect output path %q: %v", output, err)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("share: refusing to overwrite symlink %s", output)
+	}
+	if fi.IsDir() {
+		return fmt.Errorf("share: output path %s is a directory", output)
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("share: output path %s is not a regular file", output)
+	}
+	if scanPath != "" {
+		if scanInfo, err := os.Stat(scanPath); err == nil && os.SameFile(fi, scanInfo) {
+			return fmt.Errorf("share: refusing to overwrite the saved scan at %s", output)
+		}
+	}
+	return requirePNGFile(output)
+}
+
+// requirePNGFile accepts an existing regular file only when its first 8 bytes
+// are the PNG signature.
+func requirePNGFile(output string) error {
+	f, err := os.Open(output)
+	if err != nil {
+		return fmt.Errorf("share: open output path %q: %v", output, err)
+	}
+	defer f.Close()
+	var sig [8]byte
+	n, err := io.ReadFull(f, sig[:])
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("share: read output path %q: %v", output, err)
+	}
+	if n < len(sig) || sig != pngSignature {
+		return fmt.Errorf("share: refusing to overwrite non-PNG file %s", output)
+	}
+	return nil
 }
 
 // useColor follows NO_COLOR (any non-empty value disables color) and only
