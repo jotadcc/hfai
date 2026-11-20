@@ -161,6 +161,33 @@ either several real findings compounding (step 4) or the KEV floor (step
   always degrades Confidence (table above) and is always rendered as an
   explicit flag (e.g. "data is 9 days old"). Staleness is never silent.
 
+## Implementation notes (#8)
+
+`internal/score` implements the formula above without changing any number.
+Where this document leaves a detail open, the implementation does this:
+
+- **Unit of scoring.** Findings are grouped per (CVE, component), keeping
+  the reading with the most points (on a tie, an `UNKNOWN` reading is kept,
+  so uncertainty is never hidden). A component is a source package, except
+  that a kernel's unsigned source, signed image and metapackage are one
+  component (`linux`, `linux-signed`, `linux-meta` → `linux`;
+  `linux-signed-hwe-6.14` → `linux-hwe-6.14`). The same CVE in two
+  unrelated packages counts in each.
+- **Arithmetic.** Exact integers: base points times the three multipliers
+  in percent, rank weights in percent. Step 5 rounds half up.
+- **Severity.** Priorities are matched case-insensitively. An unrecognized
+  priority, a CVSS score of 0 or outside 0.1–10.0 counts as unavailable.
+- **Explain.** `Result.Explain` lists every contribution with its rank,
+  weight and weighted points, the tail (count, sum, capped points), the raw
+  score and the KEV floor with the CVE that triggered it.
+- **Unavailable.** `Score` is `-1` (`NoScore`), never `0`; `Level` is empty
+  and `Confidence` is `LOW`.
+- **Confidence.** `resolved_ratio` is computed over the (CVE, component)
+  pairs, clean ones included. A primary feed with no freshness record
+  counts as not confirmed (at most `MEDIUM`).
+- **Counts** (share card): unique non-clean CVEs by severity tier
+  (priority, else CVSS band), `UNKNOWN` included.
+
 ## Explain output (illustrative, synthetic)
 
 ```
