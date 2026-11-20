@@ -23,7 +23,8 @@ type Options struct {
 	// Width is the terminal width; values below 40 fall back to 80.
 	Width int
 	// Recent, when positive, restricts the findings list to CVEs disclosed
-	// within that window before Now. It is a view filter: it never changes
+	// within that window before Now. Date-only values are eligible if any part
+	// of their UTC day falls within the window. It is a view filter: it never changes
 	// the score, level or explanation.
 	Recent time.Duration
 	// RecentLabel is how the window was written ("7d"), for the header.
@@ -153,7 +154,9 @@ func explain(p *writer, res score.Result) {
 			cve = "(no CVE)"
 		}
 		line := fmt.Sprintf("#%d %s  %s  %s  %.1f pts x %d%% = %.1f", c.Rank, c.Component, cve, strings.ToLower(strings.ReplaceAll(c.Exposure, "_", " ")), c.Points, c.WeightPercent, c.Weighted)
-		p.printf("  %s\n", truncate(line, p.width-2))
+		for _, l := range wrap(line, p.width-2) {
+			p.printf("  %s\n", l)
+		}
 		var mods []string
 		mods = append(mods, fmt.Sprintf("base %d (%s)", c.Base, c.BaseSource))
 		if c.KEVPercent != 100 {
@@ -171,7 +174,9 @@ func explain(p *writer, res score.Result) {
 		if c.Capped {
 			mods = append(mods, "capped at 60")
 		}
-		p.printf("      %s\n", truncate(strings.Join(mods, ", "), p.width-6))
+		for _, l := range wrap(strings.Join(mods, ", "), p.width-6) {
+			p.printf("      %s\n", l)
+		}
 	}
 	if shown == 0 {
 		p.printf("  No exposed findings contribute to the score.\n")
@@ -205,14 +210,16 @@ func actions(p *writer, res score.Result) {
 			break
 		}
 		target := ""
-		switch {
-		case a.FixedKernelABI != "":
-			target = ", kernel ABI " + a.FixedKernelABI + " or later"
-		case a.FixedVersion != "":
-			target = ", fixed in " + a.FixedVersion
+		if a.FixedKernelABI != "" {
+			target += ", kernel ABI " + a.FixedKernelABI + " or later within the validated kernel series"
+		}
+		if a.FixedVersion != "" {
+			target += ", fixed in " + a.FixedVersion
 		}
 		line := fmt.Sprintf("%s: %s%s - %s", a.Component, remediationText(a.Status), target, countText(a))
-		p.printf("  %s\n", truncate(line, p.width-2))
+		for _, l := range wrap(line, p.width-2) {
+			p.printf("  %s\n", l)
+		}
 	}
 }
 
@@ -249,10 +256,15 @@ func remediationText(status string) string {
 // findingsList prints the findings, optionally filtered by disclosure date.
 func findingsList(p *writer, res score.Result, findings []correlate.Finding, opts Options) {
 	type key struct{ cve, comp string }
-	dates := map[key]string{}
+	dates := map[key]time.Time{}
+	ends := map[key]time.Time{}
 	for _, f := range findings {
 		if f.DisclosureDate != nil {
-			dates[key{f.CVE, score.ComponentOf(f)}] = *f.DisclosureDate
+			t, end, ok := parseDate(*f.DisclosureDate)
+			k := key{f.CVE, score.ComponentOf(f)}
+			if old, exists := dates[k]; ok && (!exists || t.Before(old) || (t.Equal(old) && end.Before(ends[k]))) {
+				dates[k], ends[k] = t, end
+			}
 		}
 	}
 	all := res.Explain.Contributions
@@ -263,12 +275,13 @@ func findingsList(p *writer, res score.Result, findings []correlate.Finding, opt
 	undated := 0
 	for _, c := range all {
 		if opts.Recent > 0 {
-			t, ok := parseDate(dates[key{c.CVE, c.Component}])
+			k := key{c.CVE, c.Component}
+			t, ok := dates[k]
 			if !ok {
 				undated++
 				continue
 			}
-			if t.Before(opts.Now.Add(-opts.Recent)) || t.After(opts.Now) {
+			if ends[k].Before(opts.Now.Add(-opts.Recent)) || t.After(opts.Now) {
 				continue
 			}
 		}
@@ -287,9 +300,25 @@ func findingsList(p *writer, res score.Result, findings []correlate.Finding, opt
 	p.printf("\n")
 	if opts.Recent > 0 {
 		p.printf("%s\n", p.paint(colorBold, fmt.Sprintf("Findings disclosed in the last %s", opts.RecentLabel)))
-		p.printf("  %s\n", p.paint(colorDim, fmt.Sprintf("view filter: showing %d of %d findings; the score above is unchanged", len(list), len(all))))
+		shown := len(list)
+		limit := opts.MaxFindings
+		if limit <= 0 {
+			limit = 15
+		}
+		if shown > limit {
+			shown = limit
+		}
+		notice := fmt.Sprintf("view filter: showing %d of %d findings", shown, len(all))
+		if !res.Unavailable {
+			notice += "; the score above is unchanged"
+		}
+		for _, l := range wrap(notice, p.width-2) {
+			p.printf("  %s\n", p.paint(colorDim, l))
+		}
 		if undated > 0 {
-			p.printf("  %s\n", p.paint(colorDim, fmt.Sprintf("%d findings have no usable disclosure date and are not shown", undated)))
+			for _, l := range wrap(fmt.Sprintf("%d findings have no usable disclosure date and are not shown", undated), p.width-2) {
+				p.printf("  %s\n", p.paint(colorDim, l))
+			}
 		}
 	} else {
 		p.printf("%s\n", p.paint(colorBold, "Findings"))
@@ -312,7 +341,9 @@ func findingsList(p *writer, res score.Result, findings []correlate.Finding, opt
 			pri = "no priority"
 		}
 		line := fmt.Sprintf("%-16s %-18s %-24s %s", cve, c.Component, strings.ToLower(strings.ReplaceAll(c.Exposure, "_", " ")), pri)
-		p.printf("  %s\n", truncate(line, p.width-2))
+		for _, l := range wrap(line, p.width-2) {
+			p.printf("  %s\n", l)
+		}
 	}
 	if len(list) == 0 {
 		p.printf("  none\n")
@@ -320,30 +351,43 @@ func findingsList(p *writer, res score.Result, findings []correlate.Finding, opt
 }
 
 // parseDate accepts the date layouts the feeds use.
-func parseDate(s string) (time.Time, bool) {
+func parseDate(s string) (time.Time, time.Time, bool) {
 	s = strings.TrimSpace(s)
 	for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05", "2006-01-02", "20060102"} {
 		if t, err := time.Parse(layout, s); err == nil {
-			return t.UTC(), true
+			t = t.UTC()
+			end := t
+			if layout == "2006-01-02" || layout == "20060102" {
+				end = t.Add(24*time.Hour - time.Nanosecond)
+			}
+			return t, end, true
 		}
 	}
-	return time.Time{}, false
+	return time.Time{}, time.Time{}, false
 }
 
-// wrap breaks s into lines of at most width runes at spaces.
+// wrap breaks s into lines of at most width runes, splitting long words.
 func wrap(s string, width int) []string {
-	if width < 20 {
-		width = 20
+	if utf8.RuneCountInString(s) <= width {
+		return []string{s}
 	}
 	var lines []string
 	line := ""
 	for _, word := range strings.Fields(s) {
-		switch {
-		case line == "":
+		for utf8.RuneCountInString(word) > width {
+			if line != "" {
+				lines = append(lines, line)
+				line = ""
+			}
+			r := []rune(word)
+			lines = append(lines, string(r[:width]))
+			word = string(r[width:])
+		}
+		if line == "" {
 			line = word
-		case utf8.RuneCountInString(line)+1+utf8.RuneCountInString(word) <= width:
+		} else if utf8.RuneCountInString(line)+1+utf8.RuneCountInString(word) <= width {
 			line += " " + word
-		default:
+		} else {
 			lines = append(lines, line)
 			line = word
 		}
@@ -352,13 +396,4 @@ func wrap(s string, width int) []string {
 		lines = append(lines, line)
 	}
 	return lines
-}
-
-// truncate shortens s to width runes with an ellipsis.
-func truncate(s string, width int) string {
-	if width < 4 || utf8.RuneCountInString(s) <= width {
-		return s
-	}
-	r := []rune(s)
-	return string(r[:width-1]) + "…"
 }

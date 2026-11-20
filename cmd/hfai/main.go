@@ -87,10 +87,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 				usage(stderr)
 				return 1
 			}
-			recent, recentLabel = time.Duration(n)*time.Hour, v
+			unit := time.Hour
 			if v[len(v)-1] == 'd' {
-				recent = time.Duration(n) * 24 * time.Hour
+				unit = 24 * time.Hour
 			}
+			if n > uint64((1<<63-1)/unit) {
+				usage(stderr)
+				return 1
+			}
+			recent, recentLabel = time.Duration(n)*unit, v
 		default:
 			usage(stderr)
 			return 1
