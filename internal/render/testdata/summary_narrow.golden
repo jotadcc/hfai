@@ -1,0 +1,37 @@
+HFAI — CVE security check
+
+Risk score: 85 / 100  ● CRITICAL
+Confidence: MEDIUM
+Critical 1   High 1   Medium 2
+
+  This one doesn't wait for a quiet weekend —
+  start with the findings below.
+
+Data quality
+  - less than 90% of findings were resolved to a
+    definite state
+
+Why this score
+  #1 linux  CVE-SYNTHETIC-0001  vulnerable fix av…
+      base 35 (priority), remediation x1.15
+  #2 pkg-1  CVE-SYNTHETIC-0003  vulnerable no fix…
+      base 55 (priority), known exploited x2.0, n…
+  #3 pkg-4  CVE-SYNTHETIC-0006  vulnerable fix av…
+      base 15 (priority)
+  #4 pkg-2  CVE-SYNTHETIC-0004  unknown  10.0 pts…
+      base 10 (uncertainty floor)
+  Raw score 71; known-exploited floor raises it to
+  85 (CVE-SYNTHETIC-0003 in pkg-1)
+
+Remediation (separate from exposure)
+  linux: no verified fix path, kernel ABI 0:6.8.0…
+  pkg-1: fix path not verified - 1 CVE
+  pkg-2: fix path not verified - 1 CVE
+  pkg-4: fix available through apt - 1 CVE
+
+Findings
+  CVE-SYNTHETIC-0001 linux              vulnerabl…
+  CVE-SYNTHETIC-0003 pkg-1              vulnerabl…
+  CVE-SYNTHETIC-0002 linux              vulnerabl…
+  CVE-SYNTHETIC-0006 pkg-4              vulnerabl…
+  CVE-SYNTHETIC-0004 pkg-2              unknown  …
