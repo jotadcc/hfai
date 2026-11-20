@@ -521,7 +521,7 @@ func remediationFor(state ExposureState, target fixTarget, cands []candidate, ev
 		return Remediation{Status: RemediationUnknown, Detail: "not applicable: host is not exposed"}
 	}
 
-	if esmRequired(cands, target) && !standardFix(cands) {
+	if esmRequired(state, cands, target) && !standardFix(cands) && !standardPublication(target, evidence) {
 		return Remediation{Status: RemediationRequiresPro, Detail: target.withKernelABI("fix is gated behind Ubuntu Pro/ESM per OSV ecosystem")}
 	}
 
@@ -550,29 +550,45 @@ func remediationFor(state ExposureState, target fixTarget, cands []candidate, ev
 	return Remediation{Status: RemediationNoVerifiedPath, Detail: target.withKernelABI("no published fixed version found for this host's enabled pockets")}
 }
 
-// esmRequired reports whether a candidate advisory signals an Ubuntu
-// Pro/ESM-only fix via the OSV ecosystem or availability note. A Pro channel
-// only gates a fix that exists and suffices: the candidate needs a valid fixed
-// version that reaches the target (fixed version and kernel fix ABI). An open Pro
-// range, an unparsable version or a Pro fix below the required ABI is not
-// evidence that Pro would fix it.
-func esmRequired(cands []candidate, target fixTarget) bool {
-	if target.unresolved {
+// esmRequired reports whether a candidate advisory in the winning state
+// signals an Ubuntu Pro/ESM-only fix via the OSV ecosystem or availability
+// note. A Pro channel only gates a fix that exists and suffices: there must be
+// fix evidence to satisfy (a non-empty, verifiable target), and the candidate
+// needs a valid fixed version that reaches it (fixed version and kernel fix
+// ABI). A Pro reading in another state (e.g. one whose fix is already
+// installed) says nothing about the winning reading's fix.
+func esmRequired(state ExposureState, cands []candidate, target fixTarget) bool {
+	if target.unresolved || target.empty() {
 		return false
 	}
 	for _, c := range cands {
-		v := c.adv.FixedVersion
-		if v == "" || validateDebianVersion(v) != nil {
+		if c.cls.state != state {
 			continue
 		}
-		if !target.empty() && !target.meetsFix(v) {
-			continue // the Pro fix does not reach every piece of fix evidence
+		v := c.adv.FixedVersion
+		if v == "" || validateDebianVersion(v) != nil || !target.meetsFix(v) {
+			continue
 		}
 		if strings.Contains(c.adv.Ecosystem, "Pro") {
 			return true
 		}
 		a := strings.ToLower(c.adv.Availability)
 		if strings.Contains(a, "ubuntu pro") || strings.Contains(a, "esm") {
+			return true
+		}
+	}
+	return false
+}
+
+// standardPublication reports whether Launchpad evidence shows the fix
+// published in a pocket enabled by default, which contradicts a Pro-only
+// gate even before the host's own candidate is verified.
+func standardPublication(target fixTarget, evidence RemediationEvidence) bool {
+	if !evidence.Checked {
+		return false
+	}
+	for _, p := range evidence.Published {
+		if p.Status == "Published" && pocketEnabledByDefault(p.Pocket) && target.meetsFix(p.Version) {
 			return true
 		}
 	}

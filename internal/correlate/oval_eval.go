@@ -721,7 +721,9 @@ func (m *OVALModel) kernelCandidates(inv inventory.Inventory) map[string][]candi
 		if v == ovalFalse {
 			continue
 		}
-		cls := classification{state: Unknown, detail: "kernel criteria could not be evaluated"}
+		// An unknown evaluation is also a reading whose fix cannot be known:
+		// it blocks verification of other readings' fix evidence for the CVE.
+		cls := classification{state: Unknown, detail: "kernel criteria could not be evaluated", kernelFixUnresolved: true}
 		fixABI := ""
 		if v == ovalTrue {
 			abi, res := m.kernelFixABI(d.Criteria, evalInv)
