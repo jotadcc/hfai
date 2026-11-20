@@ -4,7 +4,12 @@ Status as of 2026-11-20. #6 and #7 (correlation) are merged (PR #22) and #8 (sco
 
 ## Scan and terminal output (`feat/scan-render`, #9)
 
-Status: implemented and pushed. Round 1 of the independent review asked for changes; all 8 findings below are resolved (tests added, goldens regenerated for the wrapping and remediation text). No PR is open. Next step: review round 2 (independent), then open the PR.
+Status: PR open, waiting for merge. Review round 1 asked for changes (8 findings, all resolved below). Review round 2 (independent) is done: the 8 resolutions were verified against the diff and their tests, and no regressions were found.
+
+Review round 2 changes:
+
+- Continuation lines of wrapped entries (score contributions and their modifier lines, remediation actions, findings) are now indented two spaces deeper than the entry, so they are distinguishable from new entries at narrow widths. Lines that fit are unchanged. Goldens regenerated (`summary`, `summary_narrow`, `summary_recent`).
+- The finding 5 decision (a date-only value is eligible when any part of its UTC day falls inside the window) was confirmed as documented and tested, and was not changed.
 
 Review round 1 findings (all resolved):
 
