@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
+	"github.com/jotadcc/hfai/internal/correlate"
 	"github.com/jotadcc/hfai/internal/inventory"
 	"github.com/jotadcc/hfai/internal/system"
 	"strings"
@@ -10,8 +12,12 @@ import (
 )
 
 func TestRun(t *testing.T) {
-	old := collect
-	defer func() { collect = old }()
+	old, oldFeeds := collect, buildFeeds
+	defer func() { collect, buildFeeds = old, oldFeeds }()
+	buildFeeds = func(context.Context, inventory.Inventory) (correlate.FeedSet, error) {
+		return correlate.FeedSet{OSV: correlate.SourceStatus{Available: true}, OVAL: correlate.SourceStatus{Available: true},
+			Freshness: []correlate.FeedFreshness{{Source: "osv", FetchedAt: "2026-11-19T00:00:00Z"}, {Source: "oval", FetchedAt: "2026-11-19T00:00:00Z"}}}, nil
+	}
 	collect = func(context.Context, inventory.Dependencies) (inventory.Inventory, error) {
 		return inventory.Inventory{}, nil
 	}
@@ -22,7 +28,7 @@ func TestRun(t *testing.T) {
 	}{
 		{[]string{"--help"}, 0, "--recent"}, {[]string{"-h"}, 0, "share"}, {[]string{"--version"}, 0, "dev"}, {[]string{"-version"}, 0, "unknown"},
 		{[]string{"--bad"}, 1, "Usage:"}, {[]string{"other"}, 1, "Usage:"}, {[]string{"--recent", "0d"}, 1, "Usage:"}, {[]string{"--recent", "7w"}, 1, "Usage:"}, {[]string{"--recent"}, 1, "Usage:"},
-		{nil, 4, "scan is not implemented yet"}, {[]string{"scan", "--recent", "7d"}, 4, "scan is not implemented yet"}, {[]string{"--recent", "3h"}, 4, "scan is not implemented yet"}, {[]string{"share"}, 4, "share is not implemented yet"},
+		{nil, 0, "Risk score:"}, {[]string{"scan", "--recent", "7d"}, 0, "Findings disclosed in the last 7d"}, {[]string{"--recent", "3h"}, 0, "last 3h"}, {[]string{"share"}, 4, "share is not implemented yet"},
 	}
 	for _, tt := range tests {
 		var out, stderr bytes.Buffer
@@ -42,15 +48,20 @@ func TestRun(t *testing.T) {
 
 func TestRecentCommandRouting(t *testing.T) {
 	old := collect
-	defer func() { collect = old }()
+	oldFeeds := buildFeeds
+	defer func() { collect, buildFeeds = old, oldFeeds }()
+	buildFeeds = func(context.Context, inventory.Inventory) (correlate.FeedSet, error) {
+		return correlate.FeedSet{OSV: correlate.SourceStatus{Available: true}, OVAL: correlate.SourceStatus{Available: true},
+			Freshness: []correlate.FeedFreshness{{Source: "osv", FetchedAt: "2026-11-19T00:00:00Z"}, {Source: "oval", FetchedAt: "2026-11-19T00:00:00Z"}}}, nil
+	}
 	for _, tt := range []struct {
 		name        string
 		args        []string
 		code, calls int
 	}{
-		{"explicit scan", []string{"scan", "--recent", "7d"}, 4, 1},
-		{"default scan", []string{"--recent", "7d"}, 4, 1},
-		{"equals", []string{"--recent=7d"}, 4, 1},
+		{"explicit scan", []string{"scan", "--recent", "7d"}, 0, 1},
+		{"default scan", []string{"--recent", "7d"}, 0, 1},
+		{"equals", []string{"--recent=7d"}, 0, 1},
 		{"share", []string{"share", "--recent", "7d"}, 1, 0},
 		{"share equals", []string{"share", "--recent=7d"}, 1, 0},
 		{"invalid equals", []string{"--recent=0d"}, 1, 0},
@@ -70,5 +81,46 @@ func TestRecentCommandRouting(t *testing.T) {
 				t.Fatalf("unexpected exit text: %q", stderr.String())
 			}
 		})
+	}
+}
+
+// An unavailable assessment prints no score and exits 3; a feeds error exits 4.
+func TestScanExitCodes(t *testing.T) {
+	oldCollect, oldFeeds := collect, buildFeeds
+	defer func() { collect, buildFeeds = oldCollect, oldFeeds }()
+	collect = func(context.Context, inventory.Dependencies) (inventory.Inventory, error) {
+		return inventory.Inventory{}, nil
+	}
+
+	buildFeeds = func(context.Context, inventory.Inventory) (correlate.FeedSet, error) {
+		return correlate.FeedSet{OSV: correlate.SourceStatus{Reason: "unavailable, no usable cache"}, OVAL: correlate.SourceStatus{Reason: "unavailable, no usable cache"}}, nil
+	}
+	var out, stderr bytes.Buffer
+	if code := run(nil, &out, &stderr); code != 3 || !strings.Contains(out.String(), "Risk score: not available") || strings.Contains(out.String(), "/ 100") {
+		t.Fatalf("unavailable: code %d out %q", code, out.String())
+	}
+
+	buildFeeds = func(context.Context, inventory.Inventory) (correlate.FeedSet, error) {
+		return correlate.FeedSet{}, errors.New("cache directory not writable")
+	}
+	out.Reset()
+	stderr.Reset()
+	if code := run(nil, &out, &stderr); code != 4 || !strings.Contains(stderr.String(), "feeds:") {
+		t.Fatalf("feeds error: code %d stderr %q", code, stderr.String())
+	}
+}
+
+func TestNoColorOutput(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	if useColor() {
+		t.Fatal("NO_COLOR must disable color")
+	}
+	t.Setenv("COLUMNS", "100")
+	if terminalWidth() != 100 {
+		t.Fatalf("width %d", terminalWidth())
+	}
+	t.Setenv("COLUMNS", "abc")
+	if terminalWidth() != 80 {
+		t.Fatalf("width %d", terminalWidth())
 	}
 }

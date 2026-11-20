@@ -2,6 +2,18 @@
 
 Status as of 2026-11-20. #6 and #7 (correlation) are merged (PR #22) and #8 (scoring) is merged (PR #23). The approved weight adjustment (option B) is on `feat/scoring-weights`.
 
+## Scan and terminal output (`feat/scan-render`, #9)
+
+Status: implemented and pushed, **not reviewed yet and no PR opened**. Next step: run the independent review (sol), fix, then open the PR.
+
+- `internal/render`: prints the score and level (or "not available"), confidence, counts, verdict, gaps and data-quality notes, the ranked contributions behind the score (modifiers and the KEV floor shown), remediation actions separate from exposure, and the findings list. `NO_COLOR` is honored (also in `cmd/hfai`: any non-empty value, and only a terminal is colored), width comes from `COLUMNS` (default 80, minimum 40), and lines never exceed it. Goldens in `internal/render/testdata/` are generated from synthetic findings (`go test ./internal/render -run Golden -update`).
+- `--recent 7d|3h` is a view filter on the findings list only: the score, level and explanation do not change, and findings without a usable disclosure date are counted but not shown.
+- `hfai scan` runs inventory, feeds (`BuildFeedSet`, with KEV), `Correlate`, `Score` and the summary. Exit codes: 0 scored, 2 inventory detection failed, 3 assessment unavailable (no score printed), 4 internal error. Tests use a fake feed set and make no network calls.
+- **Not done yet in #9:**
+  - Host candidate evidence (`apt-cache policy`), so `AVAILABLE_APT` stays unreachable and remediation reads "fix path not verified" for most findings.
+  - Launchpad and CVE Tracker enrichment (disabled), and NVD per-CVE enrichment (disabled; CVSS only comes from the feeds).
+  - `hfai share` and scan persistence (#10).
+
 ## Scoring (#8)
 
 - `internal/score` implements `docs/scoring.md` exactly (bases, multipliers, cap, rank weights, tail, KEV floor, levels, confidence). `docs/scoring.md` is unchanged. Where it leaves a detail open, the implementation does this:
