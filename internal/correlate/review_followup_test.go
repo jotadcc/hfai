@@ -409,3 +409,26 @@ func TestKernelVariantAndSeriesFiltersIsolated(t *testing.T) {
 		t.Errorf("other-series threshold only: exposure %s, ABI %q; want VULNERABLE_NO_FIX without ABI", f.Exposure, f.FixedKernelABI)
 	}
 }
+
+// The merge keeps the winner's target unchanged and the winner ("linux",
+// first by name) already carries REQUIRES_PRO; the running kernel's own
+// standard publication must still override it.
+func TestStandardPublicationOverridesProWithUnchangedTarget(t *testing.T) {
+	pkgs := []dpkg.ResolvedPackage{{BinaryPackage: "linux-headers-6.8.0-147", BinaryVersion: "6.8.0-147.147", SourcePackage: "linux", SourceVersion: "6.8.0-147.147"}, synthImage("6.8.0-147-generic")}
+	inv := synthKernelInv("6.8.0-147-generic", "", pkgs...)
+	feeds := FeedSet{
+		OSV: SourceStatus{Available: true}, OVAL: SourceStatus{Available: true},
+		Advisories: map[string][]Advisory{
+			"linux":        {{CVE: "CVE-SYNTHETIC-0100", SourcePackage: "linux", Status: "released", FixedVersion: "6.8.0-149.149", Source: "osv", Ecosystem: "Ubuntu:Pro:24.04:LTS"}},
+			"linux-signed": {{CVE: "CVE-SYNTHETIC-0100", SourcePackage: "linux-signed", Status: "released", FixedVersion: "6.8.0-149.149", Source: "osv", Ecosystem: "Ubuntu:24.04:LTS"}},
+		},
+		Remediation: map[string]RemediationEvidence{
+			"linux":        {Checked: true},
+			"linux-signed": {Checked: true, Published: []PublishedSource{{Version: "6.8.0-149.149", Pocket: "Security", Status: "Published"}}},
+		},
+	}
+	f := findingFor(t, Correlate(inv, feeds), "CVE-SYNTHETIC-0100", "linux-signed", "6.8.0-147.147")
+	if f.Remediation.Status == RemediationRequiresPro {
+		t.Fatalf("remediation = %+v, want the standard publication to override Pro", f.Remediation)
+	}
+}
