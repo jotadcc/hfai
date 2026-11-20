@@ -149,8 +149,8 @@ type Contribution struct {
 	BaseSource   string `json:"base_source"`
 	Base         int    `json:"base"`
 	SeverityBase int    `json:"severity_base,omitempty"`
-	// CVSS is the NVD base score the CVSS band came from, when BaseSource
-	// is "cvss".
+	// CVSS is the NVD base score a CVSS band came from: the base itself when
+	// BaseSource is "cvss", or SeverityBase when the floor replaced it.
 	CVSS *float64 `json:"cvss,omitempty"`
 	// Readings is how many correlation findings were grouped into this
 	// contribution; Uncertain is set when any of them was UNKNOWN.

@@ -604,8 +604,12 @@ func TestActionsKeepEveryRemediationPath(t *testing.T) {
 	b := fnd(3, "pkg-2", "high", correlate.VulnerableFixAvailable, correlate.RemediationNoVerifiedPath)
 	a.FixedVersion, b.FixedVersion = "3.0-2", "3.0-2"
 	a.Remediation.Detail, b.Remediation.Detail = "publication found; host candidate not verified", "no published fixed version found for this host's enabled pockets"
-	if acts := run(a, b).Actions; len(acts) != 1 || acts[0].CVEs != 2 || len(acts[0].Details) != 2 {
-		t.Fatalf("same target split by detail, or a detail lost: %+v", acts)
+	c := fnd(4, "pkg-2", "high", correlate.VulnerableFixAvailable, correlate.RemediationNoVerifiedPath)
+	c.FixedVersion, c.Remediation.Detail = "3.0-2", a.Remediation.Detail // duplicate detail
+	acts := run(c, b, a).Actions
+	want := []string{"no published fixed version found for this host's enabled pockets", "publication found; host candidate not verified"}
+	if len(acts) != 1 || acts[0].CVEs != 3 || !reflect.DeepEqual(acts[0].Details, want) {
+		t.Fatalf("same target split by detail, or details not deduplicated and sorted: %+v", acts)
 	}
 }
 
