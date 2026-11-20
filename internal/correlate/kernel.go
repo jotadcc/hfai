@@ -60,24 +60,17 @@ func annotateRunningKernel(f *Finding, inv inventory.Inventory, _ FeedSet) {
 func rebootRequired(f *Finding, inv inventory.Inventory) *bool {
 	switch f.Exposure {
 	case VulnerableFixAvailable:
-		// A fix exists. Determine whether a newer installed kernel of the same
-		// source package already carries it (reboot pending) or not.
-		if f.FixedVersion == "" {
-			if f.FixedKernelABI != "" {
-				return rebootRequiredForABI(inv.Kernel, inv.Arch, f.FixedKernelABI)
-			}
-			return nil
+		// A fix exists. Determine whether a newer installed kernel already
+		// carries it (reboot pending) or not. With both a source fixed version
+		// and a kernel fix ABI, the installed kernel must reach both.
+		var parts []*bool
+		if f.FixedVersion != "" {
+			parts = append(parts, rebootRequiredForVersion(f.FixedVersion, inv))
 		}
-		newest := newestInstalledSourceVersion(inv.Packages, inv.Kernel.ResolvedSourcePackage)
-		if newest == "" {
-			return nil
+		if f.FixedKernelABI != "" {
+			parts = append(parts, rebootRequiredForABI(inv.Kernel, inv.Arch, f.FixedKernelABI))
 		}
-		cmp, err := compareVersions(newest, f.FixedVersion)
-		if err != nil {
-			return nil
-		}
-		b := cmp >= 0 // newest installed meets the fix but the running one does not
-		return &b
+		return allOf(parts)
 	case VulnerableNoFix, VulnerableDeferred, IgnoredNoFix, Pending:
 		// No installed fix to reboot into.
 		b := false
@@ -89,6 +82,46 @@ func rebootRequired(f *Finding, inv inventory.Inventory) *bool {
 	default:
 		return nil
 	}
+}
+
+// rebootRequiredForVersion reports whether the newest installed kernel image
+// of the running kernel's source package reaches fixedVersion; nil when that
+// cannot be determined.
+func rebootRequiredForVersion(fixedVersion string, inv inventory.Inventory) *bool {
+	newest := newestInstalledSourceVersion(inv.Packages, inv.Kernel.ResolvedSourcePackage)
+	if newest == "" {
+		return nil
+	}
+	cmp, err := compareVersions(newest, fixedVersion)
+	if err != nil {
+		return nil
+	}
+	b := cmp >= 0
+	return &b
+}
+
+// allOf combines independent reboot checks: false if any is false, nil if
+// none is false but any is undetermined (or there are none), else true.
+func allOf(parts []*bool) *bool {
+	if len(parts) == 0 {
+		return nil
+	}
+	undetermined := false
+	for _, p := range parts {
+		if p == nil {
+			undetermined = true
+			continue
+		}
+		if !*p {
+			b := false
+			return &b
+		}
+	}
+	if undetermined {
+		return nil
+	}
+	b := true
+	return &b
 }
 
 // rebootRequiredForABI decides reboot-required for a running-kernel finding

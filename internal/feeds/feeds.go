@@ -15,6 +15,7 @@ package feeds
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -102,18 +103,52 @@ func (c *Client) fetch(ctx context.Context, spec fetchSpec) (cache.Result, error
 // and freshness.
 func (c *Client) FetchOSVReport(ctx context.Context, codename string) (map[string][]correlate.Advisory, OSVParseReport, cache.Freshness, error) {
 	res, err := c.fetch(ctx, fetchSpec{source: "osv", name: "osv-all.tar.xz", url: c.OSVURL, schema: schemaOSV, validate: func(b []byte) error {
-		_, _, err := ParseOSVAllReport(bytes.NewReader(b), codename)
-		return err
+		adv, _, err := ParseOSVAllReport(bytes.NewReader(b), codename)
+		if err != nil {
+			return err
+		}
+		return osvUsable(adv)
 	}})
 	if err != nil && !res.Freshness.Available {
 		return nil, OSVParseReport{}, res.Freshness, fmt.Errorf("feeds: OSV: %w", err)
 	}
 	refreshErr := err
 	adv, report, err := ParseOSVAllReport(bytes.NewReader(res.Data), codename)
+	if err == nil {
+		err = osvUsable(adv)
+	}
 	if err != nil {
+		// Data that cannot be parsed or carries no records for the release
+		// is not a usable primary feed: report it unavailable so the engine
+		// records a coverage gap instead of an empty, "complete" feed.
+		res.Freshness.Available = false
 		return nil, report, res.Freshness, fmt.Errorf("feeds: OSV: %w", err)
 	}
 	return adv, report, res.Freshness, refreshErr
+}
+
+// osvUsable rejects an OSV archive that parsed but holds no advisory for the
+// target release (an empty tarball, or records for other ecosystems only).
+func osvUsable(adv map[string][]correlate.Advisory) error {
+	for _, a := range adv {
+		if len(a) > 0 {
+			return nil
+		}
+	}
+	return errors.New("archive has no advisories for the target release")
+}
+
+// ovalUsable rejects an OVAL document that parsed but holds no vulnerability
+// definition (e.g. an empty <oval_definitions/>).
+func ovalUsable(m *correlate.OVALModel) error {
+	if m != nil {
+		for _, d := range m.Definitions {
+			if d.Class == "vulnerability" {
+				return nil
+			}
+		}
+	}
+	return errors.New("document has no vulnerability definitions")
 }
 
 // FetchOVAL fetches and parses the Ubuntu CVE OVAL bzip2 feed for the release
@@ -126,8 +161,11 @@ func (c *Client) FetchOVAL(ctx context.Context, codename string) (*correlate.OVA
 		url:    u,
 		schema: schemaOVAL,
 		validate: func(b []byte) error {
-			_, perr := ParseOVALBzip2(bytes.NewReader(b), codename)
-			return perr
+			m, perr := ParseOVALBzip2(bytes.NewReader(b), codename)
+			if perr != nil {
+				return perr
+			}
+			return ovalUsable(m)
 		},
 	})
 	if err != nil && !res.Freshness.Available {
@@ -135,7 +173,11 @@ func (c *Client) FetchOVAL(ctx context.Context, codename string) (*correlate.OVA
 	}
 	refreshErr := err
 	adv, err := ParseOVALBzip2(bytes.NewReader(res.Data), codename)
+	if err == nil {
+		err = ovalUsable(adv)
+	}
 	if err != nil {
+		res.Freshness.Available = false // see FetchOSVReport
 		return nil, res.Freshness, fmt.Errorf("feeds: OVAL: %w", err)
 	}
 	return adv, res.Freshness, refreshErr

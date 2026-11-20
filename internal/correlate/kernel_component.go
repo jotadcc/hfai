@@ -71,15 +71,36 @@ func isKernelFamilySource(src string) bool {
 // source whose installed version shares the running kernel's ABI. A
 // kernel-family source installed at a different ABI (e.g. headers for an older
 // or newer kernel left on the host) is deliberately not a match.
+//
+// Only the running kernel's own variant merges: its unsigned source, signed
+// source and metapackage source (e.g. "linux", "linux-signed", "linux-meta",
+// or "linux-hwe-6.8", "linux-signed-hwe-6.8", "linux-meta-hwe-6.8"). Another
+// variant that happens to share the ABI (e.g. "linux-lowlatency" next to a
+// running "linux-signed") stays its own finding.
 func inRunningKernelComponent(src, ver, kernelSrc, kernelVer, runningABI string) bool {
 	if src == kernelSrc && ver == kernelVer {
 		return true
 	}
-	if !isKernelFamilySource(src) {
+	if !isKernelFamilySource(src) || kernelVariant(src) != kernelVariant(kernelSrc) {
 		return false
 	}
 	abi, ok := kernelABI(ver)
 	return ok && abi == runningABI
+}
+
+// kernelVariant strips the signed/meta packaging role from a kernel source
+// name: "linux-signed-hwe-6.8" and "linux-meta-hwe-6.8" both map to
+// "linux-hwe-6.8"; "linux-signed" maps to "linux".
+func kernelVariant(src string) string {
+	for _, role := range []string{"linux-signed", "linux-meta"} {
+		if src == role {
+			return "linux"
+		}
+		if strings.HasPrefix(src, role+"-") {
+			return "linux-" + strings.TrimPrefix(src, role+"-")
+		}
+	}
+	return src
 }
 
 // mergeRunningKernelComponent collapses every finding that belongs to the
@@ -185,11 +206,20 @@ func mergeKernelGroup(group []Finding, inv inventory.Inventory, feeds FeedSet, k
 	}
 	if abi := highestKernelABI(abis); fv != merged.FixedVersion || abi != merged.FixedKernelABI {
 		merged.FixedVersion, merged.FixedKernelABI = fv, abi
-		// Recompute remediation against the completed fix evidence. A Pro/ESM
-		// gate found by the winner's own feed is kept as is.
-		if best.Remediation.Status != RemediationRequiresPro {
-			merged.Remediation = remediationFor(merged.Exposure, fixTarget{version: fv, kernelABI: abi}, nil, feeds.Remediation[kernelSrc])
+		if merged.ExposureDetail == "running kernel ABI is below "+best.FixedKernelABI && abi != "" {
+			merged.ExposureDetail = "running kernel ABI is below " + abi
 		}
+		// Recompute remediation against the completed fix evidence. A Pro/ESM
+		// gate found by any same-state reading is kept, since the inputs that
+		// established it are not available at this level.
+		target := fixTarget{version: fv, kernelABI: abi}
+		if sameStatePro(sorted, merged.Exposure) {
+			merged.Remediation = Remediation{Status: RemediationRequiresPro, Detail: target.withKernelABI("fix is gated behind Ubuntu Pro/ESM per OSV ecosystem")}
+		} else {
+			merged.Remediation = remediationFor(merged.Exposure, target, nil, feeds.Remediation[kernelSrc])
+		}
+	} else if best.Remediation.Status != RemediationRequiresPro && sameStatePro(sorted, merged.Exposure) {
+		merged.Remediation = Remediation{Status: RemediationRequiresPro, Detail: fixTarget{version: fv, kernelABI: merged.FixedKernelABI}.withKernelABI("fix is gated behind Ubuntu Pro/ESM per OSV ecosystem")}
 	}
 
 	// Rebuild annotations: carry the non-derived notes (dropping livepatch
@@ -207,6 +237,17 @@ func mergeKernelGroup(group []Finding, inv inventory.Inventory, feeds FeedSet, k
 	// livepatch context against its final exposure and fixed version.
 	annotateRunningKernel(&merged, inv, feeds)
 	return merged
+}
+
+// sameStatePro reports whether any finding with the given exposure was found
+// to need Ubuntu Pro/ESM for its fix.
+func sameStatePro(group []Finding, state ExposureState) bool {
+	for _, f := range group {
+		if f.Exposure == state && f.Remediation.Status == RemediationRequiresPro {
+			return true
+		}
+	}
+	return false
 }
 
 // needsMergeNote reports whether the component actually rewrote identity or

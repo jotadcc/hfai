@@ -56,6 +56,19 @@ func Correlate(inv inventory.Inventory, feeds FeedSet) Result {
 	kernelVer := inv.Kernel.ResolvedSourceVersion
 	kernelKnown := kernelSrc != "" && kernelVer != ""
 
+	// Candidates for the running kernel's own (source, version) are kept raw
+	// and merged once with the OVAL kernel candidates, so no feed evidence
+	// (fixed version, ABI, Pro/ESM ecosystem) is lost to an intermediate
+	// Finding.
+	kernelCands := map[string][]candidate{}
+	var kernelOrder []string
+	addKernel := func(cve string, cs []candidate) {
+		if _, ok := kernelCands[cve]; !ok {
+			kernelOrder = append(kernelOrder, cve)
+		}
+		kernelCands[cve] = append(kernelCands[cve], cs...)
+	}
+
 	for _, sv := range distinctSourceVersions(inv.Packages) {
 		advisories := append([]Advisory(nil), feeds.Advisories[sv.pkg]...)
 		for _, p := range inv.Packages {
@@ -73,38 +86,33 @@ func Correlate(inv inventory.Inventory, feeds FeedSet) Result {
 		if len(advisories) == 0 {
 			continue
 		}
-		isRunningKernel := kernelKnown && sv.pkg == kernelSrc && sv.ver == kernelVer
-		for _, f := range findingsForPackage(sv.pkg, sv.ver, advisories, feeds) {
-			if isRunningKernel {
-				annotateRunningKernel(&f, inv, feeds)
+		byCVE, order := candidatesForPackage(sv.pkg, sv.ver, advisories)
+		if kernelKnown && sv.pkg == kernelSrc && sv.ver == kernelVer {
+			for _, cve := range order {
+				addKernel(cve, byCVE[cve])
 			}
-			res.Findings = append(res.Findings, f)
+			continue
+		}
+		for _, cve := range order {
+			res.Findings = append(res.Findings, mergeCandidates(cve, sv.pkg, sv.ver, byCVE[cve], feeds))
 		}
 	}
 
 	if feeds.OVALModel != nil {
-		for cve, candidates := range feeds.OVALModel.kernelCandidates(inv) {
-			// Merge kernel evidence with any existing package finding conservatively.
-			idx := -1
-			for i := range res.Findings {
-				f := res.Findings[i]
-				if f.CVE == cve && f.SourcePackage == kernelSrc && f.InstalledVersion == kernelVer {
-					idx = i
-					break
-				}
-			}
-			if idx >= 0 {
-				f := res.Findings[idx]
-				candidates = append(candidates, candidate{adv: Advisory{CVE: cve, Source: f.Source, FixedVersion: f.FixedVersion, FixedKernelABI: f.FixedKernelABI, Priority: f.Priority, CVSSBaseScore: f.CVSSBaseScore, DisclosureDate: f.DisclosureDate}, cls: classification{state: f.Exposure, detail: f.ExposureDetail}})
-			}
-			f := mergeCandidates(cve, kernelSrc, kernelVer, candidates, feeds)
-			annotateRunningKernel(&f, inv, feeds)
-			if idx >= 0 {
-				res.Findings[idx] = f
-			} else {
-				res.Findings = append(res.Findings, f)
-			}
+		kc := feeds.OVALModel.kernelCandidates(inv)
+		cves := make([]string, 0, len(kc))
+		for cve := range kc {
+			cves = append(cves, cve)
 		}
+		sort.Strings(cves)
+		for _, cve := range cves {
+			addKernel(cve, kc[cve])
+		}
+	}
+	for _, cve := range kernelOrder {
+		f := mergeCandidates(cve, kernelSrc, kernelVer, kernelCands[cve], feeds)
+		annotateRunningKernel(&f, inv, feeds)
+		res.Findings = append(res.Findings, f)
 	}
 	res.Findings = append(res.Findings, kernelFindings(inv, feeds)...)
 
@@ -156,9 +164,10 @@ func distinctSourceVersions(pkgs []dpkg.ResolvedPackage) []sourceVersion {
 	return out
 }
 
-// findingsForPackage classifies every advisory for one installed
-// (source package, version) pair, then dedupes across sources per CVE.
-func findingsForPackage(pkg, installed string, advisories []Advisory, feeds FeedSet) []Finding {
+// candidatesForPackage classifies every advisory for one installed (source
+// package, version) pair and groups the readings per CVE, in first-seen
+// order, for mergeCandidates to dedupe across sources.
+func candidatesForPackage(pkg, installed string, advisories []Advisory) (map[string][]candidate, []string) {
 	byCVE := make(map[string][]candidate)
 	var order []string
 	for _, adv := range advisories {
@@ -176,18 +185,12 @@ func findingsForPackage(pkg, installed string, advisories []Advisory, feeds Feed
 		if adv.Source == "osv" && adv.Ranges != nil {
 			cls = classifyOSVRanges(adv.Ranges, version)
 		}
-		c := candidate{adv: adv, cls: cls}
 		if _, ok := byCVE[adv.CVE]; !ok {
 			order = append(order, adv.CVE)
 		}
-		byCVE[adv.CVE] = append(byCVE[adv.CVE], c)
+		byCVE[adv.CVE] = append(byCVE[adv.CVE], candidate{adv: adv, cls: cls})
 	}
-
-	var out []Finding
-	for _, cve := range order {
-		out = append(out, mergeCandidates(cve, pkg, installed, byCVE[cve], feeds))
-	}
-	return out
+	return byCVE, order
 }
 
 type candidate struct {
@@ -242,7 +245,7 @@ func mergeCandidates(cve, pkg, installed string, cands []candidate, feeds FeedSe
 		FixedVersion:     pickFixedVersion(best, cands),
 		FixedKernelABI:   pickFixedKernelABI(best, cands),
 		Exposure:         best.cls.state,
-		ExposureDetail:   best.cls.detail,
+		ExposureDetail:   kernelABIDetail(best, cands),
 		Priority:         pickPriority(cands),
 		Source:           joinSources(cands),
 		DisclosureDate:   pickDisclosure(cands),
@@ -293,14 +296,34 @@ func pickFixedVersion(best candidate, cands []candidate) string {
 // threshold, every one of them must be cleared, so the highest wins; the
 // result does not depend on candidate order. Incomparable thresholds fail
 // closed to "" (no ABI claimed, reboot-required stays unknown).
+//
+// A same-state reading whose fix ABI could not be resolved voids the result:
+// the ABIs that were resolved do not prove that reading's fix.
 func pickFixedKernelABI(best candidate, cands []candidate) string {
 	abis := []string{best.adv.FixedKernelABI}
-	for _, c := range cands {
-		if c.cls.state == best.cls.state {
-			abis = append(abis, c.adv.FixedKernelABI)
+	for _, c := range append([]candidate{best}, cands...) {
+		if c.cls.state != best.cls.state {
+			continue
 		}
+		if c.cls.kernelFixUnresolved {
+			return ""
+		}
+		abis = append(abis, c.adv.FixedKernelABI)
 	}
 	return highestKernelABI(abis)
+}
+
+// kernelABIDetail keeps ExposureDetail consistent with the merged kernel fix
+// ABI: when the winner is an OVAL ABI reading, the detail names the final ABI
+// (or that it is unresolved) rather than whichever definition came first.
+func kernelABIDetail(best candidate, cands []candidate) string {
+	if best.adv.FixedKernelABI == "" && !best.cls.kernelFixUnresolved {
+		return best.cls.detail
+	}
+	if abi := pickFixedKernelABI(best, cands); abi != "" {
+		return "running kernel ABI is below " + abi
+	}
+	return "a fixed kernel is published but the ABI that clears this host could not be determined"
 }
 
 // highestKernelABI returns the highest non-empty ABI threshold, independent of
@@ -395,8 +418,8 @@ func conflictDetail(winningDetail string, cands []candidate) string {
 // separate from exposure. It never claims a fix is published or enabled
 // without evidence, and it reports ESM/Pro-gated fixes as REQUIRES_PRO.
 // fixTarget is what a publication must reach to count as a fix: a source
-// package version, or, for running-kernel findings fixed by ABI, the kernel
-// ABI threshold. version takes precedence when both are set.
+// package version and/or, for running-kernel findings, the kernel ABI
+// threshold. When both are set a publication must reach both.
 type fixTarget struct {
 	version   string
 	kernelABI string
@@ -410,14 +433,21 @@ func (t fixTarget) empty() bool { return t.version == "" && t.kernelABI == "" }
 func (t fixTarget) meetsFix(published string) bool {
 	if t.version != "" {
 		cmp, err := compareVersions(published, t.version)
-		return err == nil && cmp >= 0
+		if err != nil || cmp < 0 {
+			return false
+		}
 	}
-	abi, ok := kernelABI(published)
-	if !ok {
-		return false
+	if t.kernelABI != "" {
+		abi, ok := kernelABI(published)
+		if !ok {
+			return false
+		}
+		cmp, err := compareVersions(abi, t.kernelABI)
+		if err != nil || cmp < 0 {
+			return false
+		}
 	}
-	cmp, err := compareVersions(abi, t.kernelABI)
-	return err == nil && cmp >= 0
+	return !t.empty()
 }
 
 // withKernelABI prefixes a remediation detail with the kernel fix ABI when the
@@ -466,10 +496,16 @@ func remediationFor(state ExposureState, target fixTarget, cands []candidate, ev
 	return Remediation{Status: RemediationNoVerifiedPath, Detail: target.withKernelABI("no published fixed version found for this host's enabled pockets")}
 }
 
-// esmRequired reports whether any candidate advisory signals an Ubuntu
-// Pro/ESM-only fix via the OSV ecosystem or availability note.
+// esmRequired reports whether any candidate advisory with a fixed version
+// signals an Ubuntu Pro/ESM-only fix via the OSV ecosystem or availability
+// note.
 func esmRequired(cands []candidate) bool {
 	for _, c := range cands {
+		// A Pro/ESM channel only gates a fix that exists: an open range with
+		// no fixed version is not evidence that Pro would fix it.
+		if c.adv.FixedVersion == "" {
+			continue
+		}
 		if strings.Contains(c.adv.Ecosystem, "Pro") {
 			return true
 		}

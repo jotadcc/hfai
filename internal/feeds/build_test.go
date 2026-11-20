@@ -127,3 +127,72 @@ func malformedOSVArchive(t *testing.T) []byte {
 	}
 	return buf.Bytes()
 }
+
+// TestBuildFeedSetEmptyOSVIsUnavailable: an OSV archive that parses but holds
+// no record for the target release (SYNTHETIC: a single "{}" document) must
+// not count as complete primary coverage.
+func TestBuildFeedSetEmptyOSVIsUnavailable(t *testing.T) {
+	osv := osvArchive(t, map[string][]byte{"empty.json": []byte(`{}`)})
+	oval := fixture(t, "feeds/oval/com.ubuntu.noble.cve.oval-excerpt-CVE-2024-11003.xml.bz2")
+	c := client(t, func(r *http.Request) (*http.Response, error) {
+		if strings.Contains(r.URL.Path, "osv") {
+			return response(osv), nil
+		}
+		return response(oval), nil
+	})
+	c.OSVURL = "https://synthetic.invalid/osv"
+	c.OVALBaseURL = "https://synthetic.invalid"
+
+	fs := c.BuildFeedSet(context.Background(), BuildOptions{Codename: "noble"})
+	if fs.OSV.Available {
+		t.Fatalf("empty OSV archive must be unavailable: %+v", fs.OSV)
+	}
+	if !fs.OVAL.Available {
+		t.Fatalf("OVAL excerpt should stay available: %+v", fs.OVAL)
+	}
+	res := correlate.Correlate(inventory.Inventory{}, fs)
+	if res.Assessable || len(res.Coverage) == 0 {
+		t.Fatalf("empty OSV must leave a coverage gap: %+v", res)
+	}
+}
+
+// TestOVALUsableRejectsEmptyDocument: SYNTHETIC empty OVAL documents.
+func TestOVALUsableRejectsEmptyDocument(t *testing.T) {
+	for _, doc := range []string{
+		`<oval_definitions/>`,
+		`<oval_definitions><definitions><definition id="d" class="inventory"/></definitions></oval_definitions>`,
+	} {
+		m, err := parseOVAL(strings.NewReader(doc), "noble")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ovalUsable(m) == nil {
+			t.Errorf("document without vulnerability definitions accepted: %s", doc)
+		}
+	}
+}
+
+func osvArchive(t *testing.T, files map[string][]byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	x, err := xz.NewWriter(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := tar.NewWriter(x)
+	for name, data := range files {
+		if err := w.WriteHeader(&tar.Header{Name: name, Mode: 0600, Size: int64(len(data))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := x.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
