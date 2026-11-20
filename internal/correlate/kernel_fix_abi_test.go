@@ -10,69 +10,77 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jotadcc/hfai/internal/dpkg"
+	"github.com/jotadcc/hfai/internal/inventory"
 	"github.com/jotadcc/hfai/internal/system"
 )
 
-func TestRebootRequiredForABI(t *testing.T) {
-	const fix = "0:6.8.0-149"
+func TestRebootRequiredForFix(t *testing.T) {
+	abiFix := fixTarget{kernelABI: "0:6.8.0-149"}
 	cases := []struct {
 		name    string
 		running string
-		newest  string
-		fix     string
+		images  []string // installed linux-image-* package names besides the running one
+		target  fixTarget
 		want    *bool
 	}{
-		{"newer installed kernel carries the fix", "6.8.0-147-generic", "linux-image-6.8.0-149-generic", fix, ptrBool(true)},
-		{"newer installed kernel above the fix", "6.8.0-147-generic", "linux-image-6.8.0-150-generic", fix, ptrBool(true)},
-		{"unsigned image carries the fix", "6.8.0-147-generic", "linux-image-unsigned-6.8.0-149-generic", fix, ptrBool(true)},
-		{"newer installed kernel still below the fix", "6.8.0-147-generic", "linux-image-6.8.0-148-generic", fix, ptrBool(false)},
-		{"only the running kernel installed", "6.8.0-147-generic", "linux-image-6.8.0-147-generic", fix, ptrBool(false)},
-		{"arch-qualified package name", "6.8.0-147-generic", "linux-image-6.8.0-149-generic:amd64", fix, ptrBool(true)},
-		{"image for another architecture", "6.8.0-147-generic", "linux-image-6.8.0-149-generic:arm64", fix, nil},
-		{"multi-part flavor", "6.8.0-147-generic-64k", "linux-image-6.8.0-149-generic-64k", fix, ptrBool(true)},
-		{"different flavor is not assumed", "6.8.0-147-generic", "linux-image-6.8.0-149-lowlatency", fix, nil},
-		{"no newest image recorded", "6.8.0-147-generic", "", fix, nil},
-		{"newest is not a kernel image", "6.8.0-147-generic", "linux-headers-6.8.0-149-generic", fix, nil},
-		{"unparsable newest image", "6.8.0-147-generic", "linux-image-generic", fix, nil},
-		{"unparsable running release", "malformed", "linux-image-6.8.0-149-generic", fix, nil},
-		{"running release without flavor", "6.8.0-147", "linux-image-6.8.0-149-generic", fix, nil},
-		{"unparsable threshold", "6.8.0-147-generic", "linux-image-6.8.0-149-generic", "0:6.8.0_149", nil},
-		{"running already at the threshold", "6.8.0-149-generic", "linux-image-6.8.0-149-generic", fix, nil},
+		{"newer image carries the fix", "6.8.0-147-generic", []string{"linux-image-6.8.0-149-generic"}, abiFix, ptrBool(true)},
+		{"newer image above the fix", "6.8.0-147-generic", []string{"linux-image-6.8.0-150-generic"}, abiFix, ptrBool(true)},
+		{"unsigned image carries the fix", "6.8.0-147-generic", []string{"linux-image-unsigned-6.8.0-149-generic"}, abiFix, ptrBool(true)},
+		{"newer image still below the fix", "6.8.0-147-generic", []string{"linux-image-6.8.0-148-generic"}, abiFix, ptrBool(false)},
+		{"only the running kernel installed", "6.8.0-147-generic", nil, abiFix, ptrBool(false)},
+		{"host-arch qualified image", "6.8.0-147-generic", []string{"linux-image-6.8.0-149-generic:amd64"}, abiFix, ptrBool(true)},
+		{"image for another architecture does not count", "6.8.0-147-generic", []string{"linux-image-6.8.0-149-generic:arm64"}, abiFix, ptrBool(false)},
+		{"another flavor does not count", "6.8.0-147-generic", []string{"linux-image-6.8.0-149-lowlatency"}, abiFix, ptrBool(false)},
+		{"multi-part flavor", "6.8.0-147-generic-64k", []string{"linux-image-6.8.0-149-generic-64k"}, abiFix, ptrBool(true)},
+		{"unparsable running release", "malformed", []string{"linux-image-6.8.0-149-generic"}, abiFix, nil},
+		{"unparsable threshold", "6.8.0-147-generic", []string{"linux-image-6.8.0-149-generic"}, fixTarget{kernelABI: "0:6.8.0_149"}, nil},
+		{"running already at the threshold", "6.8.0-149-generic", nil, abiFix, nil},
+		{"unresolved fix", "6.8.0-147-generic", []string{"linux-image-6.8.0-149-generic"}, fixTarget{unresolved: true}, nil},
+		{"no fix evidence", "6.8.0-147-generic", []string{"linux-image-6.8.0-149-generic"}, fixTarget{}, nil},
+		{"version and ABI met by the same image", "6.8.0-147-generic", []string{"linux-image-6.8.0-149-generic"}, fixTarget{version: "6.8.0-149.149", kernelABI: "0:6.8.0-149"}, ptrBool(true)},
+		{"image meets the ABI but not the version", "6.8.0-147-generic", []string{"linux-image-6.8.0-149-generic"}, fixTarget{version: "6.8.0-149.150", kernelABI: "0:6.8.0-149"}, ptrBool(false)},
+		// The version is reached only by another flavor's image and the ABI only
+		// by the running flavor's: no single bootable image satisfies both.
+		{"evidence split across two images", "6.8.0-147-generic", []string{"linux-image-6.8.0-149-generic", "linux-image-6.8.0-150-lowlatency"}, fixTarget{version: "6.8.0-150.150", kernelABI: "0:6.8.0-149"}, ptrBool(false)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			k := system.KernelInfo{Running: tc.running, InstalledNewestBinaryPackage: tc.newest}
-			got := rebootRequiredForABI(k, "amd64", tc.fix)
-			if (got == nil) != (tc.want == nil) || (got != nil && *got != *tc.want) {
-				t.Fatalf("rebootRequiredForABI = %v, want %v", fmtBoolPtr(got), fmtBoolPtr(tc.want))
+			var pkgs []dpkg.ResolvedPackage
+			if _, _, ok := splitKernelRelease(tc.running); ok {
+				pkgs = append(pkgs, synthImage(tc.running))
+			}
+			for _, name := range tc.images {
+				base, _, _ := strings.Cut(name, ":")
+				img := synthImage(strings.TrimPrefix(strings.TrimPrefix(base, "linux-image-"), "unsigned-"))
+				img.BinaryPackage = name // keeps the unsigned- prefix and any arch qualifier
+				pkgs = append(pkgs, img)
+			}
+			inv := inventory.Inventory{Arch: "amd64", Kernel: system.KernelInfo{Running: tc.running}, Packages: pkgs}
+			if got := rebootRequiredForFix(tc.target, inv); fmtBoolPtr(got) != fmtBoolPtr(tc.want) {
+				t.Fatalf("rebootRequiredForFix = %s, want %s", fmtBoolPtr(got), fmtBoolPtr(tc.want))
 			}
 		})
 	}
 }
 
-func TestRebootRequiredUsesKernelABIOnlyWithoutFixedVersion(t *testing.T) {
-	inv := kcInventory("", &system.KernelInfo{
-		Running:                      "6.8.0-147-generic",
-		ResolvedSourcePackage:        "linux-signed",
-		ResolvedSourceVersion:        "6.8.0-147.147",
-		InstalledNewestBinaryPackage: "linux-image-6.8.0-149-generic",
-	}, nil)
-
-	f := Finding{Exposure: VulnerableFixAvailable, FixedKernelABI: "0:6.8.0-149"}
-	if got := rebootRequired(&f, inv); got == nil || !*got {
-		t.Fatalf("ABI-only fix: RebootRequired = %v, want true", fmtBoolPtr(got))
-	}
-
-	// With no fix evidence at all it stays unchecked.
-	f = Finding{Exposure: VulnerableFixAvailable}
-	if got := rebootRequired(&f, inv); got != nil {
-		t.Fatalf("no fix evidence: RebootRequired = %v, want nil", *got)
-	}
-
-	// A no-fix exposure has nothing to reboot into, ABI or not.
-	f = Finding{Exposure: VulnerableNoFix}
-	if got := rebootRequired(&f, inv); got == nil || *got {
-		t.Fatalf("no fix: RebootRequired = %v, want false", fmtBoolPtr(got))
+func TestRebootRequiredByExposure(t *testing.T) {
+	inv := inventory.Inventory{Arch: "amd64", Kernel: system.KernelInfo{Running: "6.8.0-147-generic"}, Packages: []dpkg.ResolvedPackage{synthImage("6.8.0-147-generic"), synthImage("6.8.0-149-generic")}}
+	for _, tc := range []struct {
+		name string
+		f    Finding
+		want *bool
+	}{
+		{"ABI-only fix installed", Finding{Exposure: VulnerableFixAvailable, FixedKernelABI: "0:6.8.0-149"}, ptrBool(true)},
+		{"no fix evidence", Finding{Exposure: VulnerableFixAvailable}, nil},
+		{"unresolved fix voids an installed version", Finding{Exposure: VulnerableFixAvailable, FixedVersion: "6.8.0-149.149", kernelFixUnresolved: true}, nil},
+		{"no fix to reboot into", Finding{Exposure: VulnerableNoFix}, ptrBool(false)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := rebootRequired(&tc.f, inv); fmtBoolPtr(got) != fmtBoolPtr(tc.want) {
+				t.Fatalf("RebootRequired = %s, want %s", fmtBoolPtr(got), fmtBoolPtr(tc.want))
+			}
+		})
 	}
 }
 
@@ -120,6 +128,25 @@ func TestRemediationForKernelABI(t *testing.T) {
 		esm := []candidate{{adv: Advisory{Source: "osv", Ecosystem: "Ubuntu:Pro:24.04:LTS", FixedVersion: "6.8.0-149.149+esm1"}, cls: classification{state: VulnerableFixAvailable}}}
 		got := remediationFor(VulnerableFixAvailable, target, esm, RemediationEvidence{Checked: true})
 		if got.Status != RemediationRequiresPro || !strings.Contains(got.Detail, "kernel fix in ABI 0:6.8.0-149 or later") {
+			t.Errorf("remediation = %+v", got)
+		}
+	})
+
+	t.Run("REQUIRES_PRO needs a Pro fix that reaches the ABI", func(t *testing.T) {
+		low := []candidate{{adv: Advisory{Source: "osv", Ecosystem: "Ubuntu:Pro:24.04:LTS", FixedVersion: "6.8.0-148.148+esm1"}, cls: classification{state: VulnerableFixAvailable}}}
+		if got := remediationFor(VulnerableFixAvailable, target, low, RemediationEvidence{Checked: true}); got.Status == RemediationRequiresPro {
+			t.Errorf("Pro fix below the ABI must not gate: %+v", got)
+		}
+		bad := []candidate{{adv: Advisory{Source: "osv", Ecosystem: "Ubuntu:Pro:24.04:LTS", FixedVersion: "6.8.0_149"}, cls: classification{state: Unknown}}}
+		if got := remediationFor(Unknown, fixTarget{}, bad, RemediationEvidence{Checked: true}); got.Status == RemediationRequiresPro {
+			t.Errorf("unparsable Pro version must not gate: %+v", got)
+		}
+	})
+
+	t.Run("unresolved kernel fix is never verified by a publication", func(t *testing.T) {
+		ev := RemediationEvidence{Checked: true, Published: []PublishedSource{{Version: "6.8.0-149.149", Pocket: "Updates", Status: "Published"}}}
+		got := remediationFor(VulnerableFixAvailable, fixTarget{version: "6.8.0-149.149", unresolved: true}, nil, ev)
+		if got.Status != RemediationNoVerifiedPath || !strings.Contains(got.Detail, "kernel fix ABI could not be determined") || strings.Contains(got.Detail, "publication found") {
 			t.Errorf("remediation = %+v", got)
 		}
 	})

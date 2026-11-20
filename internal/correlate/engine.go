@@ -249,6 +249,8 @@ func mergeCandidates(cve, pkg, installed string, cands []candidate, feeds FeedSe
 		Priority:         pickPriority(cands),
 		Source:           joinSources(cands),
 		DisclosureDate:   pickDisclosure(cands),
+
+		kernelFixUnresolved: anyKernelFixUnresolved(best, cands),
 	}
 
 	if conflict {
@@ -270,25 +272,63 @@ func mergeCandidates(cve, pkg, installed string, cands []candidate, feeds FeedSe
 		f.KnownExploited = &v
 	}
 
-	f.Remediation = remediationFor(f.Exposure, fixTarget{version: f.FixedVersion, kernelABI: f.FixedKernelABI}, cands, feeds.Remediation[pkg])
+	f.Remediation = remediationFor(f.Exposure, f.fixTarget(), cands, feeds.Remediation[pkg])
 	return f
 }
 
-// pickFixedVersion keeps the fixed version consistent with the winning state:
-// the winner's own, else one from a candidate that reached the same state. It
-// is never borrowed from a candidate with a different reading (e.g. a
-// NOT_EXPOSED candidate whose fix the running version already meets), which
-// would contradict the kept exposure and drive reboot/remediation off it.
-func pickFixedVersion(best candidate, cands []candidate) string {
-	if best.adv.FixedVersion != "" {
-		return best.adv.FixedVersion
-	}
-	for _, c := range cands {
-		if c.cls.state == best.cls.state && c.adv.FixedVersion != "" {
-			return c.adv.FixedVersion
+// fixTarget is the fix evidence a reboot or a publication must satisfy.
+func (f Finding) fixTarget() fixTarget {
+	return fixTarget{version: f.FixedVersion, kernelABI: f.FixedKernelABI, unresolved: f.kernelFixUnresolved}
+}
+
+// anyKernelFixUnresolved reports whether a reading in the winning state
+// carries a kernel fix whose ABI could not be resolved.
+func anyKernelFixUnresolved(best candidate, cands []candidate) bool {
+	for _, c := range append([]candidate{best}, cands...) {
+		if c.cls.state == best.cls.state && c.cls.kernelFixUnresolved {
+			return true
 		}
 	}
-	return ""
+	return false
+}
+
+// pickFixedVersion keeps the fixed version consistent with the winning state:
+// it is taken only from readings in that state, never borrowed from a
+// candidate with a different reading (e.g. a NOT_EXPOSED candidate whose fix
+// the running version already meets). When several readings carry one, every
+// one of them must be satisfied, so the highest wins, independent of order;
+// incomparable versions fail closed to "" (nothing to verify against).
+func pickFixedVersion(best candidate, cands []candidate) string {
+	var vs []string
+	for _, c := range append([]candidate{best}, cands...) {
+		if c.cls.state == best.cls.state {
+			vs = append(vs, c.adv.FixedVersion)
+		}
+	}
+	return highestVersion(vs)
+}
+
+// highestVersion returns the highest non-empty version, independent of input
+// order, or "" if there is none or any two cannot be compared.
+func highestVersion(vs []string) string {
+	out := ""
+	for _, v := range vs {
+		if v == "" || v == out {
+			continue
+		}
+		if out == "" {
+			out = v
+			continue
+		}
+		cmp, err := compareVersions(v, out)
+		if err != nil {
+			return ""
+		}
+		if cmp > 0 {
+			out = v
+		}
+	}
+	return out
 }
 
 // pickFixedKernelABI takes the kernel fix ABI from the candidates that share
@@ -323,31 +363,12 @@ func kernelABIDetail(best candidate, cands []candidate) string {
 	if abi := pickFixedKernelABI(best, cands); abi != "" {
 		return "running kernel ABI is below " + abi
 	}
-	return "a fixed kernel is published but the ABI that clears this host could not be determined"
+	return detailKernelFixUnresolved
 }
 
-// highestKernelABI returns the highest non-empty ABI threshold, independent of
-// input order, or "" if there is none or any two cannot be compared.
-func highestKernelABI(abis []string) string {
-	out := ""
-	for _, abi := range abis {
-		if abi == "" || abi == out {
-			continue
-		}
-		if out == "" {
-			out = abi
-			continue
-		}
-		cmp, err := compareVersions(abi, out)
-		if err != nil {
-			return ""
-		}
-		if cmp > 0 {
-			out = abi
-		}
-	}
-	return out
-}
+// highestKernelABI returns the highest non-empty ABI threshold (see
+// highestVersion).
+func highestKernelABI(abis []string) string { return highestVersion(abis) }
 
 // pickPriority prefers a Canonical priority from the richer sources first
 // (CVE Tracker, then OSV, then OVAL), falling back to any non-empty value.
@@ -414,23 +435,28 @@ func conflictDetail(winningDetail string, cands []candidate) string {
 	return base + " (" + strings.Join(parts, ", ") + ")"
 }
 
-// remediationFor computes the host-specific remediation status as a field
-// separate from exposure. It never claims a fix is published or enabled
-// without evidence, and it reports ESM/Pro-gated fixes as REQUIRES_PRO.
-// fixTarget is what a publication must reach to count as a fix: a source
-// package version and/or, for running-kernel findings, the kernel ABI
-// threshold. When both are set a publication must reach both.
+// fixTarget is what a publication or an installed kernel must reach to count
+// as the fix: a source package version and/or, for running-kernel findings,
+// the kernel ABI threshold; both when both are set. unresolved means some
+// reading carries a kernel fix whose ABI is unknown, so nothing can be
+// verified against the target.
 type fixTarget struct {
-	version   string
-	kernelABI string
+	version    string
+	kernelABI  string
+	unresolved bool
 }
 
-func (t fixTarget) empty() bool { return t.version == "" && t.kernelABI == "" }
+// empty reports that there is no fix at all to verify against.
+func (t fixTarget) empty() bool { return t.version == "" && t.kernelABI == "" && !t.unresolved }
 
 // meetsFix reports whether a published source version reaches the target. A
 // kernel ABI target compares the publication's upstream+ABI prefix
-// ("6.8.0-149.149" -> "6.8.0-149"). Unparsable input never meets the target.
+// ("6.8.0-149.149" -> "6.8.0-149"). Unparsable input, or an unresolved
+// target, never meets it.
 func (t fixTarget) meetsFix(published string) bool {
+	if t.unresolved || t.empty() {
+		return false
+	}
 	if t.version != "" {
 		cmp, err := compareVersions(published, t.version)
 		if err != nil || cmp < 0 {
@@ -447,12 +473,16 @@ func (t fixTarget) meetsFix(published string) bool {
 			return false
 		}
 	}
-	return !t.empty()
+	return true
 }
 
 // withKernelABI prefixes a remediation detail with the kernel fix ABI when the
-// fix is known only as an ABI, so the detail says what to move to.
+// fix is known only as an ABI (or its ABI is unresolved), so the detail says
+// what to move to.
 func (t fixTarget) withKernelABI(detail string) string {
+	if t.unresolved {
+		return "kernel fix ABI could not be determined; " + detail
+	}
 	if t.version != "" || t.kernelABI == "" {
 		return detail
 	}
@@ -467,7 +497,7 @@ func remediationFor(state ExposureState, target fixTarget, cands []candidate, ev
 		return Remediation{Status: RemediationUnknown, Detail: "not applicable: host is not exposed"}
 	}
 
-	if esmRequired(cands) && !standardFix(cands) {
+	if esmRequired(cands, target) && !standardFix(cands) {
 		return Remediation{Status: RemediationRequiresPro, Detail: target.withKernelABI("fix is gated behind Ubuntu Pro/ESM per OSV ecosystem")}
 	}
 
@@ -496,14 +526,22 @@ func remediationFor(state ExposureState, target fixTarget, cands []candidate, ev
 	return Remediation{Status: RemediationNoVerifiedPath, Detail: target.withKernelABI("no published fixed version found for this host's enabled pockets")}
 }
 
-// esmRequired reports whether any candidate advisory with a fixed version
-// signals an Ubuntu Pro/ESM-only fix via the OSV ecosystem or availability
-// note.
-func esmRequired(cands []candidate) bool {
+// esmRequired reports whether a candidate advisory signals an Ubuntu
+// Pro/ESM-only fix via the OSV ecosystem or availability note. A Pro channel
+// only gates a fix that exists and suffices: the candidate needs a valid fixed
+// version that also reaches the kernel fix ABI when there is one. An open Pro
+// range, an unparsable version or a Pro fix below the required ABI is not
+// evidence that Pro would fix it.
+func esmRequired(cands []candidate, target fixTarget) bool {
+	if target.unresolved {
+		return false
+	}
 	for _, c := range cands {
-		// A Pro/ESM channel only gates a fix that exists: an open range with
-		// no fixed version is not evidence that Pro would fix it.
-		if c.adv.FixedVersion == "" {
+		v := c.adv.FixedVersion
+		if v == "" || validateDebianVersion(v) != nil {
+			continue
+		}
+		if target.kernelABI != "" && !(fixTarget{kernelABI: target.kernelABI}).meetsFix(v) {
 			continue
 		}
 		if strings.Contains(c.adv.Ecosystem, "Pro") {

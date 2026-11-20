@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/jotadcc/hfai/internal/correlate"
+	"github.com/jotadcc/hfai/internal/dpkg"
 	"github.com/jotadcc/hfai/internal/inventory"
 	"github.com/jotadcc/hfai/internal/system"
 )
@@ -72,22 +73,25 @@ func TestOVALKernelFixABIRealDefinition(t *testing.T) {
 	m.Definitions = map[string]*correlate.OVALDefinition{id: m.Definitions[id], "oval:com.ubuntu.noble:def:100": m.Definitions["oval:com.ubuntu.noble:def:100"]}
 
 	// SYNTHETIC inventories: a host running the affected 6.8.0-34 ABI with
-	// different newest installed kernel images.
+	// different additional kernel images installed.
+	image := func(rel, ver string) dpkg.ResolvedPackage {
+		return dpkg.ResolvedPackage{BinaryPackage: "linux-image-" + rel, BinaryVersion: ver, SourcePackage: "linux", SourceVersion: ver}
+	}
 	for _, tc := range []struct {
-		name, newest string
-		reboot       *bool
+		name   string
+		extra  []dpkg.ResolvedPackage
+		reboot *bool
 	}{
-		{"fixed kernel installed, not running", "linux-image-6.8.0-35-generic", boolPtr(true)},
-		{"no newer kernel installed", "linux-image-6.8.0-34-generic", boolPtr(false)},
-		{"newest image of another flavor", "linux-image-6.8.0-35-lowlatency", nil},
-		{"newest image unknown", "", nil},
+		{"fixed kernel installed, not running", []dpkg.ResolvedPackage{image("6.8.0-35-generic", "6.8.0-35.35")}, boolPtr(true)},
+		{"no newer kernel installed", nil, boolPtr(false)},
+		{"newer image of another flavor only", []dpkg.ResolvedPackage{image("6.8.0-35-lowlatency", "6.8.0-35.35")}, boolPtr(false)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			inv := inventory.Inventory{Release: system.OSRelease{VersionCodename: "noble"}}
+			inv := inventory.Inventory{Release: system.OSRelease{VersionCodename: "noble"}, Arch: "amd64"}
 			inv.Kernel.Running = "6.8.0-34-generic"
 			inv.Kernel.ResolvedSourcePackage = "linux"
 			inv.Kernel.ResolvedSourceVersion = "6.8.0-34.34"
-			inv.Kernel.InstalledNewestBinaryPackage = tc.newest
+			inv.Packages = append([]dpkg.ResolvedPackage{image("6.8.0-34-generic", "6.8.0-34.34")}, tc.extra...)
 			r := correlate.Correlate(inv, correlate.FeedSet{OVALModel: m, OSV: correlate.SourceStatus{Available: true}, OVAL: correlate.SourceStatus{Available: true}})
 			if len(r.Findings) != 1 {
 				t.Fatalf("findings: %+v", r.Findings)

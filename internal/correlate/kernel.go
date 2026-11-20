@@ -2,9 +2,7 @@ package correlate
 
 import (
 	"fmt"
-	"github.com/jotadcc/hfai/internal/dpkg"
 	"github.com/jotadcc/hfai/internal/inventory"
-	"github.com/jotadcc/hfai/internal/system"
 	"strings"
 )
 
@@ -60,17 +58,9 @@ func annotateRunningKernel(f *Finding, inv inventory.Inventory, _ FeedSet) {
 func rebootRequired(f *Finding, inv inventory.Inventory) *bool {
 	switch f.Exposure {
 	case VulnerableFixAvailable:
-		// A fix exists. Determine whether a newer installed kernel already
-		// carries it (reboot pending) or not. With both a source fixed version
-		// and a kernel fix ABI, the installed kernel must reach both.
-		var parts []*bool
-		if f.FixedVersion != "" {
-			parts = append(parts, rebootRequiredForVersion(f.FixedVersion, inv))
-		}
-		if f.FixedKernelABI != "" {
-			parts = append(parts, rebootRequiredForABI(inv.Kernel, inv.Arch, f.FixedKernelABI))
-		}
-		return allOf(parts)
+		// A fix exists. Determine whether the kernel that boots next already
+		// carries it (reboot pending) or not.
+		return rebootRequiredForFix(f.fixTarget(), inv)
 	case VulnerableNoFix, VulnerableDeferred, IgnoredNoFix, Pending:
 		// No installed fix to reboot into.
 		b := false
@@ -84,83 +74,98 @@ func rebootRequired(f *Finding, inv inventory.Inventory) *bool {
 	}
 }
 
-// rebootRequiredForVersion reports whether the newest installed kernel image
-// of the running kernel's source package reaches fixedVersion; nil when that
-// cannot be determined.
-func rebootRequiredForVersion(fixedVersion string, inv inventory.Inventory) *bool {
-	newest := newestInstalledSourceVersion(inv.Packages, inv.Kernel.ResolvedSourcePackage)
-	if newest == "" {
-		return nil
-	}
-	cmp, err := compareVersions(newest, fixedVersion)
-	if err != nil {
-		return nil
-	}
-	b := cmp >= 0
-	return &b
+// bootImage is the installed kernel image a reboot would move to: the newest
+// linux-image-* (signed or unsigned) of the running flavor for the host
+// architecture.
+type bootImage struct {
+	abi, sourceVersion string
 }
 
-// allOf combines independent reboot checks: false if any is false, nil if
-// none is false but any is undetermined (or there are none), else true.
-func allOf(parts []*bool) *bool {
-	if len(parts) == 0 {
-		return nil
+// newestBootImage picks that image from the inventory. ok is false when the
+// running release, an image of that flavor, or the ordering between images
+// cannot be established.
+func newestBootImage(inv inventory.Inventory) (bootImage, bool) {
+	_, runFlavor, ok := splitKernelRelease(inv.Kernel.Running)
+	if !ok {
+		return bootImage{}, false
 	}
-	undetermined := false
-	for _, p := range parts {
-		if p == nil {
-			undetermined = true
+	var best bootImage
+	found := false
+	for _, p := range inv.Packages {
+		name, pkgArch, qualified := strings.Cut(p.BinaryPackage, ":")
+		if qualified && (inv.Arch == "" || pkgArch != inv.Arch) {
+			continue // another architecture's image cannot boot here
+		}
+		rel := strings.TrimPrefix(name, "linux-image-")
+		if rel == name {
 			continue
 		}
-		if !*p {
-			b := false
-			return &b
+		rel = strings.TrimPrefix(rel, "unsigned-")
+		abi, flavor, ok := splitKernelRelease(rel)
+		if !ok || flavor != runFlavor {
+			continue
+		}
+		img := bootImage{abi: abi, sourceVersion: p.SourceVersion}
+		if !found {
+			best, found = img, true
+			continue
+		}
+		cmp, err := compareVersions(img.abi, best.abi)
+		if err != nil {
+			return bootImage{}, false
+		}
+		if cmp == 0 {
+			if cmp, err = compareVersions(img.sourceVersion, best.sourceVersion); err != nil {
+				return bootImage{}, false
+			}
+		}
+		if cmp > 0 {
+			best = img
 		}
 	}
-	if undetermined {
-		return nil
-	}
-	b := true
-	return &b
+	return best, found
 }
 
-// rebootRequiredForABI decides reboot-required for a running-kernel finding
-// whose fix is known only as an OVAL ABI threshold (e.g. "0:6.8.0-149"). It
-// is true when the newest installed kernel image is the running kernel's
-// flavor and its ABI reaches the threshold; false when it does not. It
-// returns nil whenever that cannot be established: no newest image recorded,
-// an unparsable image name or threshold, a different flavor (the threshold
-// was evaluated for the running flavor only), or an image qualified with an
-// architecture other than the host's (it could not boot here).
-func rebootRequiredForABI(k system.KernelInfo, hostArch, fixABI string) *bool {
-	runABI, runFlavor, ok := splitKernelRelease(k.Running)
+// rebootRequiredForFix reports whether the image a reboot would move to
+// (newestBootImage) satisfies every piece of fix evidence: its source version
+// reaches the fixed version and its ABI reaches the kernel fix ABI, whichever
+// are set. One concrete image must satisfy all of them. It is nil when the
+// target is empty or unresolved, the image cannot be determined or compared,
+// or the running kernel already meets the ABI (inconsistent with an exposed
+// finding).
+func rebootRequiredForFix(t fixTarget, inv inventory.Inventory) *bool {
+	if t.unresolved || t.empty() {
+		return nil
+	}
+	if t.kernelABI != "" {
+		runABI, ok := kernelABI(inv.Kernel.Running)
+		if !ok {
+			return nil
+		}
+		if cmp, err := compareVersions(runABI, t.kernelABI); err != nil || cmp >= 0 {
+			return nil
+		}
+	}
+	img, ok := newestBootImage(inv)
 	if !ok {
 		return nil
 	}
-	name, pkgArch, qualified := strings.Cut(k.InstalledNewestBinaryPackage, ":")
-	if qualified && (hostArch == "" || pkgArch != hostArch) {
-		return nil
+	meets := true
+	if t.version != "" {
+		cmp, err := compareVersions(img.sourceVersion, t.version)
+		if err != nil {
+			return nil
+		}
+		meets = meets && cmp >= 0
 	}
-	rel := strings.TrimPrefix(name, "linux-image-")
-	if rel == name {
-		return nil
+	if t.kernelABI != "" {
+		cmp, err := compareVersions(img.abi, t.kernelABI)
+		if err != nil {
+			return nil
+		}
+		meets = meets && cmp >= 0
 	}
-	rel = strings.TrimPrefix(rel, "unsigned-")
-	newABI, newFlavor, ok := splitKernelRelease(rel)
-	if !ok || newFlavor != runFlavor {
-		return nil
-	}
-	if cmp, err := compareVersions(runABI, fixABI); err != nil || cmp >= 0 {
-		// The running kernel already meets the threshold (inconsistent with an
-		// exposed finding) or cannot be compared: do not guess.
-		return nil
-	}
-	cmp, err := compareVersions(newABI, fixABI)
-	if err != nil {
-		return nil
-	}
-	b := cmp >= 0
-	return &b
+	return &meets
 }
 
 // splitKernelRelease splits a kernel release such as "6.8.0-149-generic" into
@@ -172,32 +177,6 @@ func splitKernelRelease(rel string) (abi, flavor string, ok bool) {
 		return "", "", false
 	}
 	return abi, rel[len(abi)+1:], true
-}
-
-// newestInstalledSourceVersion returns the highest validly-comparable source
-// version installed for srcPackage, or "" if none.
-func newestInstalledSourceVersion(pkgs []dpkg.ResolvedPackage, srcPackage string) string {
-	newest := ""
-	for _, p := range pkgs {
-		if !strings.HasPrefix(p.BinaryPackage, "linux-image-") || p.SourcePackage != srcPackage {
-			continue
-		}
-		if p.SourceVersion == "" || validateDebianVersion(p.SourceVersion) != nil {
-			return ""
-		}
-		if newest == "" {
-			newest = p.SourceVersion
-			continue
-		}
-		cmp, err := compareVersions(p.SourceVersion, newest)
-		if err != nil {
-			return ""
-		}
-		if cmp > 0 {
-			newest = p.SourceVersion
-		}
-	}
-	return newest
 }
 
 func livepatchDetail(applied *bool) string {
