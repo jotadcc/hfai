@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -120,6 +121,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 				}
 				i++
 				v = args[i]
+				// The separate form must not swallow the next flag as a path.
+				// The --output=... form still allows any non-empty value.
+				if strings.HasPrefix(v, "-") {
+					usage(stderr)
+					return 1
+				}
 			}
 			if v == "" {
 				usage(stderr)
@@ -188,46 +195,82 @@ func scan(stdout, stderr io.Writer, recent time.Duration, recentLabel string) in
 }
 
 // share renders a PNG card from the most recent persisted scan. It re-scans
-// only when no scan exists, when the stored scan is corrupt, or when --rescan
-// is given; otherwise it reads the card entirely from disk with no pipeline
-// call. An unavailable result still writes a card, then exits 3 like scan;
+// only when no scan exists, when the stored scan is corrupt (unreadable,
+// internally insane, dated in the future, or failing card validation), or when
+// --rescan is given; otherwise it reads the card entirely from disk with no
+// pipeline call. A scan older than 24h still renders, with a staleness warning
+// on stderr. An unavailable result still writes a card, then exits 3 like scan;
 // card-building and write errors exit 4.
 func shareCard(stdout, stderr io.Writer, rescan bool, output string) int {
 	if output == "" {
 		output = "hfai-card.png"
 	}
-	sc, err := scanstore.Load()
-	needScan := rescan
-	switch {
-	case errors.Is(err, scanstore.ErrNoScan):
-		needScan = true
-	case errors.Is(err, scanstore.ErrCorrupt):
-		fmt.Fprintf(stderr, "stored scan is unreadable (%v); running a fresh scan\n", err)
-		needScan = true
-	case err != nil:
-		fmt.Fprintf(stderr, "share: %v\n", err)
-		return 4
+	var card share.Card
+	haveCard := false
+	// --rescan must not touch the store at all: a broken state directory must
+	// never block a fresh scan.
+	if !rescan {
+		sc, err := scanstore.Load()
+		switch {
+		case errors.Is(err, scanstore.ErrNoScan):
+			// No saved scan: fall through to a fresh scan.
+		case errors.Is(err, scanstore.ErrCorrupt):
+			fmt.Fprintf(stderr, "stored scan is unreadable (%v); running a fresh scan\n", err)
+		case err != nil:
+			fmt.Fprintf(stderr, "share: %v\n", err)
+			return 4
+		default:
+			if c, ok := storedCard(sc, stderr); ok {
+				card, haveCard = c, true
+			}
+		}
 	}
-	if needScan {
+	if !haveCard {
 		// Use the in-memory Scan: a save warning must not stop the card, and
 		// reloading would miss a result that failed to persist.
 		_, _, freshScan, code := runScan(stderr)
 		if code >= 0 {
 			return code
 		}
-		sc = freshScan
+		c, err := buildCard(freshScan)
+		if err != nil {
+			fmt.Fprintf(stderr, "share: %v\n", err)
+			return 4
+		}
+		card = c
 	}
 
+	scanPath, _ := scanstore.Path()
+	if err := safeOutputTarget(output, scanPath); err != nil {
+		fmt.Fprintf(stderr, "%v\n", err)
+		return 4
+	}
+	if err := share.WriteFile(output, card); err != nil {
+		fmt.Fprintf(stderr, "share: %v\n", err)
+		return 4
+	}
+	if _, err := fmt.Fprintf(stdout, "Wrote share card to %s\n", output); err != nil {
+		fmt.Fprintf(stderr, "share: write output: %v\n", err)
+		return 4
+	}
+	if card.Unavailable {
+		return 3
+	}
+	return 0
+}
+
+// buildCard assembles and validates the share card from a scan. Feed freshness
+// is not re-evaluated here: the card reports the scan's date and the confidence
+// as of that scan.
+func buildCard(sc scanstore.Scan) (share.Card, error) {
 	result := sc.Result
 	createdAt, err := time.Parse(time.RFC3339, sc.RunAt)
 	if err != nil {
-		fmt.Fprintf(stderr, "share: invalid scan timestamp %q: %v\n", sc.RunAt, err)
-		return 4
+		return share.Card{}, fmt.Errorf("invalid scan timestamp %q: %v", sc.RunAt, err)
 	}
 	verdict, err := share.VerdictFor(result.Level, result.Unavailable)
 	if err != nil {
-		fmt.Fprintf(stderr, "share: %v\n", err)
-		return 4
+		return share.Card{}, err
 	}
 	card := share.Card{
 		Score:       result.Score,
@@ -239,15 +282,99 @@ func shareCard(stdout, stderr io.Writer, rescan bool, output string) int {
 		HFAIVersion: sc.HFAIVersion,
 		CreatedAt:   createdAt,
 	}
-	if err := share.WriteFile(output, card); err != nil {
-		fmt.Fprintf(stderr, "share: %v\n", err)
-		return 4
+	if err := card.Validate(); err != nil {
+		return share.Card{}, err
 	}
-	fmt.Fprintf(stdout, "Wrote share card to %s\n", output)
-	if result.Unavailable {
-		return 3
+	return card, nil
+}
+
+// storedCard decides whether a loaded scan can be rendered as-is. A scan dated
+// more than 5 minutes in the future, or one whose card fails validation, is
+// treated as corrupt: a message is printed and a fresh scan is run instead. A
+// scan older than 24h still renders, with a staleness warning. Freshness of the
+// feeds is not re-checked — the card shows the confidence as of that scan.
+func storedCard(sc scanstore.Scan, stderr io.Writer) (share.Card, bool) {
+	createdAt, err := time.Parse(time.RFC3339, sc.RunAt)
+	if err != nil {
+		fmt.Fprintf(stderr, "stored scan has an invalid timestamp (%v); running a fresh scan\n", err)
+		return share.Card{}, false
 	}
-	return 0
+	nowUTC := now().UTC()
+	if createdAt.After(nowUTC.Add(5 * time.Minute)) {
+		fmt.Fprintf(stderr, "stored scan is dated in the future; running a fresh scan\n")
+		return share.Card{}, false
+	}
+	card, err := buildCard(sc)
+	if err != nil {
+		fmt.Fprintf(stderr, "stored scan is invalid (%v); running a fresh scan\n", err)
+		return share.Card{}, false
+	}
+	if nowUTC.Sub(createdAt) > 24*time.Hour {
+		fmt.Fprintf(stderr, "saved scan is from %s UTC; run hfai share --rescan for a fresh one\n", createdAt.UTC().Format("2006-01-02"))
+	}
+	return card, true
+}
+
+// pngSignature is the 8-byte PNG magic number.
+var pngSignature = [8]byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A}
+
+// safeOutputTarget refuses to write the card over anything that is not a new
+// file or an existing PNG (a previous card). It rejects a directory, a symlink,
+// any other non-regular file, the saved scan (by same-file identity or by
+// cleaned absolute path), and any existing regular file that does not begin
+// with the PNG signature. All messages start with "share:" so the caller can
+// print them verbatim and exit 4.
+func safeOutputTarget(output, scanPath string) error {
+	absOut, err := filepath.Abs(output)
+	if err != nil {
+		return fmt.Errorf("share: resolve output path %q: %v", output, err)
+	}
+	if scanPath != "" {
+		if absScan, err := filepath.Abs(scanPath); err == nil && absScan == absOut {
+			return fmt.Errorf("share: refusing to overwrite the saved scan at %s", output)
+		}
+	}
+	fi, err := os.Lstat(output)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil // a new file is fine
+		}
+		return fmt.Errorf("share: inspect output path %q: %v", output, err)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("share: refusing to overwrite symlink %s", output)
+	}
+	if fi.IsDir() {
+		return fmt.Errorf("share: output path %s is a directory", output)
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("share: output path %s is not a regular file", output)
+	}
+	if scanPath != "" {
+		if scanInfo, err := os.Stat(scanPath); err == nil && os.SameFile(fi, scanInfo) {
+			return fmt.Errorf("share: refusing to overwrite the saved scan at %s", output)
+		}
+	}
+	return requirePNGFile(output)
+}
+
+// requirePNGFile accepts an existing regular file only when its first 8 bytes
+// are the PNG signature.
+func requirePNGFile(output string) error {
+	f, err := os.Open(output)
+	if err != nil {
+		return fmt.Errorf("share: open output path %q: %v", output, err)
+	}
+	defer f.Close()
+	var sig [8]byte
+	n, err := io.ReadFull(f, sig[:])
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("share: read output path %q: %v", output, err)
+	}
+	if n < len(sig) || sig != pngSignature {
+		return fmt.Errorf("share: refusing to overwrite non-PNG file %s", output)
+	}
+	return nil
 }
 
 // useColor follows NO_COLOR (any non-empty value disables color) and only

@@ -58,10 +58,13 @@ package allowed to import all of them.
 ```
 
 `hfai scan` runs the full left-to-right path and persists a `Scan` record
-(see §Shared types). `hfai` (no subcommand) is equivalent to `hfai scan`
-followed by rendering the terminal summary. `hfai share` reads the most
-recent persisted `Scan` (re-scanning only if none exists or `--rescan` is
-passed — exact flag TBD in Issue #10) and renders the PNG.
+(see §Shared types and §Share card and persistence). `hfai` (no subcommand)
+is equivalent to `hfai scan` followed by rendering the terminal summary.
+`hfai share` reads the most recent persisted `Scan` and renders the PNG,
+re-scanning only when no scan exists, when the stored scan is corrupt
+(unreadable, internally insane, dated in the future, or failing card
+validation), or when `--rescan` is passed. Flags: `--rescan` and
+`-o`/`--output PATH` (default `./hfai-card.png`).
 
 ## Shared types (contract to freeze)
 
@@ -160,12 +163,17 @@ type ScoreResult struct {
     Findings   []Finding
 }
 
+// Scan as implemented in internal/scanstore (#10) is deliberately card-sized
+// and narrower than this original sketch: it stores no Inventory, and the score
+// Result it carries has Explain, Components and Actions stripped (those are the
+// only fields that hold package names and CVE ids). Feed freshness and coverage
+// are not stored separately; they survive only as the Result's derived
+// Confidence, Notes and Gaps. See §Share card and persistence.
 type Scan struct {
-    RunAt         string // RFC3339, stamped by caller
-    Inventory     Inventory
-    Result        ScoreResult
-    FeedFreshness []FeedFreshness
-    Coverage      []CoverageGap // non-empty => a primary feed left some package's exposure unassessed; see §UNKNOWN and error handling
+    SchemaVersion int    // on-disk format version; Load rejects any other value
+    RunAt         string // RFC3339, UTC, stamped by caller
+    HFAIVersion   string
+    Result        ScoreResult // card-sized: no Explain/Components/Actions
 }
 
 type FeedFreshness struct {
@@ -275,6 +283,38 @@ is confirmed.
   | 2 | System/inventory detection failed (can't read dpkg state) |
   | 3 | Assessment unavailable (no feed source and no usable cache) |
   | 4 | Unexpected internal error |
+
+  These are implemented as-is by `hfai scan` and `hfai share` (#9, #10).
+  `hfai share` exits 4 on a card-build or write error and, like `scan`,
+  exits 3 when the assessment is unavailable (the card is still written).
+
+## Share card and persistence (#10)
+
+Implemented in `internal/scanstore` and `cmd/hfai`.
+
+- **Store.** The most recent scan is written to `$XDG_STATE_HOME/hfai/scan.json`
+  (falling back to `~/.local/state/hfai`): a 0700 directory with a single 0600
+  file, written atomically (temp file + rename), schema-versioned, capped at
+  8 MiB on both read and write. The record is card-sized (see the `Scan` note in
+  §Shared types): no `Inventory`, and `Result.Explain`/`Components`/`Actions`
+  are stripped before writing, since those are the only fields that carry
+  package names and CVE ids.
+- **Directory and file safety.** `Save` never follows a symlink in place of the
+  state directory and tightens a too-wide directory back to 0700. `Load` rejects
+  a symlink or non-regular file (FIFO, device, directory) in place of the scan
+  without opening it, and validates the parsed record (RunAt is RFC3339;
+  level/score/confidence/counts are in range; version is non-empty) before
+  returning it; anything else is reported corrupt so share re-scans.
+- **Overwrite safety.** `hfai share -o PATH` refuses (exit 4, message starting
+  `share:`) to write over a directory, a symlink, any non-regular file, the
+  saved scan (by same-file identity or cleaned absolute path), or an existing
+  regular file that is not a PNG (8-byte signature). Overwriting a previous card
+  (a PNG) is allowed.
+- **Staleness.** Feed freshness is not re-evaluated at share time: the card
+  shows the scan's date and the confidence as of that scan. A stored scan dated
+  more than 5 minutes in the future is treated as corrupt and re-scanned; one
+  older than 24h still renders, with a staleness warning on stderr. `--rescan`
+  never reads the store, so a broken state directory cannot block a fresh scan.
 
 ## Performance targets
 

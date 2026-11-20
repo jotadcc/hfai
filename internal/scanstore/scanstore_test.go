@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/jotadcc/hfai/internal/score"
@@ -163,6 +164,158 @@ func TestLoadOversize(t *testing.T) {
 	if _, err := Load(); !errors.Is(err, ErrCorrupt) {
 		t.Fatalf("err = %v, want ErrCorrupt", err)
 	}
+}
+
+// Save persists a card-sized record: Explain, Components and Actions are
+// dropped (they carry package names and CVE ids), while the rest round-trips.
+// The synthetic package/CVE strings must appear nowhere in the file.
+func TestSaveStripsPerCVEDetail(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	const pkg, cve = "zzsynthpkgdistinct", "CVE-ZZSYNTH-4242"
+	in := sampleScan()
+	in.Result.Explain = score.Explain{Contributions: []score.Contribution{{CVE: cve, Component: pkg}}, Final: 62}
+	in.Result.Components = []score.Component{{Name: pkg, Findings: 1, Highest: 10}}
+	in.Result.Actions = []score.Action{{Component: pkg, Status: "needed", CVEs: 1, Findings: 1}}
+	if err := Save(in); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := sampleScan() // the card-sized fields, with the detail emptied
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("round-trip mismatch:\n got %+v\nwant %+v", got, want)
+	}
+	data, err := os.ReadFile(filepath.Join(mustDir(t), fileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{pkg, cve} {
+		if strings.Contains(string(data), s) {
+			t.Fatalf("stored file leaks %q:\n%s", s, data)
+		}
+	}
+}
+
+// Save refuses to follow a symlink in place of the state directory.
+func TestSaveRejectsSymlinkDir(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", base)
+	target := filepath.Join(t.TempDir(), "real")
+	if err := os.MkdirAll(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(base, "hfai")); err != nil {
+		t.Fatal(err)
+	}
+	if err := Save(sampleScan()); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("err = %v, want a symlink refusal", err)
+	}
+	// Nothing was written through the symlink.
+	if _, err := os.Stat(filepath.Join(target, fileName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("wrote through the symlink: %v", err)
+	}
+}
+
+// Save tightens a state directory that already exists with wide permissions.
+func TestSaveTightensWideDir(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", base)
+	dir := filepath.Join(base, "hfai")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o777); err != nil { // beat umask
+		t.Fatal(err)
+	}
+	if err := Save(sampleScan()); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o700 {
+		t.Fatalf("dir mode = %o, want 700", fi.Mode().Perm())
+	}
+}
+
+// Load treats a FIFO (or any non-regular file) in place of the scan as corrupt
+// without opening it.
+func TestLoadRejectsFIFO(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	dir := mustDir(t)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(dir, fileName), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("err = %v, want ErrCorrupt", err)
+	}
+}
+
+// Load treats a symlink in place of the scan as corrupt without following it.
+func TestLoadRejectsSymlink(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	dir := mustDir(t)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	real := filepath.Join(dir, "real.json")
+	if err := os.WriteFile(real, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, filepath.Join(dir, fileName)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("err = %v, want ErrCorrupt", err)
+	}
+}
+
+// Load rejects a parsed-but-insane record (item 6): bad timestamp, level,
+// score, confidence, count or an empty version.
+func TestLoadRejectsInsaneRecord(t *testing.T) {
+	cases := map[string]string{
+		"bad run_at":     `{"schema_version":1,"run_at":"not-a-date","hfai_version":"dev","result":{"level":"LOW","score":10,"confidence":"HIGH"}}`,
+		"empty version":  `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"","result":{"level":"LOW","score":10,"confidence":"HIGH"}}`,
+		"bad level":      `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"SEVERE","score":10,"confidence":"HIGH"}}`,
+		"empty level":    `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"","score":10,"confidence":"HIGH"}}`,
+		"score high":     `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"LOW","score":101,"confidence":"HIGH"}}`,
+		"score negative": `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"LOW","score":-1,"confidence":"HIGH"}}`,
+		"bad confidence": `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"LOW","score":10,"confidence":"MAYBE"}}`,
+		"negative count": `{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"LOW","score":10,"confidence":"HIGH","counts":{"critical":-1}}}`,
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			writeFile(t, []byte(body))
+			if _, err := Load(); !errors.Is(err, ErrCorrupt) {
+				t.Fatalf("err = %v, want ErrCorrupt", err)
+			}
+		})
+	}
+}
+
+// An unavailable result with an empty level is valid (score is NoScore).
+func TestLoadAcceptsUnavailable(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	writeFile(t, []byte(`{"schema_version":1,"run_at":"2026-11-20T12:00:00Z","hfai_version":"dev","result":{"level":"","score":-1,"unavailable":true,"confidence":"LOW"}}`))
+	if _, err := Load(); err != nil {
+		t.Fatalf("unexpected err = %v", err)
+	}
+}
+
+func mustDir(t *testing.T) string {
+	t.Helper()
+	dir, err := Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
 
 // Saving over an existing scan leaves a valid, loadable file.
