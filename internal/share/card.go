@@ -14,12 +14,18 @@ const (
 	Width  = 1080
 	Height = 1350
 )
+
+// Card-only verdicts. They are deliberately shorter than the terminal
+// verdicts in internal/score (which refer to the findings printed below the
+// score): the card has no findings list, so each line stands on its own and
+// fits one or two lines of the banner at 36px. None name a direction such as
+// "below", and all are clean.
 const (
-	verdictLow         = "Low band for this scan — not a clean bill of health. Skim the findings below, especially anything still unresolved."
-	verdictModerate    = "Nothing's on fire, but the findings below are worth a look before they compound."
-	verdictHigh        = "There's a real gap between you and 'fine.' Worth reading the findings below today."
-	verdictCritical    = "This one doesn't wait for a quiet weekend — start with the findings below."
-	verdictUnavailable = "HFAI couldn't get a clear picture this time — that's not good news, it's no news. Check your network and cache and try again."
+	verdictLow         = "Low band, but not a clean bill of health. Review anything still unresolved."
+	verdictModerate    = "Nothing's on fire, but it's worth a look before these findings compound."
+	verdictHigh        = "There's a real gap between you and 'fine.' Worth a read today."
+	verdictCritical    = "This one doesn't wait for a quiet weekend. Start now."
+	verdictUnavailable = "Couldn't get a clear picture this time — not good news, just no news. Check your network and cache."
 )
 
 type SeverityCounts struct{ Critical, High, Medium int }
