@@ -1,8 +1,24 @@
-# Handoff: correlation branch (`feat/correlation`)
+# Handoff
 
-Status as of 2026-11-19 (updated after the kernel fix ABI and review follow-ups). Draft work for #6 (feed retrieval and cache) and #7 (state engine).
+Status as of 2026-11-20. #6 and #7 (correlation) are merged (PR #22). #8 (scoring) is on `feat/scoring`; see §Scoring below.
 
-## Branch state
+## Scoring (`feat/scoring`, #8)
+
+- `internal/score` implements `docs/scoring.md` exactly (bases, multipliers, cap, rank weights, tail, KEV floor, levels, confidence). `docs/scoring.md` is unchanged. Where it leaves a detail open, the implementation does this:
+  - Unit of scoring: findings grouped per (CVE, component), keeping the reading with the most points; on a tie the `UNKNOWN` reading wins. A kernel's unsigned source, signed image and metapackage are one component (`linux`, `linux-signed`, `linux-meta` → `linux`; `linux-signed-hwe-6.14` → `linux-hwe-6.14`). The same CVE in two unrelated packages counts in each.
+  - An exposure state outside the seven known values counts as `UNKNOWN`.
+  - `resolved_ratio` is computed over every finding checked (each correlation finding), not over the groups. A primary feed with no freshness record, or one with an empty fetch time, is not confirmed (Confidence at most `MEDIUM`).
+  - Exact integer arithmetic (percent multipliers and weights); step 5 rounds half up. Priorities match case-insensitively; an unrecognized priority, or a CVSS below 0.1 or above 10.0, counts as unavailable.
+  - Unavailable: `Score` is `-1` (`NoScore`), never `0`; the explanation is marked partial and has no final score.
+  - Counts for the share card: unique non-clean CVEs by tier (priority, else CVSS band), `UNKNOWN` included.
+- Output: score, level, verdict, confidence, gaps, freshness notes, counts for the share card, a full explanation of every contribution, a per-component summary, and remediation actions grouped per component and fix target (one kernel update covering N CVEs is one action).
+- Verdict strings match `internal/share`; a test keeps them in sync, and another checks every output string against the denylist.
+- **Weights proposal pending approval.** On the real cloud-image inventory the spec gives 100 / CRITICAL for every scenario, even a fully updated host, because Canonical lists thousands of no-fix findings. The numbers are in the PR description. No weight was changed.
+- Not wired into `hfai scan` yet (#9).
+
+# Correlation (merged, PR #22)
+
+## Branch state (at merge)
 
 - Based on `main` at f68aed6 (after the CLI base merge). It uses `internal/inventory`, `internal/system` and `internal/dpkg` types directly.
 - New packages: `internal/cache`, `internal/feeds`, `internal/correlate`. Fixtures are in `testdata/feeds/`, and the measurement helper is in `hack/oval-measure/`.
