@@ -302,9 +302,16 @@ Implemented in `internal/scanstore` and `cmd/hfai`.
 - **Directory and file safety.** `Save` never follows a symlink in place of the
   state directory and tightens a too-wide directory back to 0700. `Load` rejects
   a symlink or non-regular file (FIFO, device, directory) in place of the scan
-  without opening it, and validates the parsed record (RunAt is RFC3339;
-  level/score/confidence/counts are in range; version is non-empty) before
-  returning it; anything else is reported corrupt so share re-scans.
+  without opening it, and validates the parsed record before returning it;
+  anything else is reported corrupt so share re-scans. Validation rejects
+  trailing data after the JSON value, any field the schema always emits that is
+  absent or null (top level `schema_version`, `run_at`, `hfai_version`,
+  `result`; in `result` `score`, `verdict`, `confidence`, `unavailable`,
+  `resolved`, `checked`, `counts`; in `counts` `critical`, `high`, `medium` —
+  `level` stays optional only when `unavailable` is true), and a record that is
+  present but out of range (RunAt is RFC3339; level/score/confidence/counts are
+  in range; version is non-empty). Requiring the fields stops a truncated or
+  hand-edited file from reading as zero values and rendering a zero-risk card.
 - **Overwrite safety.** `hfai share -o PATH` refuses (exit 4, message starting
   `share:`) to write over a directory, a symlink, any non-regular file, the
   saved scan (by same-file identity or cleaned absolute path), or an existing
@@ -348,6 +355,17 @@ Implemented in `internal/scanstore` and `cmd/hfai`.
   non-identifying OS version is left off), installed package names or
   versions, or any other host inventory data. Issue #10's acceptance criteria must
   include a test asserting the renderer output contains none of these.
+- **`hfai share` writes only the PNG.** From a stored scan, the only file
+  `hfai share` writes is the card at the `-o`/`--output` path (default
+  `./hfai-card.png`). Replacing an existing PNG at that path is **intended**:
+  regenerating a card overwrites the previous card. A non-PNG file, a
+  non-regular file (directory, symlink, FIFO, device) or the saved scan at that
+  path is refused (exit 4) rather than overwritten — see §Share card and
+  persistence. When `hfai share` has to scan instead (no stored scan,
+  `--rescan`, or a corrupt store) it runs the same pipeline as `hfai scan`,
+  which keeps its feed cache under the XDG cache dir (§Offline cache: refresh
+  and staleness) and persists the scan it produced. Those cache and state
+  writes are existing `scan` behaviour, not a `share`-specific side effect.
 
 ## Packaging: GoReleaser + nfpm
 
