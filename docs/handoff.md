@@ -47,6 +47,10 @@ Status as of 2026-11-19 (updated after the kernel fix ABI and review follow-ups)
   - `REQUIRES_PRO` requires a Pro/ESM advisory with a fixed version; an open Pro range is not evidence of a gated fix.
   - The subtest that claimed `AVAILABLE_APT` was renamed to `NO_VERIFIED_PATH`. `AVAILABLE_APT` stays unreachable until host `apt-cache policy` evidence is wired in at the CLI layer (#9).
 
+## Review status
+
+The kernel fix ABI work and the code from the previous pass (`kernel_component.go`, `build.go`, the OSV report APIs) went through independent review rounds until both reviewers returned OK with no open MAJOR. The remaining items are listed below.
+
 ## Open review findings
 
 1. **MINOR:** `highestFixedVersion` in `internal/feeds/osv.go` takes the highest `fixed` event across all ranges (and falls back to the first fixed string when none parses). For a version in the first of two disjoint ranges, `FixedVersion` and the remediation check can point at the second range's fix. Classification is not affected (`classifyOSVRanges` evaluates each range). It needs the range that contains the installed version.
