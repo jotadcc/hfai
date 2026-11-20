@@ -1,8 +1,18 @@
-# Handoff: correlation branch (`feat/correlation`)
+# Handoff
 
-Status as of 2026-11-19 (updated after the kernel fix ABI and review follow-ups). Draft work for #6 (feed retrieval and cache) and #7 (state engine).
+Status as of 2026-11-20. #6 and #7 (correlation) are merged (PR #22). #8 (scoring) is on `feat/scoring`; see §Scoring below.
 
-## Branch state
+## Scoring (`feat/scoring`, #8)
+
+- `internal/score` implements `docs/scoring.md` exactly (bases, multipliers, cap, rank weights, tail, KEV floor, levels, confidence). Details the spec left open are written down in `docs/scoring.md` §Implementation notes.
+- Output: score, level, verdict, confidence, gaps, freshness notes, counts for the share card, a full explanation of every contribution, a per-component summary, and remediation actions grouped per component and fix target (one kernel update covering N CVEs is one action).
+- Verdict strings match `internal/share`; a test keeps them in sync, and another checks every output string against the denylist.
+- **Weights proposal pending approval.** On the real cloud-image inventory the spec gives 100 / CRITICAL for every scenario, even a fully updated host, because Canonical lists thousands of no-fix findings. The numbers are in the PR description. No weight was changed.
+- Not wired into `hfai scan` yet (#9).
+
+# Correlation (merged, PR #22)
+
+## Branch state (at merge)
 
 - Based on `main` at f68aed6 (after the CLI base merge). It uses `internal/inventory`, `internal/system` and `internal/dpkg` types directly.
 - New packages: `internal/cache`, `internal/feeds`, `internal/correlate`. Fixtures are in `testdata/feeds/`, and the measurement helper is in `hack/oval-measure/`.
