@@ -511,34 +511,46 @@ func (m *OVALModel) kernelOnly(n *OVALNode) bool {
 type kernelFixResult uint8
 
 const (
-	kernelFixNone        kernelFixResult = iota // no published threshold clears the definition
-	kernelFixFound                              // abi clears the definition for it and every later ABI
-	kernelFixUnresolved                         // a fixed-kernel threshold applies, but the ABI that clears this host could not be resolved
-	kernelFixUnsupported                        // the definition is outside the supported shape; fix availability is unknown
+	kernelFixNone        kernelFixResult = iota // no published threshold clears the definition in the running series
+	kernelFixFound                              // abi clears the definition for it and every later ABI of the series
+	kernelFixUnsupported                        // outside the supported shape; fix availability is unknown
 )
 
 // unameReleaseGrammar is the only os_release pattern shape kernelFixABI
-// reasons about: a literal upstream version, "\-\d+" in the ABI position
-// and a flavor part starting with a literal dash, e.g.
-// `6\.8\.0\-\d+(\-generic|\-generic\-64k)`. Every os_release pattern in
-// the noble feed has this shape. Its truth cannot change with the ABI, which
-// is what makes re-evaluating at the thresholds exhaustive.
-var unameReleaseGrammar = regexp.MustCompile(`^\^?[0-9]+(?:\\\.[0-9]+)*\\-\\d\+(?:\(\\-|\\-)`)
+// reasons about, matched as a whole: a literal upstream version, "\-\d+" in
+// the ABI position and one group of literal "\-flavor" alternatives, e.g.
+// `6\.8\.0\-\d+(\-generic|\-generic\-64k)`. All 60 os_release patterns in
+// the noble feed have this shape. Its truth cannot change with the ABI within
+// a series, which is what makes re-evaluating at the thresholds exhaustive.
+var unameReleaseGrammar = regexp.MustCompile(`^\^?[0-9]+(?:\\\.[0-9]+)*\\-\\d\+\(\\-[a-z0-9]+(?:\\-[a-z0-9]+)*(?:\|\\-[a-z0-9]+(?:\\-[a-z0-9]+)*)*\)\$?$`)
+
+// kernelABICapture is the only local_variable capture the fix analysis
+// accepts: the noble feed's "kernel version in evr format" variable (with
+// literal "0:"), which captures exactly the upstream+ABI of os_release.
+const kernelABICapture = `^([\d|\.]+-\d+)[-|\w]+$`
 
 // kernelFixABI finds the ABI threshold (e.g. "0:6.8.0-149") from which a
-// kernel definition that is true for this host stays false.
+// kernel definition that is true for this host stays false, within the
+// running kernel's upstream series (6.8.0 for 6.8.0-147-generic). A fix is
+// only claimed inside that series: thresholds for other series (HWE kernels
+// such as 6.14.0) never apply to it.
 //
 // Supported shape (everything else is kernelFixUnsupported): AND/OR of uname
 // tests whose os_release patterns follow unameReleaseGrammar, machine_class
-// fields, and "less than" variable tests whose local variable captures the
-// uname ABI with literal "0:"; no negation. In that shape every ABI-dependent
-// test is a "less than" comparison, so the definition's truth only changes at
-// one of its thresholds. A candidate threshold T (from a variable test on a
-// branch that is true now) is accepted only if the definition, re-evaluated
-// with the running release moved to T and to every higher threshold (same
-// flavor, same architecture), is false at all of them; the lowest accepted
-// candidate wins.
+// fields, and "less than" variable tests with an epoch-0 ABI threshold over
+// the kernelABICapture variable; no negation. Within a series every
+// ABI-dependent test is then a "less than" comparison, so the definition's
+// truth only changes at one of the series' thresholds. A candidate threshold
+// T (from a variable test on a branch that is true now) is accepted only if
+// the definition, re-evaluated with the running release moved to T and to
+// every higher threshold of the series (same flavor, same architecture), is
+// false at all of them; the lowest accepted candidate wins.
 func (m *OVALModel) kernelFixABI(root *OVALNode, inv inventory.Inventory) (string, kernelFixResult) {
+	runABI, flavor, ok := splitKernelRelease(inv.Kernel.Running)
+	if !ok {
+		return "", kernelFixUnsupported
+	}
+	series := kernelSeries(runABI)
 	var all, live []string
 	unsupported := false
 	var collect func(n *OVALNode, onTrue bool)
@@ -559,10 +571,13 @@ func (m *OVALModel) kernelFixABI(root *OVALNode, inv inventory.Inventory) (strin
 					unsupported = true
 				}
 			case "variable_test":
-				v, ok := m.kernelThreshold(t, inv)
+				v, ok := m.kernelThreshold(t)
 				if !ok {
 					unsupported = true
 					return
+				}
+				if kernelSeries(strings.TrimPrefix(v, "0:")) != series {
+					return // another series' threshold never applies here
 				}
 				all = append(all, v)
 				if onTrue {
@@ -581,29 +596,22 @@ func (m *OVALModel) kernelFixABI(root *OVALNode, inv inventory.Inventory) (strin
 		return "", kernelFixUnsupported
 	case len(live) == 0:
 		return "", kernelFixNone
+	case !sortKernelABIs(all) || !sortKernelABIs(live):
+		return "", kernelFixUnsupported
 	}
-	_, flavor, ok := splitKernelRelease(inv.Kernel.Running)
-	if !ok || !sortKernelABIs(all) || !sortKernelABIs(live) {
-		return "", kernelFixUnresolved
-	}
-	unknown := false
 	for _, cand := range live {
 		clears := true
 		for _, th := range all {
 			if cmp, _ := compareVersions(th, cand); cmp < 0 {
 				continue
 			}
-			rel, ok := kernelReleaseAt(th, flavor)
-			if !ok {
-				return "", kernelFixUnresolved
-			}
 			hyp := inv
-			hyp.Kernel.Running = rel
+			hyp.Kernel.Running = strings.TrimPrefix(th, "0:") + "-" + flavor
 			switch m.eval(root, hyp, map[string]bool{}, 0) {
 			case ovalFalse:
 				continue
 			case ovalUnknown:
-				unknown = true
+				return "", kernelFixUnsupported
 			}
 			clears = false
 			break
@@ -612,10 +620,17 @@ func (m *OVALModel) kernelFixABI(root *OVALNode, inv inventory.Inventory) (strin
 			return cand, kernelFixFound
 		}
 	}
-	if unknown {
-		return "", kernelFixUnresolved
-	}
 	return "", kernelFixNone
+}
+
+// kernelSeries is the upstream part of an upstream+ABI ("6.8.0-149" ->
+// "6.8.0"), or "" if it has none.
+func kernelSeries(abi string) string {
+	i := strings.LastIndex(abi, "-")
+	if i <= 0 {
+		return ""
+	}
+	return abi[:i]
 }
 
 // unameABIInvariant reports whether a uname test's truth cannot depend on the
@@ -640,33 +655,27 @@ func (m *OVALModel) unameABIInvariant(t OVALTest) bool {
 }
 
 // kernelThreshold returns a variable test's "less than" threshold when the
-// test compares "0:" plus the uname ABI, as the noble feed's local variable
-// does: the captured value for the running release must equal its ABI.
-func (m *OVALModel) kernelThreshold(t OVALTest, inv inventory.Inventory) (string, bool) {
+// test compares the kernelABICapture variable ("0:" + uname upstream+ABI)
+// against an epoch-0 upstream+ABI value such as "0:6.8.0-149".
+func (m *OVALModel) kernelThreshold(t OVALTest) (string, bool) {
 	if len(t.StateRefs) != 1 {
 		return "", false
 	}
 	s := m.States[t.StateRefs[0]]
-	if s.Operation != "less than" || validateDebianVersion(s.Value) != nil {
+	if s.Operation != "less than" || s.Datatype != "debian_evr_string" || !strings.HasPrefix(s.Value, "0:") {
+		return "", false
+	}
+	if abi, ok := kernelABI(strings.TrimPrefix(s.Value, "0:")); !ok || "0:"+abi != s.Value {
 		return "", false
 	}
 	lv, ok := m.LocalVariables[m.Objects[t.ObjectRef].VarRef]
-	if !ok || !lv.Supported || lv.Literal != "0:" || lv.ItemField != "os_release" {
-		return "", false
-	}
-	re, err := regexp.Compile(lv.Pattern)
-	if err != nil || re.NumSubexp() != 1 {
-		return "", false
-	}
-	match := re.FindStringSubmatch(inv.Kernel.Running)
-	abi, ok := kernelABI(inv.Kernel.Running)
-	if len(match) != 2 || !ok || match[1] != abi {
+	if !ok || !lv.Supported || lv.Literal != "0:" || lv.ItemField != "os_release" || lv.Pattern != kernelABICapture {
 		return "", false
 	}
 	return s.Value, true
 }
 
-const detailKernelFixUnresolved = "a fixed kernel is published but the ABI that clears this host could not be determined"
+const detailKernelFixUnknown = "running kernel matches the definition; fix availability could not be determined"
 
 // sortKernelABIs sorts thresholds ascending; false if any pair is
 // incomparable.
@@ -680,20 +689,6 @@ func sortKernelABIs(abis []string) bool {
 		return cmp < 0
 	})
 	return ok
-}
-
-// kernelReleaseAt turns an OVAL ABI threshold ("0:6.8.0-149") into the uname
-// release a kernel of the given flavor would report at that ABI
-// ("6.8.0-149-generic"). Only epoch 0 maps to a uname release.
-func kernelReleaseAt(threshold, flavor string) (string, bool) {
-	abi := strings.TrimPrefix(threshold, "0:")
-	if strings.Contains(abi, ":") {
-		return "", false
-	}
-	if got, ok := kernelABI(abi); !ok || got != abi {
-		return "", false
-	}
-	return abi + "-" + flavor, true
 }
 
 func (m *OVALModel) kernelCandidates(inv inventory.Inventory) map[string][]candidate {
@@ -736,16 +731,12 @@ func (m *OVALModel) kernelCandidates(inv inventory.Inventory) map[string][]candi
 				// is carried in FixedKernelABI and never in FixedVersion.
 				fixABI = abi
 				cls = classification{state: VulnerableFixAvailable, detail: "running kernel ABI is below " + abi}
-			case kernelFixUnresolved:
-				// A fixed-kernel version test applies to the running kernel, so
-				// Canonical published a fix, but which ABI clears this host could
-				// not be established: no ABI is recorded and reboot-required and
-				// remediation stay unverified.
-				cls = classification{state: VulnerableFixAvailable, detail: detailKernelFixUnresolved, kernelFixUnresolved: true}
 			case kernelFixUnsupported:
 				// The running kernel matches, but the definition is outside the
-				// shape the fix analysis supports: fix availability is unknown.
-				cls = classification{state: Unknown, detail: "running kernel matches the definition; fix availability could not be determined"}
+				// shape the fix analysis supports: fix availability is unknown,
+				// and no other reading's fix evidence can be verified for this
+				// CVE (it might not clear this definition).
+				cls = classification{state: Unknown, detail: detailKernelFixUnknown, kernelFixUnresolved: true}
 			default:
 				cls = classification{state: VulnerableNoFix, detail: "running kernel matches affected flavor"}
 			}

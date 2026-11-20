@@ -107,7 +107,7 @@ func TestKernelFixABI(t *testing.T) {
 		{"non-monotonic definition is unsupported", or(crit("abi-lt-148"), &OVALNode{Kind: "criterion", TestRef: "abi-lt-149", Negate: true}), "6.8.0-147-generic", nil, "", kernelFixUnsupported},
 		{"double negation is unsupported", &OVALNode{Kind: "criteria", Operator: "AND", Negate: true, Children: []*OVALNode{{Kind: "criterion", TestRef: "abi-lt-149", Negate: true}}}, "6.8.0-147-generic", nil, "", kernelFixUnsupported},
 		{"flavor only, no version test", crit("is-generic"), "6.8.0-147-generic", nil, "", kernelFixNone},
-		{"non-zero epoch has no uname form (unresolved)", and(crit("is-generic"), crit("abi-lt-raw-1:6.8.0-149")), "6.8.0-147-generic", []string{"1:6.8.0-149"}, "", kernelFixUnresolved},
+		{"non-zero epoch is unsupported", and(crit("is-generic"), crit("abi-lt-raw-1:6.8.0-149")), "6.8.0-147-generic", []string{"1:6.8.0-149"}, "", kernelFixUnsupported},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -147,7 +147,7 @@ func TestKernelCandidatesFixStates(t *testing.T) {
 	}{
 		{"fix ABI found and installed", and(crit("is-generic"), crit("abi-lt-149")), nil, VulnerableFixAvailable, "0:6.8.0-149", ptrBool(true)},
 		{"OR branch keeps the kernel exposed with no fix", or(crit("is-generic"), crit("abi-lt-149")), nil, VulnerableNoFix, "", ptrBool(false)},
-		{"indeterminate threshold leaves reboot unknown", and(crit("is-generic"), crit("abi-lt-raw-1:6.8.0-149")), []string{"1:6.8.0-149"}, VulnerableFixAvailable, "", nil},
+		{"unsupported threshold is UNKNOWN with reboot unknown", and(crit("is-generic"), crit("abi-lt-raw-1:6.8.0-149")), []string{"1:6.8.0-149"}, Unknown, "", nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

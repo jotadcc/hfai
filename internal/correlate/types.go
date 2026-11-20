@@ -76,11 +76,12 @@ type Finding struct {
 	// copied into FixedVersion, which stays a source package version.
 	FixedKernelABI string
 
-	// kernelFixUnresolved marks a running-kernel finding where some reading
-	// carries a kernel fix whose ABI could not be resolved, so no fix
-	// evidence (fixed version or ABI) is enough to verify a reboot or a
-	// publication. Internal to correlation; not part of the contract.
-	kernelFixUnresolved bool
+	// fixUnverifiable marks a finding whose fix evidence cannot be verified:
+	// some reading for the CVE has fix availability that could not be
+	// determined, or its readings carry fixed versions/ABIs that cannot be
+	// compared. No reboot or publication is then verified against FixedVersion
+	// or FixedKernelABI. Internal to correlation; not part of the contract.
+	fixUnverifiable bool
 }
 
 // SummaryLabel is Issue #7's coarser four-label vocabulary. It is a view

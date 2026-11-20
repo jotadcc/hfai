@@ -56,7 +56,7 @@ func TestRebootRequiredForFix(t *testing.T) {
 				img.BinaryPackage = name // keeps the unsigned- prefix and any arch qualifier
 				pkgs = append(pkgs, img)
 			}
-			inv := inventory.Inventory{Arch: "amd64", Kernel: system.KernelInfo{Running: tc.running}, Packages: pkgs}
+			inv := inventory.Inventory{Arch: "amd64", Kernel: system.KernelInfo{Running: tc.running, ResolvedSourcePackage: "linux-signed"}, Packages: pkgs}
 			if got := rebootRequiredForFix(tc.target, inv); fmtBoolPtr(got) != fmtBoolPtr(tc.want) {
 				t.Fatalf("rebootRequiredForFix = %s, want %s", fmtBoolPtr(got), fmtBoolPtr(tc.want))
 			}
@@ -64,8 +64,27 @@ func TestRebootRequiredForFix(t *testing.T) {
 	}
 }
 
+// With a resolved kernel but no eligible image installed (headers only, or
+// images of another flavor or architecture), reboot-required is unknown.
+func TestRebootRequiredNoEligibleImage(t *testing.T) {
+	target := fixTarget{kernelABI: "0:6.8.0-149"}
+	for name, pkgs := range map[string][]dpkg.ResolvedPackage{
+		"no packages":  nil,
+		"headers only": {{BinaryPackage: "linux-headers-6.8.0-149", SourcePackage: "linux", SourceVersion: "6.8.0-149.149"}},
+		"other flavor": {synthImage("6.8.0-149-lowlatency")},
+		"other arch":   {{BinaryPackage: "linux-image-6.8.0-149-generic:arm64", SourcePackage: "linux-signed", SourceVersion: "6.8.0-149.149"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inv := inventory.Inventory{Arch: "amd64", Kernel: system.KernelInfo{Running: "6.8.0-147-generic", ResolvedSourcePackage: "linux-signed"}, Packages: pkgs}
+			if got := rebootRequiredForFix(target, inv); got != nil {
+				t.Fatalf("RebootRequired = %v, want nil", *got)
+			}
+		})
+	}
+}
+
 func TestRebootRequiredByExposure(t *testing.T) {
-	inv := inventory.Inventory{Arch: "amd64", Kernel: system.KernelInfo{Running: "6.8.0-147-generic"}, Packages: []dpkg.ResolvedPackage{synthImage("6.8.0-147-generic"), synthImage("6.8.0-149-generic")}}
+	inv := inventory.Inventory{Arch: "amd64", Kernel: system.KernelInfo{Running: "6.8.0-147-generic", ResolvedSourcePackage: "linux-signed"}, Packages: []dpkg.ResolvedPackage{synthImage("6.8.0-147-generic"), synthImage("6.8.0-149-generic")}}
 	for _, tc := range []struct {
 		name string
 		f    Finding
@@ -73,7 +92,7 @@ func TestRebootRequiredByExposure(t *testing.T) {
 	}{
 		{"ABI-only fix installed", Finding{Exposure: VulnerableFixAvailable, FixedKernelABI: "0:6.8.0-149"}, ptrBool(true)},
 		{"no fix evidence", Finding{Exposure: VulnerableFixAvailable}, nil},
-		{"unresolved fix voids an installed version", Finding{Exposure: VulnerableFixAvailable, FixedVersion: "6.8.0-149.149", kernelFixUnresolved: true}, nil},
+		{"unresolved fix voids an installed version", Finding{Exposure: VulnerableFixAvailable, FixedVersion: "6.8.0-149.149", fixUnverifiable: true}, nil},
 		{"no fix to reboot into", Finding{Exposure: VulnerableNoFix}, ptrBool(false)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

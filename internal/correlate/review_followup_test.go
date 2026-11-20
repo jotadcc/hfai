@@ -254,3 +254,86 @@ func TestKernelFixABIRejectsABIDependentUname(t *testing.T) {
 		t.Errorf("real-shape pattern: (%q, %v), want found 0:6.8.0-149", abi, res)
 	}
 }
+
+// HWE series: a definition with thresholds for 6.8.0 and 6.14.0 (both shapes
+// occur in the noble feed). The fix is claimed only within the running 6.8.0
+// series: a 6.14.0 image, ahead in Debian order but still vulnerable to the
+// 6.14.0 branch, is neither a reboot target nor a publication of the fix.
+func TestKernelFixABIStaysInRunningSeries(t *testing.T) {
+	m := synthKernelModel(nil, "0:6.14.0-35")
+	m.States["flavor-generic-614"] = OVALState{UnameFields: []OVALUnameField{{Name: "os_release", Operation: "pattern match", Value: `6\.14\.0\-\d+(\-generic|\-generic\-64k)`}}}
+	m.Tests["is-generic-614"] = OVALTest{Kind: "uname_test", ObjectRef: "uname", StateRefs: []string{"flavor-generic-614"}}
+	m.Definitions["def-hwe"] = &OVALDefinition{ID: "def-hwe", Class: "vulnerability", CVEs: []string{"CVE-SYNTHETIC-0100"}, Criteria: or(
+		and(crit("is-generic"), crit("abi-lt-149")),
+		and(crit("is-generic-614"), crit("abi-lt-raw-0:6.14.0-35")),
+	)}
+	hwe := dpkg.ResolvedPackage{BinaryPackage: "linux-image-6.14.0-34-generic", BinaryVersion: "6.14.0-34.34", SourcePackage: "linux-signed-hwe-6.14", SourceVersion: "6.14.0-34.34"}
+	inv := synthKernelInv("6.8.0-147-generic", "linux-image-6.8.0-147-generic", hwe)
+	feeds := FeedSet{
+		OSV: SourceStatus{Available: true}, OVAL: SourceStatus{Available: true}, OVALModel: m,
+		Remediation: map[string]RemediationEvidence{"linux-signed": {Checked: true, Published: []PublishedSource{{Version: "6.14.0-34.34", Pocket: "Updates", Status: "Published"}}}},
+	}
+	f := findingFor(t, Correlate(inv, feeds), "CVE-SYNTHETIC-0100", "linux-signed", "6.8.0-147.147")
+	if f.FixedKernelABI != "0:6.8.0-149" {
+		t.Fatalf("FixedKernelABI = %q, want 0:6.8.0-149", f.FixedKernelABI)
+	}
+	if f.RebootRequired == nil || *f.RebootRequired {
+		t.Errorf("RebootRequired = %s, want false (the 6.14 image is another series)", fmtBoolPtr(f.RebootRequired))
+	}
+	if strings.Contains(f.Remediation.Detail, "publication found") {
+		t.Errorf("a 6.14 publication must not count as the 6.8 fix: %+v", f.Remediation)
+	}
+}
+
+// A source fixed version is only evidence for images of the running kernel's
+// own variant and series.
+func TestRebootVersionFixNeedsSameVariantImage(t *testing.T) {
+	hwe := dpkg.ResolvedPackage{BinaryPackage: "linux-image-6.14.0-34-generic", BinaryVersion: "6.14.0-34.34", SourcePackage: "linux-signed-hwe-6.14", SourceVersion: "6.14.0-34.34"}
+	inv := synthKernelInv("6.8.0-147-generic", "linux-image-6.8.0-147-generic", hwe)
+	if got := rebootRequiredForFix(fixTarget{version: "6.8.0-149.149"}, inv); got == nil || *got {
+		t.Fatalf("RebootRequired = %s, want false", fmtBoolPtr(got))
+	}
+}
+
+// A Pro fix that reaches the ABI but not the consolidated fixed version does
+// not establish REQUIRES_PRO.
+func TestProFixMustReachConsolidatedVersion(t *testing.T) {
+	target := fixTarget{version: "6.8.0-149.150", kernelABI: "0:6.8.0-149"}
+	pro := []candidate{{adv: Advisory{Source: "osv", Ecosystem: "Ubuntu:Pro:24.04:LTS", FixedVersion: "6.8.0-149.149+esm1"}, cls: classification{state: VulnerableFixAvailable}}}
+	if got := remediationFor(VulnerableFixAvailable, target, pro, RemediationEvidence{Checked: true}); got.Status == RemediationRequiresPro {
+		t.Errorf("remediation = %+v", got)
+	}
+	group := []Finding{{Exposure: VulnerableFixAvailable, FixedVersion: "6.8.0-149.149+esm1", Remediation: Remediation{Status: RemediationRequiresPro}}}
+	if sameStatePro(group, VulnerableFixAvailable, target) {
+		t.Error("merged Pro gate kept below the consolidated version")
+	}
+}
+
+// Shapes that pass a loose check but can change truth with the ABI are
+// unsupported: an extra alternation after a valid prefix, and a capture other
+// than the feed's.
+func TestKernelFixABIStrictShape(t *testing.T) {
+	inv := synthKernelInv("6.8.0-147-generic", "")
+	m := synthKernelModel(nil)
+	m.States["alt"] = OVALState{UnameFields: []OVALUnameField{{Name: "os_release", Operation: "pattern match", Value: `6\.8\.0\-\d+(\-lowlatency)|^6\.8\.0\-150\-generic$`}}}
+	m.Tests["is-alt"] = OVALTest{Kind: "uname_test", ObjectRef: "uname", StateRefs: []string{"alt"}}
+	if _, res := m.kernelFixABI(or(crit("abi-lt-149"), crit("is-alt")), inv); res != kernelFixUnsupported {
+		t.Errorf("suffix alternation: res = %v, want unsupported", res)
+	}
+
+	m = synthKernelModel(nil)
+	lv := m.LocalVariables["kver"]
+	lv.Pattern = `^([0-9.]+-(?:14[79]|15))0?-[\w-]+$`
+	m.LocalVariables["kver"] = lv
+	if _, res := m.kernelFixABI(and(crit("is-generic"), crit("abi-lt-149")), inv); res != kernelFixUnsupported {
+		t.Errorf("non-feed capture: res = %v, want unsupported", res)
+	}
+
+	// A flavor branch that is true at every ABI next to an unrepresentable
+	// threshold: no fix is claimed, the reading is UNKNOWN.
+	m = synthKernelModel(map[string]*OVALNode{"def-a": or(crit("is-generic"), crit("abi-lt-raw-1:6.8.0-149"))}, "1:6.8.0-149")
+	f := findingFor(t, Correlate(inv, FeedSet{OSV: SourceStatus{Available: true}, OVAL: SourceStatus{Available: true}, OVALModel: m}), "CVE-SYNTHETIC-0100", "linux-signed", "6.8.0-147.147")
+	if f.Exposure != Unknown || f.FixedKernelABI != "" {
+		t.Errorf("exposure %s, ABI %q; want UNKNOWN without ABI", f.Exposure, f.FixedKernelABI)
+	}
+}
