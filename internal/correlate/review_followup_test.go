@@ -428,7 +428,7 @@ func TestStandardPublicationOverridesProWithUnchangedTarget(t *testing.T) {
 		},
 	}
 	f := findingFor(t, Correlate(inv, feeds), "CVE-SYNTHETIC-0100", "linux-signed", "6.8.0-147.147")
-	if f.Remediation.Status == RemediationRequiresPro {
-		t.Fatalf("remediation = %+v, want the standard publication to override Pro", f.Remediation)
+	if f.Remediation.Status != RemediationNoVerifiedPath || f.Remediation.Detail != "publication found; host candidate not verified" {
+		t.Fatalf("remediation = %+v, want NO_VERIFIED_PATH from the standard publication", f.Remediation)
 	}
 }
