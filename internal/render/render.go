@@ -68,6 +68,24 @@ func (p *writer) paint(code, s string) string {
 	return code + s + colorReset
 }
 
+// printWrapped writes s wrapped to the width, indenting continuation lines
+// two spaces deeper than indent so they read as part of the same entry
+// instead of a new one. A line that already fits is left untouched.
+func (p *writer) printWrapped(indent, s string) {
+	lines := wrap(s, p.width-utf8.RuneCountInString(indent))
+	hang := indent + "  "
+	if len(lines) > 1 {
+		lines = wrap(s, p.width-utf8.RuneCountInString(hang))
+	}
+	for i, l := range lines {
+		if i == 0 {
+			p.printf("%s%s\n", indent, l)
+		} else {
+			p.printf("%s%s\n", hang, l)
+		}
+	}
+}
+
 func levelColor(level string) string {
 	switch level {
 	case score.LevelCritical:
@@ -154,9 +172,7 @@ func explain(p *writer, res score.Result) {
 			cve = "(no CVE)"
 		}
 		line := fmt.Sprintf("#%d %s  %s  %s  %.1f pts x %d%% = %.1f", c.Rank, c.Component, cve, strings.ToLower(strings.ReplaceAll(c.Exposure, "_", " ")), c.Points, c.WeightPercent, c.Weighted)
-		for _, l := range wrap(line, p.width-2) {
-			p.printf("  %s\n", l)
-		}
+		p.printWrapped("  ", line)
 		var mods []string
 		mods = append(mods, fmt.Sprintf("base %d (%s)", c.Base, c.BaseSource))
 		if c.KEVPercent != 100 {
@@ -174,9 +190,7 @@ func explain(p *writer, res score.Result) {
 		if c.Capped {
 			mods = append(mods, "capped at 60")
 		}
-		for _, l := range wrap(strings.Join(mods, ", "), p.width-6) {
-			p.printf("      %s\n", l)
-		}
+		p.printWrapped("      ", strings.Join(mods, ", "))
 	}
 	if shown == 0 {
 		p.printf("  No exposed findings contribute to the score.\n")
@@ -217,9 +231,7 @@ func actions(p *writer, res score.Result) {
 			target += ", fixed in " + a.FixedVersion
 		}
 		line := fmt.Sprintf("%s: %s%s - %s", a.Component, remediationText(a.Status), target, countText(a))
-		for _, l := range wrap(line, p.width-2) {
-			p.printf("  %s\n", l)
-		}
+		p.printWrapped("  ", line)
 	}
 }
 
@@ -341,9 +353,7 @@ func findingsList(p *writer, res score.Result, findings []correlate.Finding, opt
 			pri = "no priority"
 		}
 		line := fmt.Sprintf("%-16s %-18s %-24s %s", cve, c.Component, strings.ToLower(strings.ReplaceAll(c.Exposure, "_", " ")), pri)
-		for _, l := range wrap(line, p.width-2) {
-			p.printf("  %s\n", l)
-		}
+		p.printWrapped("  ", line)
 	}
 	if len(list) == 0 {
 		p.printf("  none\n")
