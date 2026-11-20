@@ -54,6 +54,67 @@ func TestOVALKernelRealDefinition(t *testing.T) {
 	}
 }
 
+// TestOVALKernelFixABIRealDefinition checks that the fixing ABI from the real
+// definition's variable_state ("0:6.8.0-35") reaches the finding as a
+// structured field and the remediation detail, never FixedVersion, and drives
+// RebootRequired from the newest installed kernel image.
+func TestOVALKernelFixABIRealDefinition(t *testing.T) {
+	f, err := os.Open("../../testdata/feeds/oval/noble-cve-oval-trimmed.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	m, err := parseOVAL(f, "noble")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := "oval:com.ubuntu.noble:def:2020123510000000"
+	m.Definitions = map[string]*correlate.OVALDefinition{id: m.Definitions[id], "oval:com.ubuntu.noble:def:100": m.Definitions["oval:com.ubuntu.noble:def:100"]}
+
+	// SYNTHETIC inventories: a host running the affected 6.8.0-34 ABI with
+	// different newest installed kernel images.
+	for _, tc := range []struct {
+		name, newest string
+		reboot       *bool
+	}{
+		{"fixed kernel installed, not running", "linux-image-6.8.0-35-generic", boolPtr(true)},
+		{"no newer kernel installed", "linux-image-6.8.0-34-generic", boolPtr(false)},
+		{"newest image of another flavor", "linux-image-6.8.0-35-lowlatency", nil},
+		{"newest image unknown", "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inv := inventory.Inventory{Release: system.OSRelease{VersionCodename: "noble"}}
+			inv.Kernel.Running = "6.8.0-34-generic"
+			inv.Kernel.ResolvedSourcePackage = "linux"
+			inv.Kernel.ResolvedSourceVersion = "6.8.0-34.34"
+			inv.Kernel.InstalledNewestBinaryPackage = tc.newest
+			r := correlate.Correlate(inv, correlate.FeedSet{OVALModel: m, OSV: correlate.SourceStatus{Available: true}, OVAL: correlate.SourceStatus{Available: true}})
+			if len(r.Findings) != 1 {
+				t.Fatalf("findings: %+v", r.Findings)
+			}
+			got := r.Findings[0]
+			if got.Exposure != correlate.VulnerableFixAvailable || got.FixedVersion != "" || got.FixedKernelABI != "0:6.8.0-35" {
+				t.Fatalf("exposure %s, fixed version %q, fix ABI %q", got.Exposure, got.FixedVersion, got.FixedKernelABI)
+			}
+			if !strings.Contains(got.Remediation.Detail, "kernel fix in ABI 0:6.8.0-35 or later") {
+				t.Errorf("remediation detail %q does not name the fix ABI", got.Remediation.Detail)
+			}
+			if (got.RebootRequired == nil) != (tc.reboot == nil) || (got.RebootRequired != nil && *got.RebootRequired != *tc.reboot) {
+				t.Errorf("RebootRequired = %v, want %v", deref(got.RebootRequired), deref(tc.reboot))
+			}
+		})
+	}
+}
+
+func boolPtr(b bool) *bool { return &b }
+
+func deref(b *bool) any {
+	if b == nil {
+		return nil
+	}
+	return *b
+}
+
 func TestOVALKernelMachineClassRealDefinition(t *testing.T) {
 	f, err := os.Open("../../testdata/feeds/oval/noble-cve-2024-41079.xml")
 	if err != nil {

@@ -95,7 +95,7 @@ func Correlate(inv inventory.Inventory, feeds FeedSet) Result {
 			}
 			if idx >= 0 {
 				f := res.Findings[idx]
-				candidates = append(candidates, candidate{adv: Advisory{CVE: cve, Source: f.Source, FixedVersion: f.FixedVersion, Priority: f.Priority, CVSSBaseScore: f.CVSSBaseScore, DisclosureDate: f.DisclosureDate}, cls: classification{state: f.Exposure, detail: f.ExposureDetail}})
+				candidates = append(candidates, candidate{adv: Advisory{CVE: cve, Source: f.Source, FixedVersion: f.FixedVersion, FixedKernelABI: f.FixedKernelABI, Priority: f.Priority, CVSSBaseScore: f.CVSSBaseScore, DisclosureDate: f.DisclosureDate}, cls: classification{state: f.Exposure, detail: f.ExposureDetail}})
 			}
 			f := mergeCandidates(cve, kernelSrc, kernelVer, candidates, feeds)
 			annotateRunningKernel(&f, inv, feeds)
@@ -240,6 +240,7 @@ func mergeCandidates(cve, pkg, installed string, cands []candidate, feeds FeedSe
 		SourcePackage:    pkg,
 		InstalledVersion: installed,
 		FixedVersion:     pickFixedVersion(best, cands),
+		FixedKernelABI:   pickFixedKernelABI(best, cands),
 		Exposure:         best.cls.state,
 		ExposureDetail:   best.cls.detail,
 		Priority:         pickPriority(cands),
@@ -266,7 +267,7 @@ func mergeCandidates(cve, pkg, installed string, cands []candidate, feeds FeedSe
 		f.KnownExploited = &v
 	}
 
-	f.Remediation = remediationFor(f.Exposure, f.FixedVersion, cands, feeds.Remediation[pkg])
+	f.Remediation = remediationFor(f.Exposure, fixTarget{version: f.FixedVersion, kernelABI: f.FixedKernelABI}, cands, feeds.Remediation[pkg])
 	return f
 }
 
@@ -277,6 +278,22 @@ func pickFixedVersion(best candidate, cands []candidate) string {
 	for _, c := range cands {
 		if c.adv.FixedVersion != "" {
 			return c.adv.FixedVersion
+		}
+	}
+	return ""
+}
+
+// pickFixedKernelABI keeps the kernel fix ABI consistent with the winning
+// state: the winner's own threshold, else one from a candidate that reached
+// the same state. A threshold is never borrowed from a less conservative
+// reading, so a VULNERABLE_NO_FIX winner never shows a fix ABI.
+func pickFixedKernelABI(best candidate, cands []candidate) string {
+	if best.adv.FixedKernelABI != "" {
+		return best.adv.FixedKernelABI
+	}
+	for _, c := range cands {
+		if c.cls.state == best.cls.state && c.adv.FixedKernelABI != "" {
+			return c.adv.FixedKernelABI
 		}
 	}
 	return ""
@@ -350,7 +367,45 @@ func conflictDetail(winningDetail string, cands []candidate) string {
 // remediationFor computes the host-specific remediation status as a field
 // separate from exposure. It never claims a fix is published or enabled
 // without evidence, and it reports ESM/Pro-gated fixes as REQUIRES_PRO.
-func remediationFor(state ExposureState, fixedVersion string, cands []candidate, evidence RemediationEvidence) Remediation {
+// fixTarget is what a publication must reach to count as a fix: a source
+// package version, or, for running-kernel findings fixed by ABI, the kernel
+// ABI threshold. version takes precedence when both are set.
+type fixTarget struct {
+	version   string
+	kernelABI string
+}
+
+func (t fixTarget) empty() bool { return t.version == "" && t.kernelABI == "" }
+
+// meetsFix reports whether a published source version reaches the target. A
+// kernel ABI target compares the publication's upstream+ABI prefix
+// ("6.8.0-149.149" -> "6.8.0-149"). Unparsable input never meets the target.
+func (t fixTarget) meetsFix(published string) bool {
+	if t.version != "" {
+		cmp, err := compareVersions(published, t.version)
+		return err == nil && cmp >= 0
+	}
+	abi, ok := kernelABI(published)
+	if !ok {
+		return false
+	}
+	cmp, err := compareVersions(abi, t.kernelABI)
+	return err == nil && cmp >= 0
+}
+
+// withKernelABI prefixes a remediation detail with the kernel fix ABI when the
+// fix is known only as an ABI, so the detail says what to move to.
+func (t fixTarget) withKernelABI(detail string) string {
+	if t.version != "" || t.kernelABI == "" {
+		return detail
+	}
+	return "kernel fix in ABI " + t.kernelABI + " or later; " + detail
+}
+
+// remediationFor computes the host-specific remediation status as a field
+// separate from exposure. It never claims a fix is published or enabled
+// without evidence, and it reports ESM/Pro-gated fixes as REQUIRES_PRO.
+func remediationFor(state ExposureState, target fixTarget, cands []candidate, evidence RemediationEvidence) Remediation {
 	if state == NotExposed {
 		return Remediation{Status: RemediationUnknown, Detail: "not applicable: host is not exposed"}
 	}
@@ -360,32 +415,28 @@ func remediationFor(state ExposureState, fixedVersion string, cands []candidate,
 	}
 
 	if !evidence.Checked {
-		return Remediation{Status: RemediationUnknown, Detail: "remediation evidence not available; not verified on this host"}
+		return Remediation{Status: RemediationUnknown, Detail: target.withKernelABI("remediation evidence not available; not verified on this host")}
 	}
 
-	// With no released fix version there is nothing to verify as published.
-	if fixedVersion == "" {
+	// With no released fix there is nothing to verify as published.
+	if target.empty() {
 		return Remediation{Status: RemediationNoVerifiedPath, Detail: "no fixed version published to verify against"}
 	}
 
 	var publishedNotEnabled bool
 	for _, p := range evidence.Published {
-		if p.Status != "Published" {
-			continue
-		}
-		cmp, err := compareVersions(p.Version, fixedVersion)
-		if err != nil || cmp < 0 {
-			continue // older than the fix, or unparsable; not a remediation path
+		if p.Status != "Published" || !target.meetsFix(p.Version) {
+			continue // not published, older than the fix, or unparsable
 		}
 		if pocketEnabledByDefault(p.Pocket) {
-			return Remediation{Status: RemediationNoVerifiedPath, Detail: "publication found; host candidate not verified"}
+			return Remediation{Status: RemediationNoVerifiedPath, Detail: target.withKernelABI("publication found; host candidate not verified")}
 		}
 		publishedNotEnabled = true
 	}
 	if publishedNotEnabled {
-		return Remediation{Status: RemediationPublishedNotEnabled, Detail: "fixed version published only in a pocket not enabled by default on this host"}
+		return Remediation{Status: RemediationPublishedNotEnabled, Detail: target.withKernelABI("fixed version published only in a pocket not enabled by default on this host")}
 	}
-	return Remediation{Status: RemediationNoVerifiedPath, Detail: "no published fixed version found for this host's enabled pockets"}
+	return Remediation{Status: RemediationNoVerifiedPath, Detail: target.withKernelABI("no published fixed version found for this host's enabled pockets")}
 }
 
 // esmRequired reports whether any candidate advisory signals an Ubuntu
