@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"github.com/jotadcc/hfai/internal/correlate"
+	"github.com/jotadcc/hfai/internal/dpkg"
 	"github.com/jotadcc/hfai/internal/inventory"
 	"github.com/jotadcc/hfai/internal/system"
 	"strings"
@@ -122,5 +123,72 @@ func TestNoColorOutput(t *testing.T) {
 	t.Setenv("COLUMNS", "abc")
 	if terminalWidth() != 80 {
 		t.Fatalf("width %d", terminalWidth())
+	}
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("write failed") }
+
+func TestRecentDurationBounds(t *testing.T) {
+	oldCollect, oldFeeds := collect, buildFeeds
+	defer func() { collect, buildFeeds = oldCollect, oldFeeds }()
+	collect = func(context.Context, inventory.Dependencies) (inventory.Inventory, error) {
+		return inventory.Inventory{}, nil
+	}
+	buildFeeds = func(context.Context, inventory.Inventory) (correlate.FeedSet, error) {
+		return correlate.FeedSet{OSV: correlate.SourceStatus{Available: true}, OVAL: correlate.SourceStatus{Available: true}}, nil
+	}
+	for _, tc := range []struct {
+		arg  string
+		code int
+	}{{"106751d", 0}, {"106752d", 1}, {"2562047h", 0}, {"2562048h", 1}} {
+		var out, err bytes.Buffer
+		if code := run([]string{"--recent=" + tc.arg}, &out, &err); code != tc.code {
+			t.Errorf("%s: %d %s", tc.arg, code, err.String())
+		}
+	}
+}
+
+// Scan data in this test is synthetic.
+func TestScanWriterAndSummaryFilter(t *testing.T) {
+	oldCollect, oldFeeds := collect, buildFeeds
+	defer func() { collect, buildFeeds = oldCollect, oldFeeds }()
+	collect = func(context.Context, inventory.Dependencies) (inventory.Inventory, error) {
+		return inventory.Inventory{Packages: []dpkg.ResolvedPackage{{BinaryPackage: "sample", BinaryVersion: "1.0", SourcePackage: "sample", SourceVersion: "1.0"}}}, nil
+	}
+	buildFeeds = func(context.Context, inventory.Inventory) (correlate.FeedSet, error) {
+		return correlate.FeedSet{OSV: correlate.SourceStatus{Available: true}, OVAL: correlate.SourceStatus{Available: true}, Advisories: map[string][]correlate.Advisory{"sample": {{CVE: "CVE-SYNTHETIC-0001", SourcePackage: "sample", Status: "needed", Source: "osv"}}}}, nil
+	}
+	var err bytes.Buffer
+	if code := run(nil, failingWriter{}, &err); code != 4 || !strings.Contains(err.String(), "write summary") {
+		t.Fatalf("%d %s", code, err.String())
+	}
+	var all, recent bytes.Buffer
+	run(nil, &all, &err)
+	run([]string{"--recent=7d"}, &recent, &err)
+	a, _, _ := strings.Cut(all.String(), "\nFindings")
+	b, _, _ := strings.Cut(recent.String(), "\nFindings")
+	if !strings.Contains(all.String(), "CVE-SYNTHETIC-0001") || !strings.Contains(recent.String(), "Findings disclosed") {
+		t.Fatal("missing findings list")
+	}
+	if a != b {
+		t.Fatalf("summary changed:\n%s\n%s", a, b)
+	}
+}
+
+// The advisory and package here are synthetic.
+func TestPartialFeedUnavailable(t *testing.T) {
+	oldCollect, oldFeeds := collect, buildFeeds
+	defer func() { collect, buildFeeds = oldCollect, oldFeeds }()
+	collect = func(context.Context, inventory.Dependencies) (inventory.Inventory, error) {
+		return inventory.Inventory{Packages: []dpkg.ResolvedPackage{{SourcePackage: "sample", SourceVersion: "1.0"}}}, nil
+	}
+	buildFeeds = func(context.Context, inventory.Inventory) (correlate.FeedSet, error) {
+		return correlate.FeedSet{OSV: correlate.SourceStatus{Available: true}, OVAL: correlate.SourceStatus{Reason: "unavailable"}, Advisories: map[string][]correlate.Advisory{"sample": {{CVE: "CVE-SYNTHETIC-0001", SourcePackage: "sample", Status: "needed", Source: "osv"}}}}, nil
+	}
+	var out, err bytes.Buffer
+	if code := run(nil, &out, &err); code != 3 || !strings.Contains(out.String(), "Risk score: not available") || strings.Contains(out.String(), "/ 100") || !strings.Contains(out.String(), "CVE-SYNTHETIC-0001") {
+		t.Fatalf("code %d: %s %s", code, out.String(), err.String())
 	}
 }

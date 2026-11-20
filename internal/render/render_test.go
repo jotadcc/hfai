@@ -7,6 +7,7 @@ package render
 import (
 	"bytes"
 	"flag"
+	"fmt"
 	"os"
 	"regexp"
 	"strings"
@@ -157,8 +158,9 @@ func TestUnavailableOutput(t *testing.T) {
 
 func TestWidthIsRespected(t *testing.T) {
 	fs, res := sample()
+	res.Gaps = append(res.Gaps, strings.Repeat("longtoken", 20))
 	for _, w := range []int{40, 50, 80, 120} {
-		for _, line := range strings.Split(render(t, res, fs, Options{Width: w, Now: now}), "\n") {
+		for _, line := range strings.Split(render(t, res, fs, Options{Width: w, Now: now, Recent: 3 * time.Hour, RecentLabel: "3h"}), "\n") {
 			if n := utf8.RuneCountInString(line); n > w {
 				t.Errorf("width %d: line of %d runes: %q", w, n, line)
 			}
@@ -213,5 +215,68 @@ func TestOutputPassesDenylist(t *testing.T) {
 				t.Errorf("output contains %q:\n%s", bad, out)
 			}
 		}
+	}
+}
+
+func TestWrappedDetailsAndActionRequirements(t *testing.T) {
+	fs, res := sample()
+	res.Actions = []score.Action{{Component: "linux", FixedKernelABI: "0:6.8.0-149", FixedVersion: "1.2.3", CVEs: 1}}
+	for _, width := range []int{40, 50} {
+		out := render(t, res, fs, Options{Width: width, Now: now})
+		normalized := strings.Join(strings.Fields(out), " ")
+		for _, want := range []string{"vulnerable fix available", "pts x", "known exploited x2.0", "kernel ABI 0:6.8.0-149 or later within the validated kernel series", "fixed in 1.2.3"} {
+			if !strings.Contains(normalized, want) {
+				t.Errorf("width %d missing %q: %s", width, want, out)
+			}
+		}
+	}
+}
+
+func TestRecentDateSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		dates []string
+		shown bool
+	}{
+		{"today", []string{"2026-11-20"}, true}, {"yesterday", []string{"2026-11-19"}, false},
+		{"earliest first", []string{"2026-11-19", "2026-11-20", "invalid"}, false},
+		{"earliest last", []string{"invalid", "2026-11-20", "2026-11-19"}, false},
+		{"valid before invalid", []string{"2026-11-20", "invalid"}, true},
+		{"valid after invalid", []string{"invalid", "2026-11-20"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var fs []correlate.Finding
+			for i, d := range tc.dates {
+				pkg := "linux"
+				if i%2 == 1 {
+					pkg = "linux-signed"
+				}
+				fs = append(fs, fnd("CVE-SYNTHETIC-1000", pkg, "high", correlate.VulnerableNoFix, correlate.RemediationUnknown, d))
+			}
+			res := score.Score(correlate.Result{Findings: fs, Assessable: true})
+			out := render(t, res, fs, Options{Width: 80, Now: now, Recent: 3 * time.Hour, RecentLabel: "3h"})
+			_, list, _ := strings.Cut(out, "Findings disclosed")
+			if strings.Contains(list, "CVE-SYNTHETIC-1000") != tc.shown {
+				t.Fatalf("unexpected list: %s", list)
+			}
+		})
+	}
+}
+
+func TestRecentLimitAndUnavailable(t *testing.T) {
+	var fs []correlate.Finding
+	for i := 0; i < 20; i++ {
+		fs = append(fs, fnd(fmt.Sprintf("CVE-SYNTHETIC-%04d", i), fmt.Sprintf("pkg-%d", i), "high", correlate.VulnerableNoFix, correlate.RemediationUnknown, "2026-11-20"))
+	}
+	res := score.Score(correlate.Result{Findings: fs, Assessable: true})
+	opts := Options{Width: 80, Now: now, Recent: 3 * time.Hour, RecentLabel: "3h"}
+	out := render(t, res, fs, opts)
+	if !strings.Contains(out, "showing 15 of 20") || !strings.Contains(out, "... and 5 more") {
+		t.Fatal(out)
+	}
+	res.Unavailable = true
+	out = render(t, res, fs, opts)
+	if strings.Contains(out, "score above is unchanged") {
+		t.Fatal(out)
 	}
 }
