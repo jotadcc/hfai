@@ -22,14 +22,16 @@ func synthKernelModel(defs map[string]*OVALNode, extra ...string) *OVALModel {
 		Codename:    "noble",
 		Definitions: map[string]*OVALDefinition{},
 		Tests: map[string]OVALTest{
-			"is-generic": {Kind: "uname_test", ObjectRef: "uname", StateRefs: []string{"flavor-generic"}},
+			"is-generic":    {Kind: "uname_test", ObjectRef: "uname", StateRefs: []string{"flavor-generic"}},
+			"is-lowlatency": {Kind: "uname_test", ObjectRef: "uname", StateRefs: []string{"flavor-lowlatency"}},
 		},
 		Objects: map[string]OVALObject{
 			"uname":  {Kind: "uname_object"},
 			"varobj": {Kind: "variable_object", VarRef: "kver"},
 		},
 		States: map[string]OVALState{
-			"flavor-generic": {UnameFields: []OVALUnameField{{Name: "os_release", Operation: "pattern match", Value: `-generic$`}}},
+			"flavor-generic":    {UnameFields: []OVALUnameField{{Name: "os_release", Operation: "pattern match", Value: `-generic$`}}},
+			"flavor-lowlatency": {UnameFields: []OVALUnameField{{Name: "os_release", Operation: "pattern match", Value: `-lowlatency$`}}},
 		},
 		LocalVariables: map[string]OVALLocalVariable{
 			"kver": {Literal: "0:", Pattern: `^([\d|\.]+-\d+)[-|\w]+$`, ObjectRef: "uname", ItemField: "os_release", Datatype: "debian_evr_string", Supported: true},
@@ -83,7 +85,10 @@ func TestKernelFixABI(t *testing.T) {
 		{"OR branch true without a version test means no fix", or(crit("is-generic"), crit("abi-lt-149")), "6.8.0-147-generic", nil, "", kernelFixNone},
 		{"two thresholds under AND: lowest that clears", and(crit("abi-lt-148"), crit("abi-lt-149")), "6.8.0-147-generic", nil, "0:6.8.0-148", kernelFixFound},
 		{"two thresholds under OR: both must be cleared", or(crit("abi-lt-148"), crit("abi-lt-149")), "6.8.0-147-generic", nil, "0:6.8.0-149", kernelFixFound},
-		{"threshold on a false branch is ignored", or(and(crit("is-generic"), crit("abi-lt-149")), and(&OVALNode{Kind: "criterion", TestRef: "is-generic", Negate: true}, crit("abi-lt-148"))), "6.8.0-147-generic", nil, "0:6.8.0-149", kernelFixFound},
+		{"threshold on another flavor's branch is ignored", or(and(crit("is-generic"), crit("abi-lt-149")), and(crit("is-lowlatency"), crit("abi-lt-148"))), "6.8.0-147-generic", nil, "0:6.8.0-149", kernelFixFound},
+		{"negation is indeterminate", or(and(crit("is-generic"), crit("abi-lt-149")), and(&OVALNode{Kind: "criterion", TestRef: "is-generic", Negate: true}, crit("abi-lt-148"))), "6.8.0-147-generic", nil, "", kernelFixIndeterminate},
+		{"non-monotonic definition is indeterminate", or(crit("abi-lt-148"), &OVALNode{Kind: "criterion", TestRef: "abi-lt-149", Negate: true}), "6.8.0-147-generic", nil, "", kernelFixIndeterminate},
+		{"double negation is indeterminate", &OVALNode{Kind: "criteria", Operator: "AND", Negate: true, Children: []*OVALNode{{Kind: "criterion", TestRef: "abi-lt-149", Negate: true}}}, "6.8.0-147-generic", nil, "", kernelFixIndeterminate},
 		{"flavor only, no version test", crit("is-generic"), "6.8.0-147-generic", nil, "", kernelFixNone},
 		{"non-zero epoch has no uname form", and(crit("is-generic"), crit("abi-lt-raw-1:6.8.0-149")), "6.8.0-147-generic", []string{"1:6.8.0-149"}, "", kernelFixIndeterminate},
 	}
@@ -215,5 +220,81 @@ func TestKernelComponentMergeKeepsFixEvidence(t *testing.T) {
 	}
 	if f.RebootRequired == nil || !*f.RebootRequired {
 		t.Errorf("RebootRequired = %s, want true", fmtBoolPtr(f.RebootRequired))
+	}
+}
+
+// One CVE, two definitions: one resolves to an ABI, the other carries a fix
+// that cannot be resolved. The resolved ABI alone does not prove the fix, so
+// no ABI is claimed and reboot-required stays unknown, in either order.
+func TestKernelUnresolvedDefinitionVoidsABI(t *testing.T) {
+	for _, ids := range [][2]string{{"def-a", "def-b"}, {"def-b", "def-a"}} {
+		m := synthKernelModel(map[string]*OVALNode{
+			ids[0]: and(crit("is-generic"), crit("abi-lt-149")),
+			ids[1]: and(crit("is-generic"), crit("abi-lt-raw-1:6.8.0-149")),
+		}, "1:6.8.0-149")
+		inv := synthKernelInv("6.8.0-147-generic", "linux-image-6.8.0-149-generic")
+		f := findingFor(t, Correlate(inv, FeedSet{OSV: SourceStatus{Available: true}, OVAL: SourceStatus{Available: true}, OVALModel: m}), "CVE-SYNTHETIC-0100", "linux-signed", "6.8.0-147.147")
+		if f.Exposure != VulnerableFixAvailable || f.FixedKernelABI != "" || f.RebootRequired != nil {
+			t.Fatalf("order %v: exposure %s, ABI %q, reboot %s", ids, f.Exposure, f.FixedKernelABI, fmtBoolPtr(f.RebootRequired))
+		}
+	}
+}
+
+// Two thresholds for one CVE: the detail names the final (highest) ABI in
+// both definition orders, not whichever definition was read first.
+func TestKernelABIDetailMatchesFinalABI(t *testing.T) {
+	for _, ids := range [][2]string{{"def-a", "def-b"}, {"def-b", "def-a"}} {
+		m := synthKernelModel(map[string]*OVALNode{
+			ids[0]: and(crit("is-generic"), crit("abi-lt-148")),
+			ids[1]: and(crit("is-generic"), crit("abi-lt-149")),
+		})
+		f := findingFor(t, Correlate(synthKernelInv("6.8.0-147-generic", ""), FeedSet{OSV: SourceStatus{Available: true}, OVAL: SourceStatus{Available: true}, OVALModel: m}), "CVE-SYNTHETIC-0100", "linux-signed", "6.8.0-147.147")
+		if f.FixedKernelABI != "0:6.8.0-149" || f.ExposureDetail != "running kernel ABI is below 0:6.8.0-149" {
+			t.Fatalf("order %v: ABI %q, detail %q", ids, f.FixedKernelABI, f.ExposureDetail)
+		}
+	}
+}
+
+// OSV fixes at 6.8.0-148.148, OVAL requires ABI 6.8.0-149, and the newest
+// installed image is 148: rebooting does not reach both, so it is false, and
+// a 148 publication is not a fix.
+func TestKernelDiscordantFixEvidenceNeedsBoth(t *testing.T) {
+	m := synthKernelModel(map[string]*OVALNode{"def-a": and(crit("is-generic"), crit("abi-lt-149"))})
+	pkgs := []dpkg.ResolvedPackage{
+		{BinaryPackage: "linux-headers-6.8.0-147", BinaryVersion: "6.8.0-147.147", SourcePackage: "linux", SourceVersion: "6.8.0-147.147"},
+		{BinaryPackage: "linux-image-6.8.0-147-generic", BinaryVersion: "6.8.0-147.147", SourcePackage: "linux-signed", SourceVersion: "6.8.0-147.147"},
+		{BinaryPackage: "linux-image-6.8.0-148-generic", BinaryVersion: "6.8.0-148.148", SourcePackage: "linux-signed", SourceVersion: "6.8.0-148.148"},
+	}
+	inv := synthKernelInv("6.8.0-147-generic", "linux-image-6.8.0-148-generic", pkgs...)
+	feeds := FeedSet{
+		OSV: SourceStatus{Available: true}, OVAL: SourceStatus{Available: true}, OVALModel: m,
+		Advisories:  map[string][]Advisory{"linux": {{CVE: "CVE-SYNTHETIC-0100", SourcePackage: "linux", Status: "released", FixedVersion: "6.8.0-148.148", Source: "osv"}}},
+		Remediation: map[string]RemediationEvidence{"linux-signed": {Checked: true, Published: []PublishedSource{{Version: "6.8.0-148.148", Pocket: "Updates", Status: "Published"}}}},
+	}
+	f := findingFor(t, Correlate(inv, feeds), "CVE-SYNTHETIC-0100", "linux-signed", "6.8.0-147.147")
+	if f.FixedVersion != "6.8.0-148.148" || f.FixedKernelABI != "0:6.8.0-149" {
+		t.Fatalf("fix evidence: version %q, ABI %q", f.FixedVersion, f.FixedKernelABI)
+	}
+	if f.RebootRequired == nil || *f.RebootRequired {
+		t.Errorf("RebootRequired = %s, want false", fmtBoolPtr(f.RebootRequired))
+	}
+	if f.Remediation.Detail == "publication found; host candidate not verified" {
+		t.Errorf("a 148 publication must not count as the fix: %+v", f.Remediation)
+	}
+}
+
+// OSV says the running kernel's fix needs Ubuntu Pro; merging with an OVAL
+// reading for the same source must keep REQUIRES_PRO.
+func TestKernelProGateSurvivesOVALMerge(t *testing.T) {
+	m := synthKernelModel(map[string]*OVALNode{"def-a": and(crit("is-generic"), crit("abi-lt-149"))})
+	img := dpkg.ResolvedPackage{BinaryPackage: "linux-image-6.8.0-147-generic", BinaryVersion: "6.8.0-147.147", SourcePackage: "linux-signed", SourceVersion: "6.8.0-147.147"}
+	inv := synthKernelInv("6.8.0-147-generic", img.BinaryPackage, img)
+	feeds := FeedSet{
+		OSV: SourceStatus{Available: true}, OVAL: SourceStatus{Available: true}, OVALModel: m,
+		Advisories: map[string][]Advisory{"linux-signed": {{CVE: "CVE-SYNTHETIC-0100", SourcePackage: "linux-signed", Status: "released", FixedVersion: "6.8.0-149.149+esm1", Source: "osv", Ecosystem: "Ubuntu:Pro:24.04:LTS", Availability: "Available with Ubuntu Pro"}}},
+	}
+	f := findingFor(t, Correlate(inv, feeds), "CVE-SYNTHETIC-0100", "linux-signed", "6.8.0-147.147")
+	if f.Remediation.Status != RemediationRequiresPro {
+		t.Fatalf("remediation = %+v, want REQUIRES_PRO", f.Remediation)
 	}
 }

@@ -117,7 +117,7 @@ func TestRemediationForKernelABI(t *testing.T) {
 	}
 
 	t.Run("REQUIRES_PRO keeps the kernel fix ABI", func(t *testing.T) {
-		esm := []candidate{{adv: Advisory{Source: "osv", Ecosystem: "Ubuntu:Pro:24.04:LTS"}, cls: classification{state: VulnerableFixAvailable}}}
+		esm := []candidate{{adv: Advisory{Source: "osv", Ecosystem: "Ubuntu:Pro:24.04:LTS", FixedVersion: "6.8.0-149.149+esm1"}, cls: classification{state: VulnerableFixAvailable}}}
 		got := remediationFor(VulnerableFixAvailable, target, esm, RemediationEvidence{Checked: true})
 		if got.Status != RemediationRequiresPro || !strings.Contains(got.Detail, "kernel fix in ABI 0:6.8.0-149 or later") {
 			t.Errorf("remediation = %+v", got)

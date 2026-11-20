@@ -184,12 +184,22 @@ func (m *OVALModel) advisories(inv inventory.Inventory) (map[string][]Advisory, 
 			gaps = append(gaps, CoverageGap{Source: "oval", Reason: "definition has no CVE " + d.ID})
 			continue
 		}
+		kernelUnresolved := inv.Kernel.ResolvedSourcePackage == "" || inv.Kernel.ResolvedSourceVersion == ""
 		if m.kernelOnly(d.Criteria) {
 			v := m.eval(d.Criteria, inv, map[string]bool{}, 0)
-			if v != ovalFalse && (inv.Kernel.ResolvedSourcePackage == "" || inv.Kernel.ResolvedSourceVersion == "") {
+			if v != ovalFalse && kernelUnresolved {
 				kernelGap = true
 			}
 			continue
+		}
+		// Mixed definitions (package and kernel branches) are attributed to
+		// packages here and to the running kernel by kernelCandidates.
+		kernelBranch := ovalFalse
+		if m.kernelProjectable(d.Criteria) {
+			kernelBranch = m.eval(d.Criteria, kernelProjection(inv), map[string]bool{}, 0)
+			if kernelBranch != ovalFalse && kernelUnresolved {
+				kernelGap = true
+			}
 		}
 		attributed := false
 		var visit func(*OVALNode, ovalTruth)
@@ -207,23 +217,28 @@ func (m *OVALModel) advisories(inv inventory.Inventory) (map[string][]Advisory, 
 					}
 					return
 				}
-				for _, c := range n.Children {
-					if c.Kind == "criterion" {
-						t, ok := m.Tests[c.TestRef]
-						if ok && t.Kind == "dpkginfo_test" {
+				// Under AND, a child's attribution is conditioned on every
+				// sibling: non-package siblings (release checks, kernel tests)
+				// and the other package tests alike. A child's own test is
+				// excluded so it can still report its own fixed version.
+				truth := make([]ovalTruth, len(n.Children))
+				for i, c := range n.Children {
+					truth[i] = m.eval(c, inv, map[string]bool{}, 0)
+				}
+				for i, c := range n.Children {
+					ctx := context
+					for j := range n.Children {
+						if j == i {
 							continue
 						}
+						if truth[j] == ovalFalse {
+							ctx = ovalFalse
+						}
+						if truth[j] == ovalUnknown && ctx != ovalFalse {
+							ctx = ovalUnknown
+						}
 					}
-					x := m.eval(c, inv, map[string]bool{}, 0)
-					if x == ovalFalse {
-						context = ovalFalse
-					}
-					if x == ovalUnknown && context != ovalFalse {
-						context = ovalUnknown
-					}
-				}
-				for _, c := range n.Children {
-					visit(c, context)
+					visit(c, ctx)
 				}
 				return
 			}
@@ -250,6 +265,20 @@ func (m *OVALModel) advisories(inv inventory.Inventory) (map[string][]Advisory, 
 					v := m.eval(n, inv, map[string]bool{}, 0)
 					if context == ovalUnknown {
 						v = ovalUnknown
+					}
+					if context == ovalFalse {
+						// A required sibling is false, so the definition cannot
+						// hold for this package whatever its own version test says.
+						attributed = true
+						for _, cve := range d.CVEs {
+							a := Advisory{CVE: cve, BinaryPackage: name, Status: "not-affected", Source: "oval", Priority: d.Priority, CVSSBaseScore: d.CVSS}
+							if d.PublicDate != "" {
+								date := d.PublicDate
+								a.DisclosureDate = &date
+							}
+							out[name] = append(out[name], a)
+						}
+						continue
 					}
 					attributed = true
 					status := "unknown"
@@ -278,8 +307,18 @@ func (m *OVALModel) advisories(inv inventory.Inventory) (map[string][]Advisory, 
 			}
 		}
 		visit(d.Criteria, ovalTrue)
-		if !attributed && m.eval(d.Criteria, inv, map[string]bool{}, 0) == ovalUnknown {
-			gaps = append(gaps, CoverageGap{Source: "oval", Reason: "unattributed unknown definition " + d.ID})
+		// A definition that is true or unknown for this host but produced no
+		// package advisory (e.g. a mixed kernel/package definition whose
+		// kernel branch matched) would otherwise vanish; record it.
+		// A definition that is true for this host only through its kernel
+		// branches is covered by the kernel candidate (or the kernel gap).
+		if !attributed && kernelBranch == ovalFalse {
+			switch m.eval(d.Criteria, inv, map[string]bool{}, 0) {
+			case ovalUnknown:
+				gaps = append(gaps, CoverageGap{Source: "oval", Reason: "unattributed unknown definition " + d.ID})
+			case ovalTrue:
+				gaps = append(gaps, CoverageGap{Source: "oval", Reason: "unattributed true definition " + d.ID})
+			}
 		}
 	}
 	if kernelGap {
@@ -378,6 +417,52 @@ func (m *OVALModel) evalKernelTest(t OVALTest, inv inventory.Inventory) ovalTrut
 	return ovalFalse
 }
 
+// kernelProjection is the inventory used to evaluate only the kernel branches
+// of a mixed definition: with no packages, every package test is false.
+func kernelProjection(inv inventory.Inventory) inventory.Inventory {
+	p := inv
+	p.Packages = nil
+	return p
+}
+
+// kernelProjectable reports whether a mixed definition's kernel branches can
+// be evaluated by kernelProjection: it has a kernel test, no negation and no
+// "none exist" package test (both would turn "package absent" into true).
+func (m *OVALModel) kernelProjectable(n *OVALNode) bool {
+	kernel, unsafe := false, false
+	var walk func(*OVALNode)
+	walk = func(n *OVALNode) {
+		if n == nil || unsafe {
+			return
+		}
+		if n.Negate {
+			unsafe = true
+			return
+		}
+		if n.Kind == "criterion" {
+			t, ok := m.Tests[n.TestRef]
+			switch {
+			case !ok:
+				unsafe = true
+			case t.Kind == "uname_test" || t.Kind == "variable_test":
+				kernel = true
+			case t.Kind == "dpkginfo_test":
+				ce := strings.ReplaceAll(t.CheckExistence, "_", " ")
+				if ce == "none exist" {
+					unsafe = true
+				}
+			default:
+				unsafe = true
+			}
+		}
+		for _, c := range n.Children {
+			walk(c)
+		}
+	}
+	walk(n)
+	return kernel && !unsafe
+}
+
 // kernelOnly excludes mixed package definitions from kernel attribution.
 func (m *OVALModel) kernelOnly(n *OVALNode) bool {
 	found, other := false, false
@@ -407,85 +492,117 @@ func (m *OVALModel) kernelOnly(n *OVALNode) bool {
 type kernelFixResult uint8
 
 const (
-	kernelFixNone          kernelFixResult = iota // no ABI threshold clears the definition
-	kernelFixFound                                // abi clears the definition
-	kernelFixIndeterminate                        // thresholds exist but could not be resolved
+	kernelFixNone          kernelFixResult = iota // no published threshold clears the definition
+	kernelFixFound                                // abi clears the definition for it and every later ABI
+	kernelFixIndeterminate                        // a threshold applies but could not be resolved
 )
 
-// kernelFixABI finds the lowest ABI threshold (e.g. "0:6.8.0-149") that makes
-// a kernel definition that is true for this host evaluate false. Candidates
-// are the thresholds of the variable_tests on branches that are true now;
-// each one is checked by re-evaluating the whole definition with the running
-// release moved to that ABI (same flavor, same architecture). That check is
-// what makes the answer correct for OR branches that stay true without a
-// version test and for several thresholds under AND.
+// kernelFixABI finds the ABI threshold (e.g. "0:6.8.0-149") from which a
+// kernel definition that is true for this host stays false. It supports the
+// shape Canonical publishes (AND/OR of uname flavor tests and "less than"
+// variable tests, no negation) and fails closed to kernelFixIndeterminate on
+// anything else.
 //
-// It reports kernelFixNone when no candidate clears the definition (no known
-// kernel fix for this flavor), and kernelFixIndeterminate when a threshold or
-// the running flavor cannot be parsed or the re-evaluation is unknown, so the
-// caller never turns uncertainty into a definite answer.
+// Candidates are the thresholds of the variable tests on branches that are
+// true now. Every variable test is a "less than" comparison, so the
+// definition's truth only changes at one of its thresholds; a candidate T is
+// accepted only if the definition, re-evaluated with the running release
+// moved to T and to every higher threshold in the definition (same flavor,
+// same architecture), is false at all of them. The lowest accepted candidate
+// wins. No candidate accepted means no published fix for this flavor
+// (kernelFixNone), unless some re-evaluation was unknown.
 func (m *OVALModel) kernelFixABI(root *OVALNode, inv inventory.Inventory) (string, kernelFixResult) {
-	var thresholds []string
-	bad := false
-	var walk func(*OVALNode)
-	walk = func(n *OVALNode) {
-		if n == nil || bad || n.Negate || m.eval(n, inv, map[string]bool{}, 0) != ovalTrue {
+	var all, live []string
+	negated, bad := false, false
+	var collect func(n *OVALNode, onTrue bool)
+	collect = func(n *OVALNode, onTrue bool) {
+		if n == nil {
 			return
 		}
+		if n.Negate {
+			negated = true
+		}
+		onTrue = onTrue && m.eval(n, inv, map[string]bool{}, 0) == ovalTrue
 		if n.Kind == "criterion" {
 			t := m.Tests[n.TestRef]
-			if t.Kind != "variable_test" || len(t.StateRefs) != 1 {
+			if t.Kind != "variable_test" {
 				return
 			}
-			v := m.States[t.StateRefs[0]].Value
-			if validateDebianVersion(v) != nil {
+			if len(t.StateRefs) != 1 || validateDebianVersion(m.States[t.StateRefs[0]].Value) != nil {
 				bad = true
 				return
 			}
-			thresholds = append(thresholds, v)
+			v := m.States[t.StateRefs[0]].Value
+			all = append(all, v)
+			if onTrue {
+				live = append(live, v)
+			}
 			return
 		}
 		for _, c := range n.Children {
-			walk(c)
+			collect(c, onTrue)
 		}
 	}
-	walk(root)
-	if bad {
-		return "", kernelFixIndeterminate
-	}
-	if len(thresholds) == 0 {
+	collect(root, true)
+	switch {
+	case len(all) == 0 && !bad:
 		return "", kernelFixNone
+	case len(live) == 0 && !bad && !negated:
+		return "", kernelFixNone
+	case bad || negated:
+		return "", kernelFixIndeterminate
 	}
 	_, flavor, ok := splitKernelRelease(inv.Kernel.Running)
 	if !ok {
 		return "", kernelFixIndeterminate
 	}
-	var sortErr error
-	sort.SliceStable(thresholds, func(i, j int) bool {
-		cmp, err := compareVersions(thresholds[i], thresholds[j])
+	if !sortKernelABIs(all) || !sortKernelABIs(live) {
+		return "", kernelFixIndeterminate
+	}
+	unknown := false
+	for _, cand := range live {
+		clears := true
+		for _, th := range all {
+			if cmp, _ := compareVersions(th, cand); cmp < 0 {
+				continue
+			}
+			rel, ok := kernelReleaseAt(th, flavor)
+			if !ok {
+				return "", kernelFixIndeterminate
+			}
+			hyp := inv
+			hyp.Kernel.Running = rel
+			switch m.eval(root, hyp, map[string]bool{}, 0) {
+			case ovalFalse:
+				continue
+			case ovalUnknown:
+				unknown = true
+			}
+			clears = false
+			break
+		}
+		if clears {
+			return cand, kernelFixFound
+		}
+	}
+	if unknown {
+		return "", kernelFixIndeterminate
+	}
+	return "", kernelFixNone
+}
+
+// sortKernelABIs sorts thresholds ascending; false if any pair is
+// incomparable.
+func sortKernelABIs(abis []string) bool {
+	ok := true
+	sort.SliceStable(abis, func(i, j int) bool {
+		cmp, err := compareVersions(abis[i], abis[j])
 		if err != nil {
-			sortErr = err
+			ok = false
 		}
 		return cmp < 0
 	})
-	if sortErr != nil {
-		return "", kernelFixIndeterminate
-	}
-	for _, th := range thresholds {
-		rel, ok := kernelReleaseAt(th, flavor)
-		if !ok {
-			return "", kernelFixIndeterminate
-		}
-		hyp := inv
-		hyp.Kernel.Running = rel
-		switch m.eval(root, hyp, map[string]bool{}, 0) {
-		case ovalFalse:
-			return th, kernelFixFound
-		case ovalUnknown:
-			return "", kernelFixIndeterminate
-		}
-	}
-	return "", kernelFixNone
+	return ok
 }
 
 // kernelReleaseAt turns an OVAL ABI threshold ("0:6.8.0-149") into the uname
@@ -507,18 +624,35 @@ func (m *OVALModel) kernelCandidates(inv inventory.Inventory) map[string][]candi
 	if inv.Kernel.ResolvedSourcePackage == "" || inv.Kernel.ResolvedSourceVersion == "" {
 		return out
 	}
-	for _, d := range m.Definitions {
-		if d.Class != "vulnerability" || !m.kernelOnly(d.Criteria) {
+	// Definition order is fixed so ties between definitions for one CVE are
+	// resolved the same way on every run.
+	ids := make([]string, 0, len(m.Definitions))
+	for id := range m.Definitions {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		d := m.Definitions[id]
+		if d.Class != "vulnerability" {
 			continue
 		}
-		v := m.eval(d.Criteria, inv, map[string]bool{}, 0)
+		evalInv := inv
+		switch {
+		case m.kernelOnly(d.Criteria):
+		case m.kernelProjectable(d.Criteria):
+			// Mixed definition: only its kernel branches speak for the kernel.
+			evalInv = kernelProjection(inv)
+		default:
+			continue
+		}
+		v := m.eval(d.Criteria, evalInv, map[string]bool{}, 0)
 		if v == ovalFalse {
 			continue
 		}
 		cls := classification{state: Unknown, detail: "kernel criteria could not be evaluated"}
 		fixABI := ""
 		if v == ovalTrue {
-			abi, res := m.kernelFixABI(d.Criteria, inv)
+			abi, res := m.kernelFixABI(d.Criteria, evalInv)
 			switch res {
 			case kernelFixFound:
 				// The threshold is a kernel ABI, not a source package version, so it
@@ -526,9 +660,10 @@ func (m *OVALModel) kernelCandidates(inv inventory.Inventory) map[string][]candi
 				fixABI = abi
 				cls = classification{state: VulnerableFixAvailable, detail: "running kernel ABI is below " + abi}
 			case kernelFixIndeterminate:
-				// A version test matched, so a fix exists, but its ABI could not be
-				// resolved: no ABI is recorded and reboot-required stays unknown.
-				cls = classification{state: VulnerableFixAvailable, detail: "running kernel is below a fixed ABI that could not be determined"}
+				// The definition carries a fixed-kernel version test, so Canonical
+				// published a fix, but which ABI clears this host could not be
+				// established: no ABI is recorded and reboot-required stays unknown.
+				cls = classification{state: VulnerableFixAvailable, detail: "a fixed kernel is published but the ABI that clears this host could not be determined", kernelFixUnresolved: true}
 			default:
 				cls = classification{state: VulnerableNoFix, detail: "running kernel matches affected flavor"}
 			}

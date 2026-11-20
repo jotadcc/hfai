@@ -20,6 +20,10 @@ type classification struct {
 	detail string
 	// reason is a short human-readable explanation, not meant to be parsed.
 	reason string
+	// kernelFixUnresolved marks an OVAL kernel reading whose fix ABI exists
+	// but could not be resolved; it voids any ABI from other readings of the
+	// same CVE, since that ABI alone does not prove the fix.
+	kernelFixUnresolved bool
 }
 
 // maxNumericRunDigits bounds any single run of consecutive digits allowed in
