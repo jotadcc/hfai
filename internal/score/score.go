@@ -31,8 +31,9 @@ const (
 	ConfidenceLow    = "LOW"
 )
 
-// Verdict lines (docs/scoring.md §Verdict lines). The share card owns the
-// same strings; a test keeps both in sync.
+// Verdict lines (docs/scoring.md §Verdict lines). These are owned by the
+// scorer and refer to the findings printed below the score. The share card has
+// no findings list, so it carries its own, shorter verdicts in internal/share.
 const (
 	VerdictLow         = "Low band for this scan — not a clean bill of health. Skim the findings below, especially anything still unresolved."
 	VerdictModerate    = "Nothing's on fire, but the findings below are worth a look before they compound."

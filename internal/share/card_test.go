@@ -19,16 +19,26 @@ var update = flag.Bool("update", false, "update golden images")
 
 // Cards in these tests are synthetic.
 func cards() []Card {
-	base := Card{Confidence: "HIGH", Counts: SeverityCounts{1, 2, 3}, HFAIVersion: "dev", CreatedAt: time.Date(2025, 1, 2, 0, 0, 0, 0, time.UTC)}
+	base := Card{Confidence: "HIGH", HFAIVersion: "dev", CreatedAt: time.Date(2025, 1, 2, 0, 0, 0, 0, time.UTC)}
 	var out []Card
 	for _, v := range []struct {
 		level, verdict string
 		score          int
-	}{{"LOW", verdictLow, 10}, {"MODERATE", verdictModerate, 35}, {"HIGH", verdictHigh, 65}, {"CRITICAL", verdictCritical, 90}, {"", verdictUnavailable, 0}} {
+		counts         SeverityCounts
+	}{
+		{"LOW", verdictLow, 10, SeverityCounts{1, 2, 3}},
+		// The MODERATE fixture has zero Critical and Medium counts so the
+		// greyed-tile rendering is exercised by the goldens and the pixel test.
+		{"MODERATE", verdictModerate, 35, SeverityCounts{0, 2, 0}},
+		{"HIGH", verdictHigh, 65, SeverityCounts{1, 2, 3}},
+		{"CRITICAL", verdictCritical, 90, SeverityCounts{1, 2, 3}},
+		{"", verdictUnavailable, 0, SeverityCounts{1, 2, 3}},
+	} {
 		c := base
 		c.Level = v.level
 		c.Verdict = v.verdict
 		c.Score = v.score
+		c.Counts = v.counts
 		c.Unavailable = v.level == ""
 		out = append(out, c)
 	}
@@ -207,6 +217,23 @@ func TestTextAndWrapping(t *testing.T) {
 	}
 }
 
+// TestFixtureTextsHaveNoSensitiveData checks that every fixture card's rendered
+// text contains none of: package-like names, CVE ids, IPs or OS/distro names.
+func TestFixtureTextsHaveNoSensitiveData(t *testing.T) {
+	sensitive := regexp.MustCompile(`(?i)CVE-\d{4}-\d+|\b(?:\d{1,3}\.){3}\d{1,3}\b|[0-9a-f]{1,4}(:[0-9a-f]{1,4}){3,}|\bubuntu\b|\bdebian\b|\bnoble\b|\bjammy\b|\bfocal\b|\bbookworm\b|\blinux-image\b|\b\d+\.\d+\.\d+-\d+\b`)
+	allowed := map[string]bool{"github.com/jotadcc/hfai": true}
+	for _, c := range cards() {
+		for _, s := range c.Texts() {
+			if allowed[s] {
+				continue
+			}
+			if sensitive.MatchString(s) {
+				t.Errorf("fixture %q text %q looks sensitive", c.Level, s)
+			}
+		}
+	}
+}
+
 func BenchmarkRender(b *testing.B) {
 	c := cards()[0]
 	for i := 0; i < b.N; i++ {
@@ -217,6 +244,9 @@ func BenchmarkRender(b *testing.B) {
 }
 
 func TestRenderTime(t *testing.T) {
+	if raceEnabled {
+		t.Skip("render timing is not representative under the race detector")
+	}
 	if testing.Short() {
 		t.Skip("render timing skipped in short mode")
 	}
@@ -380,5 +410,69 @@ func TestPrivacyPattern(t *testing.T) {
 		if !privacyPattern.MatchString(value) {
 			t.Errorf("did not detect %q", value)
 		}
+	}
+}
+
+// TestVerdictsAvoidBelow checks that no card verdict points "below" to a
+// findings list the card does not have.
+func TestVerdictsAvoidBelow(t *testing.T) {
+	for _, v := range []string{verdictLow, verdictModerate, verdictHigh, verdictCritical, verdictUnavailable} {
+		if strings.Contains(strings.ToLower(v), "below") {
+			t.Errorf("verdict contains \"below\": %q", v)
+		}
+	}
+}
+
+// tileCenters returns the x of the centre of each severity tile, matching the
+// layout in Render.
+func tileCenters() [3]int {
+	const tileGap = 20
+	var centers [3]int
+	for i := 0; i < 3; i++ {
+		x := margin + i*(contentWidth+tileGap)/3
+		end := margin + (i+1)*(contentWidth+tileGap)/3 - tileGap
+		centers[i] = (x + end) / 2
+	}
+	return centers
+}
+
+// TestZeroCountTileIsGray renders the MODERATE fixture, whose Critical and
+// Medium counts are 0 while its High count is not, and inspects the tile accent
+// lines: the zero tiles go grey and the non-zero tile keeps its severity colour.
+// The accent lines are solid fills, so their pixels match the colour exactly.
+func TestZeroCountTileIsGray(t *testing.T) {
+	var mod Card
+	for _, c := range cards() {
+		if c.Level == "MODERATE" {
+			mod = c
+		}
+	}
+	if mod.Counts != (SeverityCounts{0, 2, 0}) {
+		t.Fatalf("fixture counts changed: %+v", mod.Counts)
+	}
+	img, err := Render(mod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	centers := tileCenters()
+	// Locate the accent row by the non-zero High tile, which keeps orange.
+	accentY := -1
+	for y := 0; y < Height; y++ {
+		if img.NRGBAAt(centers[1], y) == orange {
+			accentY = y
+			break
+		}
+	}
+	if accentY < 0 {
+		t.Fatal("no severity-coloured accent found for the non-zero tile")
+	}
+	if got := img.NRGBAAt(centers[0], accentY); got != grey {
+		t.Errorf("zero Critical tile accent = %v, want grey", got)
+	}
+	if got := img.NRGBAAt(centers[1], accentY); got != orange {
+		t.Errorf("non-zero High tile accent = %v, want orange", got)
+	}
+	if got := img.NRGBAAt(centers[2], accentY); got != grey {
+		t.Errorf("zero Medium tile accent = %v, want grey", got)
 	}
 }

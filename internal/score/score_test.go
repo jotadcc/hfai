@@ -472,25 +472,38 @@ func TestActionsGroupPendingUpdates(t *testing.T) {
 	}
 }
 
+// TestShareCardAcceptsResults builds a share card from a score result at every
+// level and when unavailable, taking the share card's own (shorter) verdict for
+// the level, and checks the card validates. The scorer's terminal verdicts are
+// its own and are no longer required to match the card's.
 func TestShareCardAcceptsResults(t *testing.T) {
-	for _, level := range []string{LevelLow, LevelModerate, LevelHigh, LevelCritical} {
-		want, err := share.VerdictFor(level, false)
-		if err != nil || VerdictFor(level, false) != want {
-			t.Errorf("%s: verdict differs from the share card's (%v)", level, err)
+	results := []Result{
+		run(many(12, false, "low", correlate.VulnerableFixAvailable, correlate.RemediationAvailableAPT)...), // LOW
+		run(fnd(1, "pkg-1", "high", correlate.VulnerableFixAvailable, correlate.RemediationAvailableAPT)),   // MODERATE
+		run( // HIGH: two high fix-available in two packages
+			fnd(1, "pkg-1", "high", correlate.VulnerableFixAvailable, correlate.RemediationUnknown),
+			fnd(2, "pkg-2", "high", correlate.VulnerableFixAvailable, correlate.RemediationUnknown),
+		),
+		run(kev(fnd(1, "pkg-1", "low", correlate.VulnerableNoFix, correlate.RemediationUnknown))), // CRITICAL (KEV floor)
+		Score(correlate.Result{}), // unavailable
+	}
+	seen := map[string]bool{}
+	for _, r := range results {
+		seen[r.Level] = true
+		verdict, err := share.VerdictFor(r.Level, r.Unavailable)
+		if err != nil {
+			t.Fatalf("share verdict for level %q: %v", r.Level, err)
 		}
-	}
-	if want, _ := share.VerdictFor("", true); VerdictFor("", true) != want {
-		t.Error("unavailable verdict differs from the share card's")
-	}
-	for _, r := range []Result{
-		run(fnd(1, "pkg-1", "high", correlate.VulnerableFixAvailable, correlate.RemediationUnknown)),
-		run(kev(fnd(1, "pkg-1", "low", correlate.VulnerableNoFix, correlate.RemediationUnknown))),
-		Score(correlate.Result{}),
-	} {
-		card := share.Card{Score: r.Score, Level: r.Level, Verdict: r.Verdict, Confidence: r.Confidence, Unavailable: r.Unavailable, HFAIVersion: "dev",
+		card := share.Card{Score: r.Score, Level: r.Level, Verdict: verdict, Confidence: r.Confidence, Unavailable: r.Unavailable, HFAIVersion: "dev",
 			Counts: share.SeverityCounts{Critical: r.Counts.Critical, High: r.Counts.High, Medium: r.Counts.Medium}}
 		if err := card.Validate(); err != nil {
 			t.Errorf("share card rejects %+v: %v", r, err)
+		}
+	}
+	// Level "" is the unavailable result.
+	for _, level := range []string{LevelLow, LevelModerate, LevelHigh, LevelCritical, ""} {
+		if !seen[level] {
+			t.Errorf("no result produced level %q", level)
 		}
 	}
 }
