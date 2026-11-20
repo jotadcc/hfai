@@ -74,12 +74,19 @@ func TestScoreTable(t *testing.T) {
 		{"KEV on an UNKNOWN exposure: no floor", []correlate.Finding{kev(fnd(1, "pkg-1", "low", correlate.Unknown, correlate.RemediationUnknown))}, 20, LevelLow, ConfidenceLow, false},
 		{"KEV on a clean finding: no floor", []correlate.Finding{kev(fnd(1, "pkg-1", "critical", correlate.NotExposed, correlate.RemediationUnknown))}, 0, LevelLow, ConfidenceHigh, false},
 		{"KEV above the floor keeps its score", []correlate.Finding{
+			kev(fnd(1, "pkg-1", "critical", correlate.VulnerableFixAvailable, correlate.RemediationNoVerifiedPath)),
+			kev(fnd(2, "pkg-2", "critical", correlate.VulnerableFixAvailable, correlate.RemediationNoVerifiedPath)),
+			kev(fnd(3, "pkg-3", "critical", correlate.VulnerableFixAvailable, correlate.RemediationNoVerifiedPath)),
+		}, 100, LevelCritical, ConfidenceHigh, false}, // 60 + 42 + 30 = 132 -> 100
+		{"three KEV no-fix criticals stay at the floor", []correlate.Finding{
 			kev(fnd(1, "pkg-1", "critical", correlate.VulnerableNoFix, correlate.RemediationNoVerifiedPath)),
 			kev(fnd(2, "pkg-2", "critical", correlate.VulnerableNoFix, correlate.RemediationNoVerifiedPath)),
 			kev(fnd(3, "pkg-3", "critical", correlate.VulnerableNoFix, correlate.RemediationNoVerifiedPath)),
-		}, 100, LevelCritical, ConfidenceHigh, false}, // 60 + 42 + 30 = 132 -> 100
+		}, 85, LevelCritical, ConfidenceHigh, true}, // 31.625 + 22.1375 + 15.8125 = 69.575 -> 70 -> floor 85
 		{"flood of 50 low in 50 packages", many(50, false, "low", correlate.VulnerableFixAvailable, correlate.RemediationAvailableAPT), 29, LevelModerate, ConfidenceHigh, false},
-		{"flood of 50 low in one package", many(50, true, "low", correlate.VulnerableFixAvailable, correlate.RemediationAvailableAPT), 29, LevelModerate, ConfidenceHigh, false},
+		{"flood of 50 low in one package: one contribution", many(50, true, "low", correlate.VulnerableFixAvailable, correlate.RemediationAvailableAPT), 5, LevelLow, ConfidenceHigh, false},
+		{"example 6: twelve low in one package", many(12, true, "low", correlate.VulnerableFixAvailable, correlate.RemediationAvailableAPT), 5, LevelLow, ConfidenceHigh, false},
+		{"example 7: one high with no fix yet", []correlate.Finding{fnd(1, "pkg-1", "high", correlate.VulnerableNoFix, correlate.RemediationUnknown)}, 9, LevelLow, ConfidenceHigh, false},
 		{"kernel duplicate: same CVE under linux and linux-signed counts once", []correlate.Finding{
 			fnd(1, "linux", "high", correlate.VulnerableFixAvailable, correlate.RemediationUnknown),
 			fnd(1, "linux-signed", "high", correlate.VulnerableFixAvailable, correlate.RemediationUnknown),
@@ -95,16 +102,16 @@ func TestScoreTable(t *testing.T) {
 		}, 60, LevelHigh, ConfidenceHigh, false},
 		{"UNKNOWN is never clean", []correlate.Finding{fnd(1, "pkg-1", "", correlate.Unknown, correlate.RemediationUnknown)}, 10, LevelLow, ConfidenceLow, false},
 		{"unresolved running kernel (no CVE) counts", []correlate.Finding{{SourcePackage: "linux", Exposure: correlate.Unknown, Remediation: correlate.Remediation{Status: correlate.RemediationUnknown}}}, 10, LevelLow, ConfidenceLow, false},
-		{"PENDING contributes", []correlate.Finding{fnd(1, "pkg-1", "high", correlate.Pending, correlate.RemediationUnknown)}, 35, LevelModerate, ConfidenceHigh, false},
-		{"IGNORED_NO_FIX contributes", []correlate.Finding{fnd(1, "pkg-1", "high", correlate.IgnoredNoFix, correlate.RemediationUnknown)}, 35, LevelModerate, ConfidenceHigh, false},
-		{"VULNERABLE_DEFERRED contributes", []correlate.Finding{fnd(1, "pkg-1", "high", correlate.VulnerableDeferred, correlate.RemediationUnknown)}, 35, LevelModerate, ConfidenceHigh, false},
+		{"PENDING contributes at the no-fix weight", []correlate.Finding{fnd(1, "pkg-1", "high", correlate.Pending, correlate.RemediationUnknown)}, 9, LevelLow, ConfidenceHigh, false},
+		{"IGNORED_NO_FIX contributes at the no-fix weight", []correlate.Finding{fnd(1, "pkg-1", "high", correlate.IgnoredNoFix, correlate.RemediationUnknown)}, 9, LevelLow, ConfidenceHigh, false},
+		{"VULNERABLE_DEFERRED contributes at the no-fix weight", []correlate.Finding{fnd(1, "pkg-1", "high", correlate.VulnerableDeferred, correlate.RemediationUnknown)}, 9, LevelLow, ConfidenceHigh, false},
 		{"KEV floor on PENDING", []correlate.Finding{kev(fnd(1, "pkg-1", "low", correlate.Pending, correlate.RemediationUnknown))}, 85, LevelCritical, ConfidenceHigh, true},
 		{"KEV floor on IGNORED_NO_FIX", []correlate.Finding{kev(fnd(1, "pkg-1", "low", correlate.IgnoredNoFix, correlate.RemediationUnknown))}, 85, LevelCritical, ConfidenceHigh, true},
 		{"KEV floor on VULNERABLE_DEFERRED", []correlate.Finding{kev(fnd(1, "pkg-1", "low", correlate.VulnerableDeferred, correlate.RemediationUnknown))}, 85, LevelCritical, ConfidenceHigh, true},
 		{"KEV floor on VULNERABLE_FIX_AVAILABLE", []correlate.Finding{kev(fnd(1, "pkg-1", "low", correlate.VulnerableFixAvailable, correlate.RemediationUnknown))}, 85, LevelCritical, ConfidenceHigh, true},
 		{"empty exposure fails closed to UNKNOWN", []correlate.Finding{fnd(1, "pkg-1", "low", "", correlate.RemediationUnknown)}, 10, LevelLow, ConfidenceLow, false},
 		{"unrecognized exposure fails closed to UNKNOWN", []correlate.Finding{fnd(1, "pkg-1", "low", "SOMETHING_NEW", correlate.RemediationUnknown)}, 10, LevelLow, ConfidenceLow, false},
-		{"one stale package with many high CVEs (spec as written)", many(3000, true, "high", correlate.VulnerableFixAvailable, correlate.RemediationUnknown), 100, LevelCritical, ConfidenceHigh, false},
+		{"one stale package with 3000 high CVEs counts once", many(3000, true, "high", correlate.VulnerableFixAvailable, correlate.RemediationUnknown), 35, LevelModerate, ConfidenceHigh, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -126,15 +133,31 @@ func checkExplainAddsUp(t *testing.T, r Result) {
 	t.Helper()
 	e := r.Explain
 	var top, tailSum float64
+	ranked := 0
+	seen := map[string]bool{}
 	for i, c := range e.Contributions {
-		if c.Rank != i+1 {
+		if !c.Ranked {
+			// Unranked contributions come after all ranked ones and belong to a
+			// package that is already ranked.
+			if c.Rank != 0 || c.WeightPercent != 0 || !seen[c.Component] || c.RankedAsRank < 1 || c.RankedAsRank > ranked ||
+				e.Contributions[c.RankedAsRank-1].Component != c.Component {
+				t.Errorf("unranked contribution %+v", c)
+			}
+			continue
+		}
+		if seen[c.Component] {
+			t.Errorf("package %s ranked twice", c.Component)
+		}
+		seen[c.Component] = true
+		ranked++
+		if c.Rank != ranked || i != ranked-1 {
 			t.Errorf("contribution %d has rank %d", i, c.Rank)
 		}
 		if i > 0 && c.Points > e.Contributions[i-1].Points {
-			t.Errorf("contributions not sorted at rank %d", c.Rank)
+			t.Errorf("ranked contributions not sorted at rank %d", c.Rank)
 		}
-		if i < 5 {
-			if c.WeightPercent != int(rankWeights[i]) {
+		if ranked <= 5 {
+			if c.WeightPercent != int(rankWeights[ranked-1]) {
 				t.Errorf("rank %d weight %d", c.Rank, c.WeightPercent)
 			}
 			top += c.Weighted
@@ -168,17 +191,30 @@ func TestExplainShowsEveryStep(t *testing.T) {
 	r := run(kev(fnd(1, "pkg-1", "critical", correlate.VulnerableNoFix, correlate.RemediationNoVerifiedPath)),
 		fnd(2, "pkg-2", "low", correlate.VulnerableFixAvailable, correlate.RemediationAvailableAPT))
 	c := r.Explain.Contributions[0]
-	// 55 x KEV 200% x no-verified-path 115% = 126.5, capped to 60, rank 1.
-	if c.Base != 55 || c.BaseSource != "priority" || c.KEVPercent != 200 || c.RemediationPercent != 115 || c.RebootPercent != 100 ||
-		c.Points != 60 || !c.Capped || c.Rank != 1 || c.WeightPercent != 100 || c.Weighted != 60 {
+	// 55 x KEV 200% x no-verified-path 115% x no-fix 25% = 31.625 (the no-fix
+	// factor applies before the cap), rank 1.
+	if c.Base != 55 || c.BaseSource != "priority" || c.KEVPercent != 200 || c.RemediationPercent != 115 || c.RebootPercent != 100 || c.NoFixPercent != 25 ||
+		c.Points != 31.625 || c.Capped || c.Rank != 1 || c.WeightPercent != 100 || c.Weighted != 31.625 {
 		t.Fatalf("rank 1: %+v", c)
 	}
 	c = r.Explain.Contributions[1]
-	if c.Base != 5 || c.Points != 5 || c.Rank != 2 || c.WeightPercent != 70 || c.Weighted != 3.5 {
+	if c.Base != 5 || c.Points != 5 || c.NoFixPercent != 100 || c.Rank != 2 || c.WeightPercent != 70 || c.Weighted != 3.5 {
 		t.Fatalf("rank 2: %+v", c)
 	}
-	if e := r.Explain; e.Raw != 64 || e.KEVFloor == nil || e.KEVFloor.CVE != "CVE-SYNTHETIC-0001" || e.Final != 85 {
+	if e := r.Explain; e.Raw != 35 || e.KEVFloor == nil || e.KEVFloor.CVE != "CVE-SYNTHETIC-0001" || e.Final != 85 {
 		t.Fatalf("explain: %+v", e)
+	}
+
+	// One package with 12 CVEs: one ranked, the other 11 listed with the CVE
+	// that represents the package.
+	e6 := run(many(12, true, "low", correlate.VulnerableFixAvailable, correlate.RemediationAvailableAPT)...).Explain
+	if len(e6.Contributions) != 12 || !e6.Contributions[0].Ranked {
+		t.Fatalf("example 6 contributions: %+v", e6.Contributions)
+	}
+	for _, c := range e6.Contributions[1:] {
+		if c.Ranked || c.RankedAs != e6.Contributions[0].CVE || c.RankedAsRank != 1 || c.Points != 5 {
+			t.Fatalf("unranked contribution: %+v", c)
+		}
 	}
 
 	// Tail: 50 low findings, ranks 6-50 at 15%, capped at 15.
@@ -267,12 +303,12 @@ func TestGroupingPerCVEAndComponent(t *testing.T) {
 	b := fnd(1, "pkg-1", "high", correlate.VulnerableNoFix, correlate.RemediationNoVerifiedPath)
 	b.InstalledVersion = "2.0-1"
 	r := run(a, b)
-	if len(r.Explain.Contributions) != 1 || r.Explain.Contributions[0].Points != 40.25 || r.Checked != 2 || r.Explain.Contributions[0].Readings != 2 {
+	if len(r.Explain.Contributions) != 1 || r.Explain.Contributions[0].Points != 35 || r.Checked != 2 || r.Explain.Contributions[0].Readings != 2 {
 		t.Fatalf("contributions %+v checked %d", r.Explain.Contributions, r.Checked)
 	}
 	// On a points tie the UNKNOWN reading is kept (never hidden as resolved).
-	c := fnd(2, "pkg-1", "", correlate.VulnerableNoFix, correlate.RemediationUnknown)
-	d := fnd(2, "pkg-1", "", correlate.Unknown, correlate.RemediationUnknown)
+	c := fnd(2, "pkg-1", "", correlate.VulnerableFixAvailable, correlate.RemediationUnknown) // base 10
+	d := fnd(2, "pkg-1", "", correlate.Unknown, correlate.RemediationUnknown)                // base 10
 	d.InstalledVersion = "2.0-1"
 	if r := run(c, d); r.Resolved != 1 || r.Checked != 2 || r.Explain.Contributions[0].Exposure != string(correlate.Unknown) {
 		t.Fatalf("tie: resolved %d checked %d %+v", r.Resolved, r.Checked, r.Explain.Contributions)
@@ -652,5 +688,92 @@ func TestExplainShowsCVSSUsed(t *testing.T) {
 	g.CVSSBaseScore = fp(2.0)
 	if c := run(g).Explain.Contributions[0]; c.BaseSource != "uncertainty floor" || c.SeverityBase != 5 || c.CVSS == nil || *c.CVSS != 2.0 {
 		t.Fatalf("floored cvss contribution: %+v", c)
+	}
+}
+
+func TestNoFixFactor(t *testing.T) {
+	for _, tc := range []struct {
+		state correlate.ExposureState
+		want  float64
+	}{
+		{correlate.VulnerableFixAvailable, 35},
+		{correlate.VulnerableNoFix, 8.75},
+		{correlate.VulnerableDeferred, 8.75},
+		{correlate.IgnoredNoFix, 8.75},
+		{correlate.Pending, 8.75},
+		{correlate.Unknown, 35}, // never discounted
+	} {
+		c := run(fnd(1, "pkg-1", "high", tc.state, correlate.RemediationUnknown)).Explain.Contributions[0]
+		if c.Points != tc.want {
+			t.Errorf("%s: points %v, want %v", tc.state, c.Points, tc.want)
+		}
+	}
+	// The factor applies before the cap: 55 x 2 x 1.15 x 0.25 = 31.625, not
+	// 60 x 0.25.
+	c := run(kev(fnd(1, "pkg-1", "critical", correlate.VulnerableNoFix, correlate.RemediationNoVerifiedPath))).Explain.Contributions[0]
+	if c.Points != 31.625 || c.Capped {
+		t.Errorf("factor order: %+v", c)
+	}
+}
+
+// One contribution per package: a second CVE in the same package does not
+// add to the score, a CVE in another package does.
+func TestOneContributionPerPackage(t *testing.T) {
+	one := run(fnd(1, "pkg-1", "high", correlate.VulnerableFixAvailable, correlate.RemediationUnknown))
+	same := run(fnd(1, "pkg-1", "high", correlate.VulnerableFixAvailable, correlate.RemediationUnknown),
+		fnd(2, "pkg-1", "critical", correlate.VulnerableNoFix, correlate.RemediationUnknown)) // 13.75 < 35
+	other := run(fnd(1, "pkg-1", "high", correlate.VulnerableFixAvailable, correlate.RemediationUnknown),
+		fnd(2, "pkg-2", "high", correlate.VulnerableFixAvailable, correlate.RemediationUnknown))
+	if one.Score != 35 || same.Score != 35 || other.Score != 60 {
+		t.Fatalf("one %d same package %d other package %d; want 35 35 60", one.Score, same.Score, other.Score)
+	}
+	if len(same.Explain.Contributions) != 2 || same.Counts != (Counts{Critical: 1, High: 1}) {
+		t.Fatalf("every CVE still listed and counted: %+v %+v", same.Explain.Contributions, same.Counts)
+	}
+	// The kernel's sources rank as one package.
+	k := run(fnd(1, "linux", "high", correlate.VulnerableFixAvailable, correlate.RemediationUnknown),
+		fnd(2, "linux-signed", "high", correlate.VulnerableFixAvailable, correlate.RemediationUnknown))
+	if k.Score != 35 {
+		t.Fatalf("kernel ranked as two packages: %d", k.Score)
+	}
+}
+
+// The KEV floor applies even when the exploited finding is not the one that
+// represents its package in the ranking.
+func TestKEVFloorFromUnrankedFinding(t *testing.T) {
+	fixable := fnd(1, "pkg-1", "high", correlate.VulnerableFixAvailable, correlate.RemediationUnknown)
+	exploited := kev(fnd(2, "pkg-1", "low", correlate.VulnerableNoFix, correlate.RemediationUnknown))
+	r := run(fixable, exploited)
+	if r.Explain.Raw != 35 || r.Score != 85 || r.Explain.KEVFloor == nil || r.Explain.KEVFloor.CVE != exploited.CVE {
+		t.Fatalf("raw %d score %d floor %+v", r.Explain.Raw, r.Score, r.Explain.KEVFloor)
+	}
+	if len(r.Explain.Contributions) != 2 || r.Explain.Contributions[1].Ranked || r.Explain.Contributions[1].CVE != exploited.CVE {
+		t.Fatalf("contributions: %+v", r.Explain.Contributions)
+	}
+}
+
+// A representative without a CVE (unresolved kernel, UNKNOWN) is still
+// referenced by rank from the other contributions of its package.
+func TestRankedAsWithoutCVE(t *testing.T) {
+	unresolved := correlate.Finding{SourcePackage: "linux", Exposure: correlate.Unknown, Remediation: correlate.Remediation{Status: correlate.RemediationUnknown}}
+	r := run(unresolved, fnd(1, "linux-signed", "high", correlate.VulnerableNoFix, correlate.RemediationUnknown))
+	c := r.Explain.Contributions
+	if len(c) != 2 || !c[0].Ranked || c[0].CVE != "" || c[1].Ranked || c[1].RankedAs != "" || c[1].RankedAsRank != 1 {
+		t.Fatalf("contributions: %+v", c)
+	}
+}
+
+// The lowest severities with no fix still give a positive score.
+func TestNoFixMinimumSeverityStaysPositive(t *testing.T) {
+	for _, tc := range []struct {
+		priority string
+		points   float64
+	}{{"low", 1.25}, {"negligible", 0.5}} {
+		for _, st := range []correlate.ExposureState{correlate.VulnerableNoFix, correlate.VulnerableDeferred, correlate.IgnoredNoFix, correlate.Pending} {
+			r := run(fnd(1, "pkg-1", tc.priority, st, correlate.RemediationUnknown))
+			if r.Explain.Contributions[0].Points != tc.points || r.Score != 1 {
+				t.Errorf("%s %s: points %v score %d, want %v and 1", tc.priority, st, r.Explain.Contributions[0].Points, r.Score, tc.points)
+			}
+		}
 	}
 }
