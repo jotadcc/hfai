@@ -317,6 +317,16 @@ type candidate struct {
 // most conservative. On a cross-source conflict the highest rank wins, so a
 // clean NOT_EXPOSED can never override a non-clean reading, and a concrete
 // exposed state outranks UNKNOWN.
+//
+// IgnoredNoFix outranks VulnerableNoFix by policy (maintainer decision,
+// docs/handoff.md §F4): when the CVE Tracker cross-check is enabled and it
+// reports `ignored` for a package/CVE that OSV/OVAL only report as `needed`,
+// the tracker's `ignored` wins so the finding is IGNORED_NO_FIX (still
+// AFFECTED, scored at the ×0.25 no-fix weight, KEV floor still applies).
+// IgnoredNoFix is only ever produced from a cve-tracker advisory, so when the
+// cross-check is off there is no IgnoredNoFix candidate and a bare OSV/OVAL
+// `needed` still resolves to VULNERABLE_NO_FIX exactly as before. `ignored` is
+// never treated as NOT_EXPOSED.
 func conservativeRank(s ExposureState) int {
 	switch s {
 	case NotExposed:
@@ -329,9 +339,9 @@ func conservativeRank(s ExposureState) int {
 		return 3
 	case VulnerableDeferred:
 		return 4
-	case IgnoredNoFix:
-		return 5
 	case VulnerableNoFix:
+		return 5
+	case IgnoredNoFix:
 		return 6
 	default:
 		return 1

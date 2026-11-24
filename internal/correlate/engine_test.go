@@ -120,8 +120,11 @@ func TestMultipleInstalledVersionsEachEvaluated(t *testing.T) {
 }
 
 // TestDedupeConservativeWinsOnConflict confirms that when OSV and the CVE
-// Tracker disagree for the same (CVE, pkg, version), the most conservative
-// state wins and the conflict is recorded in ExposureDetail.
+// Tracker disagree for the same (CVE, pkg, version), the more conservative
+// state wins and the conflict is recorded in ExposureDetail. Here a clean OSV
+// reading (fix already installed) loses to the tracker's IGNORED_NO_FIX; by
+// policy IgnoredNoFix also outranks VulnerableNoFix (see conservativeRank and
+// TestTrackerIgnoredOutranksNeeded).
 func TestDedupeConservativeWinsOnConflict(t *testing.T) {
 	osv, oval := primaryUp()
 	inv := inventory.Inventory{
