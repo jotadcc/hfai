@@ -46,17 +46,24 @@ func response(b []byte) *http.Response {
 }
 func archive(t *testing.T) []byte {
 	t.Helper()
+	return osvArchiveOf(t, fixture(t, "stage0/ubuntu-usn-osv/USN-9151-1.json"))
+}
+
+// osvArchiveOf wraps one OSV record document as the tar.xz bulk archive
+// FetchOSVReport consumes, so a test can drive BuildFeedSet from a synthetic
+// record without a live network.
+func osvArchiveOf(t *testing.T, record []byte) []byte {
+	t.Helper()
 	var b bytes.Buffer
 	x, err := xz.NewWriter(&b)
 	if err != nil {
 		t.Fatal(err)
 	}
 	w := tar.NewWriter(x)
-	data := fixture(t, "stage0/ubuntu-usn-osv/USN-9151-1.json")
-	if err = w.WriteHeader(&tar.Header{Name: "record.json", Mode: 0600, Size: int64(len(data))}); err != nil {
+	if err = w.WriteHeader(&tar.Header{Name: "record.json", Mode: 0600, Size: int64(len(record))}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = w.Write(data); err != nil {
+	if _, err = w.Write(record); err != nil {
 		t.Fatal(err)
 	}
 	if err = w.Close(); err != nil {
@@ -206,6 +213,95 @@ func TestBetaF4TrackerIgnoredCrossCheck(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// osvF4Record is a synthetic OSV bulk record (labelled synthetic) with two
+// noble source packages: mozjs115 carries no fixed event (primary-feed
+// `needed`) and git carries one (primary-feed `released`). It lets the
+// BuildFeedSet cross-check scope be exercised end to end without a network.
+const osvF4Record = `{
+  "schema_version": "1.7.0",
+  "id": "USN-SYNTHETIC-F4-1",
+  "published": "2024-10-09T00:00:00Z",
+  "affected": [
+    {
+      "package": {"ecosystem": "Ubuntu:24.04:LTS", "name": "mozjs115", "purl": "pkg:deb/ubuntu/mozjs115@115.10.0-1?arch=source&distro=noble"},
+      "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}]}],
+      "ecosystem_specific": {"availability": "No subscription required"},
+      "database_specific": {"cves_map": {"ecosystem": "Ubuntu:24.04:LTS", "cves": [{"id": "CVE-2024-9680", "severity": [{"type": "Ubuntu", "score": "critical"}]}]}}
+    },
+    {
+      "package": {"ecosystem": "Ubuntu:24.04:LTS", "name": "git", "purl": "pkg:deb/ubuntu/git@2.43.0-1ubuntu7.4?arch=source&distro=noble"},
+      "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1:2.43.0-1ubuntu7.4"}]}],
+      "ecosystem_specific": {"availability": "No subscription required"},
+      "database_specific": {"cves_map": {"ecosystem": "Ubuntu:24.04:LTS", "cves": [{"id": "CVE-2018-1000021", "severity": [{"type": "Ubuntu", "score": "low"}]}]}}
+    }
+  ]
+}`
+
+// TestBuildFeedSetCrossCheckScope drives the real BuildFeedSet cross-check with
+// EnableTrackerCrossCheck true from fixtures only. It proves both the F4
+// cross-check scope — a primary-feed `needed` package (mozjs115) is
+// cross-checked while a `released`-only package (git) is not — and that the
+// enabled cross-check actually surfaces the tracker's noble `ignored` advisory
+// (the CVE-2024-9680 beta fixture) into FeedSet.Advisories.
+func TestBuildFeedSetCrossCheckScope(t *testing.T) {
+	osv := osvArchiveOf(t, []byte(osvF4Record))
+	listed := map[string]int{}
+	detailed := map[string]int{}
+	c := client(t, func(r *http.Request) (*http.Response, error) {
+		switch {
+		case strings.Contains(r.URL.Path, "/security/cves.json"):
+			pkg := r.URL.Query().Get("package")
+			listed[pkg]++
+			if pkg == "mozjs115" {
+				return response([]byte(`{"cves":[{"id":"CVE-2024-9680"}],"offset":0,"limit":100,"total_results":1}`)), nil
+			}
+			return response([]byte(`{"cves":[],"offset":0,"limit":100,"total_results":0}`)), nil
+		case strings.Contains(r.URL.Path, "/security/cves/"):
+			name := r.URL.Path[strings.LastIndexByte(r.URL.Path, '/')+1:]
+			id := strings.TrimSuffix(name, ".json")
+			detailed[id]++
+			return response(fixture(t, "feeds/cve-tracker/beta/"+id+".json")), nil
+		case strings.Contains(r.URL.Path, "osv"):
+			return response(osv), nil
+		default:
+			return nil, fmt.Errorf("offline") // OVAL unused here; OSV carries the needed/released readings
+		}
+	})
+	c.OSVURL = "https://synthetic.invalid/osv"
+	c.OVALBaseURL = "https://synthetic.invalid"
+	c.TrackerBaseURL = "https://synthetic.invalid"
+
+	fs := c.BuildFeedSet(context.Background(), BuildOptions{
+		Codename:                "noble",
+		EnableTrackerCrossCheck: true,
+		Packages:                []string{"mozjs115", "git"},
+	})
+
+	// Scope: only the `needed` package reaches the tracker.
+	if listed["mozjs115"] != 1 || detailed["CVE-2024-9680"] != 1 {
+		t.Fatalf("mozjs115 (needed) not cross-checked once: listed=%v detailed=%v", listed, detailed)
+	}
+	if listed["git"] != 0 {
+		t.Fatalf("git (released only) must not be cross-checked, got %d list calls", listed["git"])
+	}
+
+	// The enabled cross-check surfaces the tracker's noble ignored advisory.
+	var trackerIgnored bool
+	for _, a := range fs.Advisories["mozjs115"] {
+		if a.Source == "cve-tracker" && a.CVE == "CVE-2024-9680" && a.Status == "ignored" {
+			trackerIgnored = true
+		}
+	}
+	if !trackerIgnored {
+		t.Fatalf("no cve-tracker ignored advisory for mozjs115: %+v", fs.Advisories["mozjs115"])
+	}
+	for _, a := range fs.Advisories["git"] {
+		if a.Source == "cve-tracker" {
+			t.Fatalf("git must carry no cve-tracker advisory: %+v", fs.Advisories["git"])
+		}
 	}
 }
 

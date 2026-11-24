@@ -64,9 +64,19 @@ func (c *Client) BuildFeedSet(ctx context.Context, opts BuildOptions) correlate.
 		fs.Freshness = append(fs.Freshness, freshnessToShared(fr))
 	}
 
-	// Cross-check: CVE Tracker (fail-soft).
+	// Cross-check: CVE Tracker (fail-soft). Scoped to the source packages a
+	// primary feed already reports as `needed`: that is the exact conflict this
+	// policy resolves — a tracker `ignored` overruling an OSV/OVAL `needed`
+	// (§F4). Each cross-check is a paginated list plus a detail request per
+	// CVE, so running it against every installed source package would make a
+	// real-host scan extremely slow (and each package can hit its own timeout)
+	// for packages where no `needed` reading exists to overrule. A tracker
+	// error stays fail-soft and never aborts the scan.
 	if opts.EnableTrackerCrossCheck {
 		for _, pkg := range opts.Packages {
+			if !hasNeededAdvisory(fs.Advisories[pkg]) {
+				continue
+			}
 			adv, err := c.CrossCheckTracker(ctx, pkg, opts.Codename)
 			if err != nil {
 				continue // fall back to OSV/OVAL; never block
@@ -109,6 +119,21 @@ func (c *Client) BuildFeedSet(ctx context.Context, opts BuildOptions) correlate.
 	}
 
 	return fs
+}
+
+// hasNeededAdvisory reports whether a primary feed left a `needed` reading for
+// the source package: the only status a tracker `ignored` cross-check can
+// overrule (§F4). OSV advisories are merged into FeedSet.Advisories above, so
+// this reflects the primary-feed readings gathered for this scan. A package
+// without a `needed` reading is not worth the tracker's paginated list plus a
+// per-CVE detail round-trip.
+func hasNeededAdvisory(adv []correlate.Advisory) bool {
+	for _, a := range adv {
+		if a.Status == "needed" {
+			return true
+		}
+	}
+	return false
 }
 
 func mergeAdvisories(dst, src map[string][]correlate.Advisory) {
