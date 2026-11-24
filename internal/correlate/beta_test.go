@@ -158,3 +158,126 @@ func TestBetaNewerEqualUserspaceLeftoversAreNotExposure(t *testing.T) {
 		})
 	}
 }
+
+// A signed kernel image is genuinely installed with no matching generic
+// userspace package: no installed (source, version) pair carries the "linux"
+// source the advisory is keyed under. The image must still be found by looking
+// up advisories across its variant's source aliases (linux / linux-signed /
+// linux-meta) and assessed at its own version, rather than being missed.
+func TestBetaSignedImageWithoutUserspaceIsAssessed(t *testing.T) {
+	inv := hweInventory(
+		dpkg.ResolvedPackage{BinaryPackage: "linux-image-7.0.0-43-generic", BinaryVersion: "7.0.0-43.43~24.04.1", SourcePackage: "linux-signed-hwe-7.0", SourceVersion: "7.0.0-43.43~24.04.1"},
+		// A second, genuinely installed generic 6.8 image under the signed
+		// alias, and nothing else of the generic linux source (no linux-libc-dev,
+		// no headers).
+		dpkg.ResolvedPackage{BinaryPackage: "linux-image-6.8.0-52-generic", BinaryVersion: "6.8.0-52.52", SourcePackage: "linux-signed", SourceVersion: "6.8.0-52.52"},
+	)
+	a := Advisory{CVE: "CVE-SYNTHETIC-5", SourcePackage: "linux", Status: "released", Source: "osv", FixedVersion: "6.8.0-60.60", Priority: "high",
+		Ranges: []OSVRange{{Type: "ECOSYSTEM", Events: []map[string]string{{"introduced": "0"}, {"fixed": "6.8.0-60.60"}}}}}
+	r := Correlate(inv, betaFeeds("linux", a))
+
+	var found *Finding
+	for i := range r.Findings {
+		if r.Findings[i].CVE == "CVE-SYNTHETIC-5" {
+			f := r.Findings[i]
+			found = &f
+		}
+	}
+	if found == nil {
+		t.Fatalf("the signed image must be assessed for the linux-keyed advisory even without a linux userspace package: %+v", r.Findings)
+	}
+	if found.InstalledVersion != "6.8.0-52.52" {
+		t.Fatalf("signed image must be assessed at its own version 6.8.0-52.52, got %q: %+v", found.InstalledVersion, *found)
+	}
+	if found.Exposure != VulnerableFixAvailable {
+		t.Fatalf("signed image exposure = %q, want VULNERABLE_FIX_AVAILABLE: %+v", found.Exposure, *found)
+	}
+}
+
+// A userspace package and an installed image share an ABI but carry different
+// source versions: the userspace linux-libc-dev is above the fix while the
+// image is below it. The advisory must be assessed against the image's own
+// (lower) source version, so the fixed userspace version cannot make the
+// vulnerable image read NOT_EXPOSED.
+func TestBetaImageAssessedNotUserspaceAtSharedABI(t *testing.T) {
+	inv := hweInventory(
+		dpkg.ResolvedPackage{BinaryPackage: "linux-image-7.0.0-43-generic", BinaryVersion: "7.0.0-43.43~24.04.1", SourcePackage: "linux-signed-hwe-7.0", SourceVersion: "7.0.0-43.43~24.04.1"},
+		// Image below the fix (6.8.0-52.52), userspace above it (6.8.0-52.70):
+		// the same ABI 6.8.0-52, but different source versions.
+		dpkg.ResolvedPackage{BinaryPackage: "linux-image-6.8.0-52-generic", BinaryVersion: "6.8.0-52.52", SourcePackage: "linux-signed", SourceVersion: "6.8.0-52.52"},
+		dpkg.ResolvedPackage{BinaryPackage: "linux-libc-dev", BinaryVersion: "6.8.0-52.70", SourcePackage: "linux", SourceVersion: "6.8.0-52.70"},
+	)
+	a := Advisory{CVE: "CVE-SYNTHETIC-6", SourcePackage: "linux", Status: "released", Source: "osv", FixedVersion: "6.8.0-52.60", Priority: "critical",
+		Ranges: []OSVRange{{Type: "ECOSYSTEM", Events: []map[string]string{{"introduced": "0"}, {"fixed": "6.8.0-52.60"}}}}}
+	r := Correlate(inv, betaFeeds("linux", a))
+
+	var vulnerable bool
+	for _, f := range r.Findings {
+		if f.CVE != "CVE-SYNTHETIC-6" {
+			continue
+		}
+		if f.Exposure == NotExposed {
+			t.Fatalf("a fixed userspace version must not mask the vulnerable image: %+v", f)
+		}
+		if f.InstalledVersion == "6.8.0-52.52" && f.Exposure == VulnerableFixAvailable {
+			vulnerable = true
+		}
+	}
+	if !vulnerable {
+		t.Fatalf("the installed image below the fix must be VULNERABLE_FIX_AVAILABLE at its own 6.8.0-52.52: %+v", r.Findings)
+	}
+}
+
+// A version-tracking metapackage (linux-image-generic) is not a bootable
+// image: even though its source version parses an ABI, it must not validate
+// image-less userspace leftovers at that ABI into a kernel-exposure finding.
+func TestBetaMetapackageIsNotAnInstalledImage(t *testing.T) {
+	inv := hweInventory(
+		// The generic metapackage, whose source version carries a parseable ABI
+		// but which boots nothing on its own.
+		dpkg.ResolvedPackage{BinaryPackage: "linux-image-generic", BinaryVersion: "6.8.0-52.52", SourcePackage: "linux-meta", SourceVersion: "6.8.0-52.52"},
+		// Image-less generic userspace leftovers at the same ABI.
+		dpkg.ResolvedPackage{BinaryPackage: "linux-libc-dev", BinaryVersion: "6.8.0-52.52", SourcePackage: "linux", SourceVersion: "6.8.0-52.52"},
+		dpkg.ResolvedPackage{BinaryPackage: "linux-headers-6.8.0-52-generic", BinaryVersion: "6.8.0-52.52", SourcePackage: "linux", SourceVersion: "6.8.0-52.52"},
+	)
+	a := Advisory{CVE: "CVE-SYNTHETIC-7", SourcePackage: "linux", Status: "released", Source: "osv", FixedVersion: "6.8.0-60.60", Priority: "critical",
+		Ranges: []OSVRange{{Type: "ECOSYSTEM", Events: []map[string]string{{"introduced": "0"}, {"fixed": "6.8.0-60.60"}}}}}
+	r := Correlate(inv, betaFeeds("linux", a))
+	for _, f := range r.Findings {
+		if f.CVE == "CVE-SYNTHETIC-7" {
+			t.Fatalf("a metapackage plus image-less leftovers must not be an installed image / kernel exposure: %+v", f)
+		}
+	}
+}
+
+// When the running kernel cannot be resolved, image-based filtering still
+// applies: a kernel-source userspace package with no installed image backing
+// it must not produce an ordinary exposure finding. The image association
+// cannot be established, so it is retained as UNKNOWN, never VULNERABLE.
+func TestBetaUnresolvedKernelImagelessUserspaceIsUnknown(t *testing.T) {
+	inv := inventory.Inventory{
+		Arch: "amd64",
+		Kernel: system.KernelInfo{
+			Running: "6.8.0-52-generic", // resolved source package/version empty
+		},
+		Packages: []dpkg.ResolvedPackage{
+			{BinaryPackage: "linux-libc-dev", BinaryVersion: "6.8.0-52.52", SourcePackage: "linux", SourceVersion: "6.8.0-52.52"},
+		},
+	}
+	a := Advisory{CVE: "CVE-SYNTHETIC-8", SourcePackage: "linux", Status: "released", Source: "osv", FixedVersion: "6.8.0-60.60", Priority: "critical",
+		Ranges: []OSVRange{{Type: "ECOSYSTEM", Events: []map[string]string{{"introduced": "0"}, {"fixed": "6.8.0-60.60"}}}}}
+	r := Correlate(inv, betaFeeds("linux", a))
+	var found bool
+	for _, f := range r.Findings {
+		if f.CVE != "CVE-SYNTHETIC-8" {
+			continue
+		}
+		found = true
+		if f.Exposure != Unknown {
+			t.Fatalf("image-less kernel userspace with an unresolved running kernel must be UNKNOWN, not %q: %+v", f.Exposure, f)
+		}
+	}
+	if !found {
+		t.Fatalf("the image-less kernel userspace leftover must be retained as UNKNOWN, not dropped: %+v", r.Findings)
+	}
+}
