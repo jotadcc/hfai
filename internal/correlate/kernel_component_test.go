@@ -71,7 +71,10 @@ func TestMergeRunningKernelComponent(t *testing.T) {
 				"linux-signed": {{CVE: "CVE-SYNTHETIC-0001", SourcePackage: "linux-signed", Status: "released", FixedVersion: "6.8.0-149.149", Source: "oval"}},
 			},
 			wants: []kcWant{
-				{cve: "CVE-SYNTHETIC-0001", pkg: "linux-signed", ver: runningVer, exposure: VulnerableFixAvailable, source: "osv+oval", annoSubstr: []string{"running-kernel component (ABI 6.8.0-147)", "linux [osv]", "linux-signed [oval]"}},
+				// Alias-keyed linux (OSV) evidence is fed into the running-kernel
+				// candidate set and merged with the signed image (OVAL) there, so
+				// the finding is already one component under linux-signed.
+				{cve: "CVE-SYNTHETIC-0001", pkg: "linux-signed", ver: runningVer, exposure: VulnerableFixAvailable, source: "osv+oval"},
 				{cve: "CVE-SYNTHETIC-0001", pkg: "linux", ver: runningVer, absent: true},
 			},
 			wantCVECount: map[string]int{"CVE-SYNTHETIC-0001": 1},
@@ -85,7 +88,7 @@ func TestMergeRunningKernelComponent(t *testing.T) {
 				"linux-signed": {{CVE: "CVE-SYNTHETIC-0002", SourcePackage: "linux-signed", Status: "needed", Source: "oval"}},
 			},
 			wants: []kcWant{
-				{cve: "CVE-SYNTHETIC-0002", pkg: "linux-signed", ver: runningVer, exposure: VulnerableNoFix, source: "osv+oval", annoSubstr: []string{"cross-source state conflict", "linux[osv]=VULNERABLE_FIX_AVAILABLE", "linux-signed[oval]=VULNERABLE_NO_FIX"}},
+				{cve: "CVE-SYNTHETIC-0002", pkg: "linux-signed", ver: runningVer, exposure: VulnerableNoFix, source: "osv+oval", annoSubstr: []string{"cross-source conflict", "osv=VULNERABLE_FIX_AVAILABLE", "oval=VULNERABLE_NO_FIX"}},
 			},
 			wantCVECount: map[string]int{"CVE-SYNTHETIC-0002": 1},
 		},
