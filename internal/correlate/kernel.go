@@ -100,8 +100,8 @@ func kernelSourceAliases(variant string) []string {
 
 // advisoriesForKernelImage gathers every advisory that applies to one installed
 // kernel image: the source-keyed advisories under each of its variant's
-// aliases, plus any advisory keyed directly to one of the image's binary
-// packages. Each is re-keyed to the image's own source package so
+// aliases, plus any advisory keyed directly to the image binary itself
+// (not headers, tools or other userspace packages of the same source). Each is re-keyed to the image's own source package so
 // candidatesForPackage accepts it and the finding is reported against the
 // installed image at its own version.
 func advisoriesForKernelImage(img kernelImage, inv inventory.Inventory, feeds FeedSet) []Advisory {
@@ -113,7 +113,7 @@ func advisoriesForKernelImage(img kernelImage, inv inventory.Inventory, feeds Fe
 		}
 	}
 	for _, p := range inv.Packages {
-		if p.SourcePackage != img.source || p.SourceVersion != img.version {
+		if p.SourcePackage != img.source || p.SourceVersion != img.version || !isKernelImageBinary(p.BinaryPackage) {
 			continue
 		}
 		for _, a := range feeds.Advisories[p.BinaryPackage] {

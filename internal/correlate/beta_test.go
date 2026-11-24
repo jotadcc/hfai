@@ -281,3 +281,62 @@ func TestBetaUnresolvedKernelImagelessUserspaceIsUnknown(t *testing.T) {
 		t.Fatalf("the image-less kernel userspace leftover must be retained as UNKNOWN, not dropped: %+v", r.Findings)
 	}
 }
+
+// The only installed package of the running HWE kernel is its signed image;
+// there is no linux-hwe-7.0 userspace package. A linux-hwe-7.0-keyed advisory
+// must still reach the running image through source aliases and be assessed
+// at the running image's version.
+func TestBetaRunningSignedImageWithoutUserspaceIsAssessed(t *testing.T) {
+	inv := hweInventory(
+		dpkg.ResolvedPackage{BinaryPackage: "linux-image-7.0.0-43-generic", BinaryVersion: "7.0.0-43.43~24.04.1", SourcePackage: "linux-signed-hwe-7.0", SourceVersion: "7.0.0-43.43~24.04.1"},
+	)
+	a := Advisory{CVE: "CVE-SYNTHETIC-9", SourcePackage: "linux-hwe-7.0", Status: "released", Source: "osv", FixedVersion: "7.0.0-50.50~24.04.1", Priority: "high",
+		Ranges: []OSVRange{{Type: "ECOSYSTEM", Events: []map[string]string{{"introduced": "0"}, {"fixed": "7.0.0-50.50~24.04.1"}}}}}
+	r := Correlate(inv, betaFeeds("linux-hwe-7.0", a))
+
+	var found *Finding
+	for i := range r.Findings {
+		if r.Findings[i].CVE == "CVE-SYNTHETIC-9" {
+			f := r.Findings[i]
+			found = &f
+		}
+	}
+	if found == nil {
+		t.Fatalf("the running signed image must be assessed for the linux-hwe-7.0 advisory even without a matching userspace package: %+v", r.Findings)
+	}
+	if found.SourcePackage != "linux-signed-hwe-7.0" || found.InstalledVersion != "7.0.0-43.43~24.04.1" {
+		t.Fatalf("running image must be assessed at linux-signed-hwe-7.0 7.0.0-43.43~24.04.1, got %s %s: %+v", found.SourcePackage, found.InstalledVersion, *found)
+	}
+	if found.Exposure != VulnerableFixAvailable {
+		t.Fatalf("running image exposure = %q, want VULNERABLE_FIX_AVAILABLE: %+v", found.Exposure, *found)
+	}
+}
+
+// A userspace package at the running kernel's ABI is already above the fix,
+// while the running image is still below it. The advisory must be assessed
+// against the running image's version, not the userspace version.
+func TestBetaRunningImageNotMaskedByUserspaceAtSameABI(t *testing.T) {
+	inv := hweInventory(
+		dpkg.ResolvedPackage{BinaryPackage: "linux-image-7.0.0-43-generic", BinaryVersion: "7.0.0-43.43~24.04.1", SourcePackage: "linux-signed-hwe-7.0", SourceVersion: "7.0.0-43.43~24.04.1"},
+		dpkg.ResolvedPackage{BinaryPackage: "linux-headers-7.0.0-43-generic", BinaryVersion: "7.0.0-43.80~24.04.1", SourcePackage: "linux-hwe-7.0", SourceVersion: "7.0.0-43.80~24.04.1"},
+	)
+	a := Advisory{CVE: "CVE-SYNTHETIC-10", SourcePackage: "linux-hwe-7.0", Status: "released", Source: "osv", FixedVersion: "7.0.0-43.60~24.04.1", Priority: "critical",
+		Ranges: []OSVRange{{Type: "ECOSYSTEM", Events: []map[string]string{{"introduced": "0"}, {"fixed": "7.0.0-43.60~24.04.1"}}}}}
+	r := Correlate(inv, betaFeeds("linux-hwe-7.0", a))
+
+	var vulnerable bool
+	for _, f := range r.Findings {
+		if f.CVE != "CVE-SYNTHETIC-10" {
+			continue
+		}
+		if f.Exposure == NotExposed {
+			t.Fatalf("a fixed userspace version must not mask the vulnerable running image: %+v", f)
+		}
+		if f.SourcePackage == "linux-signed-hwe-7.0" && f.InstalledVersion == "7.0.0-43.43~24.04.1" && f.Exposure == VulnerableFixAvailable {
+			vulnerable = true
+		}
+	}
+	if !vulnerable {
+		t.Fatalf("the running image below the fix must be VULNERABLE_FIX_AVAILABLE at 7.0.0-43.43~24.04.1: %+v", r.Findings)
+	}
+}

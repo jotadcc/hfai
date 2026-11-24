@@ -131,12 +131,13 @@ func Correlate(inv inventory.Inventory, feeds FeedSet) Result {
 				}
 				continue
 			case hasInstalledKernelImageABI(inv, variant, abi):
-				// The running kernel's own image/leftover falls through to the
-				// running-kernel path; any other installed image is assessed by
-				// the image-driven pass, so skip this package here.
-				if !(kernelKnown && variant == runningVariant && abi == runningABI) {
-					continue
-				}
+				// Other installed images are assessed by the image-driven pass
+				// at the image's own version. The running kernel's own leftover
+				// is skipped here so a fixed userspace version at the same ABI
+				// cannot mask the running image; its alias-keyed advisories are
+				// fed into the running-kernel component below, assessed at the
+				// running image's version.
+				continue
 			case kernelKnown && variant == runningVariant:
 				byCVE, order := candidatesForPackage(sv.pkg, kernelVer, advisories)
 				for _, cve := range order {
@@ -166,21 +167,44 @@ func Correlate(inv inventory.Inventory, feeds FeedSet) Result {
 		}
 	}
 
-	// Installed kernel images that are not the running kernel drive their own
-	// assessment. A kernel CVE is real only against a bootable image, and the
-	// advisory can be keyed under any of the variant's source aliases (linux,
-	// linux-signed, linux-meta and the hwe/flavor equivalents), which need not
-	// be installed as a userspace package or share the image's own source name.
-	// Each image is assessed at its own source package and version, so a fixed
-	// userspace package at the same ABI cannot mask a vulnerable image and a
-	// signed image with no matching userspace package is still assessed. The
-	// running kernel's own image is handled by the running-kernel component.
+	// Installed kernel images drive their own assessment. A kernel CVE is real
+	// only against a bootable image, and the advisory can be keyed under any of
+	// the variant's source aliases (linux, linux-signed, linux-meta and the
+	// hwe/flavor equivalents), which need not be installed as a userspace
+	// package or share the image's own source name. Each non-running image is
+	// assessed at its own source package and version, so a fixed userspace
+	// package at the same ABI cannot mask a vulnerable image and a signed image
+	// with no matching userspace package is still assessed. The running kernel's
+	// image is fed into the running-kernel component so alias-keyed advisories
+	// are not missed when the only installed package is the signed running image.
 	for _, img := range distinctInstalledKernelImages(inv) {
-		if kernelKnown && img.variant == runningVariant && img.abi == runningABI {
-			continue
-		}
 		advisories := advisoriesForKernelImage(img, inv, feeds)
 		if len(advisories) == 0 {
+			continue
+		}
+		if kernelKnown && img.variant == runningVariant && img.abi == runningABI {
+			// The running image itself is already walked in the package loop.
+			// Other aliases (e.g. linux-hwe-* when only linux-signed-hwe-* is
+			// installed, or when that alias exists only as skipped userspace)
+			// still need to reach the running-kernel component, assessed at
+			// the running image's version.
+			var extra []Advisory
+			for _, alias := range kernelSourceAliases(img.variant) {
+				if alias == img.source {
+					continue
+				}
+				for _, a := range feeds.Advisories[alias] {
+					a.SourcePackage = img.source
+					extra = append(extra, a)
+				}
+			}
+			if len(extra) == 0 {
+				continue
+			}
+			byCVE, order := candidatesForPackage(img.source, img.version, extra)
+			for _, cve := range order {
+				addKernel(cve, byCVE[cve])
+			}
 			continue
 		}
 		byCVE, order := candidatesForPackage(img.source, img.version, advisories)
