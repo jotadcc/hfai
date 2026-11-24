@@ -31,6 +31,28 @@ func kernelFindings(inv inventory.Inventory, _ FeedSet) []Finding {
 	}}
 }
 
+// isKernelImageBinary reports whether a binary package name is a bootable
+// kernel image (signed or unsigned), e.g. "linux-image-6.8.0-149-generic" or
+// "linux-image-unsigned-6.8.0-149-generic", ignoring any ":arch" qualifier.
+// Userspace packages built from the same kernel source (linux-libc-dev,
+// linux-tools-*, linux-headers-*) are not kernel images.
+func isKernelImageBinary(name string) bool {
+	base, _, _ := strings.Cut(name, ":")
+	return strings.HasPrefix(base, "linux-image-")
+}
+
+// hasInstalledKernelImage reports whether a kernel-family (source, version)
+// pair has an actual installed kernel image binary, i.e. a bootable kernel
+// rather than only residual userspace packages (headers/tools/libc-dev).
+func hasInstalledKernelImage(inv inventory.Inventory, src, ver string) bool {
+	for _, p := range inv.Packages {
+		if p.SourcePackage == src && p.SourceVersion == ver && isKernelImageBinary(p.BinaryPackage) {
+			return true
+		}
+	}
+	return false
+}
+
 func kernelPackageLabel(inv inventory.Inventory) string {
 	if inv.Kernel.ResolvedSourcePackage != "" {
 		return inv.Kernel.ResolvedSourcePackage

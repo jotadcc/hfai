@@ -139,6 +139,20 @@ func advisoriesFromOSV(rec osvRecord, codename string) ([]correlate.Advisory, er
 }
 
 func advisoriesFromOSVReport(rec osvRecord, codename string, report *OSVParseReport) ([]correlate.Advisory, error) {
+	// Livepatch Security Notices (LSN-*) describe kernel live-patch module
+	// coverage, not Ubuntu package fix availability. Their records are
+	// published under the Pro ecosystem yet carry a plain distro=<codename>
+	// purl, which the identifier cross-check below would otherwise read as a
+	// contradiction and turn into a coverage gap (the amd64 beta recorded one
+	// per LSN record, making the whole assessment unavailable). A Livepatch
+	// status is never evidence that a package is fixed or mitigated, so no
+	// package-correlation advisory is emitted from an LSN record even when it
+	// maps CVEs: it is simply not package coverage and must not count as a gap
+	// or a contradiction.
+	if isLivepatchNotice(rec.ID) {
+		report.Skipped["livepatch notice"]++
+		return nil, nil
+	}
 	var out []correlate.Advisory
 	for _, aff := range rec.Affected {
 		distro, hasDistro := purlDistro(aff.Package.Purl)
@@ -236,6 +250,13 @@ func highestFixedVersion(events []string) string {
 		return best
 	}
 	return fallback
+}
+
+// isLivepatchNotice reports whether an OSV record id is a Canonical Livepatch
+// Security Notice (e.g. "LSN-0113-1"). These describe live-patch module
+// coverage, not package fix availability.
+func isLivepatchNotice(id string) bool {
+	return strings.HasPrefix(id, "LSN-")
 }
 
 // purlDistro extracts the distro= query parameter from an OSV package URL,
