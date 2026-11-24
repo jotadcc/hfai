@@ -106,8 +106,9 @@ func TestMergeRunningKernelComponent(t *testing.T) {
 			name:    "different ABI is not merged into the running kernel",
 			running: "6.8.0-147-generic",
 			pkgs: append(kernelPkgs(),
-				// Headers for a newer ABI left installed alongside the running kernel.
-				dpkg.ResolvedPackage{BinaryPackage: "linux-headers-6.8.0-150", SourcePackage: "linux", SourceVersion: "6.8.0-150.150", BinaryVersion: "6.8.0-150.150"}),
+				// A second kernel image for a newer ABI installed alongside the
+				// running kernel (a genuine distinct image, not a userspace leftover).
+				dpkg.ResolvedPackage{BinaryPackage: "linux-image-6.8.0-150-generic", SourcePackage: "linux", SourceVersion: "6.8.0-150.150", BinaryVersion: "6.8.0-150.150"}),
 			advisories: map[string][]Advisory{
 				// Keyed under "linux" => applies to the non-running 6.8.0-150 ABI.
 				"linux":        {{CVE: "CVE-SYNTHETIC-0004", SourcePackage: "linux", Status: "released", FixedVersion: "6.8.0-151.151", Source: "osv"}},
@@ -115,7 +116,8 @@ func TestMergeRunningKernelComponent(t *testing.T) {
 			},
 			wants: []kcWant{
 				// The running-ABI "linux" (headers) finding merges into the booted
-				// image's source; the non-running 6.8.0-150 ABI stays its own finding.
+				// image's source; the non-running 6.8.0-150 image stays its own
+				// finding, assessed at its own version.
 				{cve: "CVE-SYNTHETIC-0004", pkg: "linux-signed", ver: runningVer, exposure: VulnerableFixAvailable, source: "osv+oval"},
 				{cve: "CVE-SYNTHETIC-0004", pkg: "linux", ver: "6.8.0-150.150", exposure: VulnerableFixAvailable, source: "osv"},
 			},
