@@ -305,6 +305,110 @@ func TestBuildFeedSetCrossCheckScope(t *testing.T) {
 	}
 }
 
+// osvGitReleasedRecord is a synthetic OSV bulk record (labelled synthetic) with
+// a single noble source package, git, carrying a fixed event (primary-feed
+// `released`) and no mention of mozjs115. Paired with the OVAL fixture below it
+// makes mozjs115 `needed` in OVAL only.
+const osvGitReleasedRecord = `{
+  "schema_version": "1.7.0",
+  "id": "USN-SYNTHETIC-F4-2",
+  "published": "2024-10-09T00:00:00Z",
+  "affected": [
+    {
+      "package": {"ecosystem": "Ubuntu:24.04:LTS", "name": "git", "purl": "pkg:deb/ubuntu/git@2.43.0-1ubuntu7.4?arch=source&distro=noble"},
+      "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1:2.43.0-1ubuntu7.4"}]}],
+      "ecosystem_specific": {"availability": "No subscription required"},
+      "database_specific": {"cves_map": {"ecosystem": "Ubuntu:24.04:LTS", "cves": [{"id": "CVE-2018-1000021", "severity": [{"type": "Ubuntu", "score": "low"}]}]}}
+    }
+  ]
+}`
+
+// TestBuildFeedSetCrossCheckScopeOVALNeeded is the OVAL-only companion to
+// TestBuildFeedSetCrossCheckScope: here OSV reports mozjs115 nowhere (only git,
+// `released`), and the `needed` reading for mozjs115 comes solely from the OVAL
+// feed. Since OVAL is normalized to advisories only at correlation time, the
+// cross-check scope must consult OVAL directly (OVALModel.NeededSourcePackages)
+// so the OVAL-only `needed` package is still cross-checked, while a package that
+// is `needed` in neither feed (git) is not.
+func TestBuildFeedSetCrossCheckScopeOVALNeeded(t *testing.T) {
+	osv := osvArchiveOf(t, []byte(osvGitReleasedRecord))
+	oval := fixture(t, "feeds/oval/synthetic-f4-mozjs-needed.xml.bz2")
+	listed := map[string]int{}
+	detailed := map[string]int{}
+	c := client(t, func(r *http.Request) (*http.Response, error) {
+		switch {
+		case strings.Contains(r.URL.Path, "/security/cves.json"):
+			pkg := r.URL.Query().Get("package")
+			listed[pkg]++
+			if pkg == "mozjs115" {
+				return response([]byte(`{"cves":[{"id":"CVE-2024-9680"}],"offset":0,"limit":100,"total_results":1}`)), nil
+			}
+			return response([]byte(`{"cves":[],"offset":0,"limit":100,"total_results":0}`)), nil
+		case strings.Contains(r.URL.Path, "/security/cves/"):
+			name := r.URL.Path[strings.LastIndexByte(r.URL.Path, '/')+1:]
+			id := strings.TrimSuffix(name, ".json")
+			detailed[id]++
+			return response(fixture(t, "feeds/cve-tracker/beta/"+id+".json")), nil
+		case strings.Contains(r.URL.Path, "oval"):
+			return response(oval), nil
+		case strings.Contains(r.URL.Path, "osv"):
+			return response(osv), nil
+		default:
+			return nil, fmt.Errorf("offline")
+		}
+	})
+	c.OSVURL = "https://synthetic.invalid/osv"
+	c.OVALBaseURL = "https://synthetic.invalid"
+	c.TrackerBaseURL = "https://synthetic.invalid"
+
+	inv := inventory.Inventory{
+		Release: system.OSRelease{VersionCodename: "noble"},
+		Packages: []dpkg.ResolvedPackage{
+			{BinaryPackage: "libmozjs-115-0t64", BinaryVersion: "115.10.0-1", SourcePackage: "mozjs115", SourceVersion: "115.10.0-1"},
+			{BinaryPackage: "git", BinaryVersion: "1:2.43.0-1ubuntu7.3", SourcePackage: "git", SourceVersion: "1:2.43.0-1ubuntu7.3"},
+		},
+	}
+	fs := c.BuildFeedSet(context.Background(), BuildOptions{
+		Codename:                "noble",
+		EnableTrackerCrossCheck: true,
+		Packages:                []string{"mozjs115", "git"},
+		Inventory:               inv,
+	})
+
+	// Both primary feeds must be available, so mozjs115's `needed` comes from
+	// OVAL rather than from an OVAL outage.
+	if !fs.OSV.Available || !fs.OVAL.Available {
+		t.Fatalf("expected both primary feeds available: osv=%+v oval=%+v", fs.OSV, fs.OVAL)
+	}
+
+	// Scope: the OVAL-only `needed` package reaches the tracker exactly once.
+	if listed["mozjs115"] != 1 || detailed["CVE-2024-9680"] != 1 {
+		t.Fatalf("mozjs115 (OVAL-only needed) not cross-checked once: listed=%v detailed=%v", listed, detailed)
+	}
+	// git is `released` in OSV and absent from OVAL: not `needed` in either feed.
+	if listed["git"] != 0 {
+		t.Fatalf("git (released only) must not be cross-checked, got %d list calls", listed["git"])
+	}
+
+	// The enabled cross-check surfaced the tracker's noble ignored advisory.
+	var trackerIgnored bool
+	for _, a := range fs.Advisories["mozjs115"] {
+		if a.Source == "cve-tracker" && a.CVE == "CVE-2024-9680" && a.Status == "ignored" {
+			trackerIgnored = true
+		}
+	}
+	if !trackerIgnored {
+		t.Fatalf("no cve-tracker ignored advisory for mozjs115: %+v", fs.Advisories["mozjs115"])
+	}
+	// The OVAL advisories must not have been merged into FeedSet.Advisories here
+	// (Correlate owns that): mozjs115 carries only the tracker's cross-check row.
+	for _, a := range fs.Advisories["mozjs115"] {
+		if a.Source == "oval" {
+			t.Fatalf("OVAL advisory must not be merged into FeedSet.Advisories by BuildFeedSet: %+v", fs.Advisories["mozjs115"])
+		}
+	}
+}
+
 func TestTrackerGuidanceDocumented(t *testing.T) {
 	if !strings.Contains(trackerProductionGuidance, "not intended for production or automated use") {
 		t.Fatal("guidance missing")

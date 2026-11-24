@@ -5,6 +5,7 @@ import (
 
 	"github.com/jotadcc/hfai/internal/cache"
 	"github.com/jotadcc/hfai/internal/correlate"
+	"github.com/jotadcc/hfai/internal/inventory"
 )
 
 // BuildOptions parameterizes BuildFeedSet.
@@ -22,6 +23,12 @@ type BuildOptions struct {
 	EnableLaunchpad         bool
 	// NVDCVEs, if set, are enriched one request at a time via the NVD API.
 	NVDCVEs []string
+	// Inventory scopes the tracker cross-check: it is read only when
+	// EnableTrackerCrossCheck is on, to find source packages OVAL reports as
+	// `needed` (OVAL is normalized to advisories only at correlation time, so
+	// those readings are not yet in FeedSet.Advisories here). Fail-soft: a nil
+	// OVAL model simply contributes no OVAL-derived `needed` packages.
+	Inventory inventory.Inventory
 }
 
 // BuildFeedSet fetches the configured feeds and assembles a correlate.FeedSet.
@@ -73,8 +80,18 @@ func (c *Client) BuildFeedSet(ctx context.Context, opts BuildOptions) correlate.
 	// for packages where no `needed` reading exists to overrule. A tracker
 	// error stays fail-soft and never aborts the scan.
 	if opts.EnableTrackerCrossCheck {
+		// OSV advisories are already in fs.Advisories; OVAL readings are only
+		// normalized to advisories at correlation time, so an OVAL-only `needed`
+		// package (including when OSV is unavailable) would be missed. Pull the
+		// OVAL-derived `needed` source packages here so they are cross-checked
+		// too, intersected with opts.Packages below. A nil OVAL model yields an
+		// empty set (fail-soft).
+		var ovalNeeded map[string]bool
+		if fs.OVALModel != nil {
+			ovalNeeded = fs.OVALModel.NeededSourcePackages(opts.Inventory)
+		}
 		for _, pkg := range opts.Packages {
-			if !hasNeededAdvisory(fs.Advisories[pkg]) {
+			if !hasNeededAdvisory(fs.Advisories[pkg]) && !ovalNeeded[pkg] {
 				continue
 			}
 			adv, err := c.CrossCheckTracker(ctx, pkg, opts.Codename)
@@ -121,12 +138,13 @@ func (c *Client) BuildFeedSet(ctx context.Context, opts BuildOptions) correlate.
 	return fs
 }
 
-// hasNeededAdvisory reports whether a primary feed left a `needed` reading for
-// the source package: the only status a tracker `ignored` cross-check can
-// overrule (§F4). OSV advisories are merged into FeedSet.Advisories above, so
-// this reflects the primary-feed readings gathered for this scan. A package
-// without a `needed` reading is not worth the tracker's paginated list plus a
-// per-CVE detail round-trip.
+// hasNeededAdvisory reports whether a `needed` reading is present for the
+// source package: the only status a tracker `ignored` cross-check can overrule
+// (§F4). It is applied to the OSV advisories merged into FeedSet.Advisories
+// above; OVAL-derived `needed` packages are checked separately via
+// OVALModel.NeededSourcePackages, since OVAL is normalized to advisories only
+// at correlation time. A package without a `needed` reading is not worth the
+// tracker's paginated list plus a per-CVE detail round-trip.
 func hasNeededAdvisory(adv []correlate.Advisory) bool {
 	for _, a := range adv {
 		if a.Status == "needed" {
