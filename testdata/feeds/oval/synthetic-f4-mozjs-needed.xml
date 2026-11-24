@@ -1,0 +1,7 @@
+<!-- SYNTHETIC. Minimal noble OVAL document for the F4 cross-check scope test:
+     a single vulnerability definition whose stateless dpkginfo_test makes the
+     installed binary libmozjs-115-0t64 (source mozjs115) read `needed` (no
+     fixed version), with no mention of git. It carries only the fields HFAI
+     reads. CVE-2024-9680 is used so the enabled tracker cross-check surfaces
+     the beta `ignored` advisory fixture. Not a live OVAL recapture. -->
+<oval_definitions xmlns:linux="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"><definitions><definition id="oval:com.ubuntu.noble:def:synthetic-f4" class="vulnerability"><metadata><reference source="CVE" ref_id="CVE-2024-9680"/><advisory><cve priority="critical">CVE-2024-9680</cve></advisory></metadata><criteria><criterion test_ref="oval:com.ubuntu.noble:tst:synthetic-f4"/></criteria></definition></definitions><tests><linux:dpkginfo_test id="oval:com.ubuntu.noble:tst:synthetic-f4" check="at least one"><linux:object object_ref="oval:com.ubuntu.noble:obj:synthetic-f4"/></linux:dpkginfo_test></tests><objects><linux:dpkginfo_object id="oval:com.ubuntu.noble:obj:synthetic-f4"><linux:name>libmozjs-115-0t64</linux:name></linux:dpkginfo_object></objects></oval_definitions>

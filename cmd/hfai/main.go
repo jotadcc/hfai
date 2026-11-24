@@ -40,6 +40,7 @@ var buildFeeds = func(ctx context.Context, inv inventory.Inventory, trackerCross
 	if trackerCrossCheck {
 		opts.EnableTrackerCrossCheck = true
 		opts.Packages = distinctSourcePackages(inv)
+		opts.Inventory = inv
 	}
 	return feeds.NewClient(c).BuildFeedSet(ctx, opts), nil
 }

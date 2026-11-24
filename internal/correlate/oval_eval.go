@@ -346,6 +346,35 @@ func (m *OVALModel) advisories(inv inventory.Inventory) (map[string][]Advisory, 
 	return out, gaps
 }
 
+// NeededSourcePackages returns the set of installed source packages for which
+// OVAL leaves a `needed` reading on an installed binary. The feeds layer uses
+// it to scope the fail-soft CVE Tracker cross-check to the packages a primary
+// feed already reports as `needed` (§F4): OVAL readings are only normalized to
+// advisories at correlation time, so an OVAL-only `needed` package would
+// otherwise be invisible to that scope. This does not merge OVAL advisories
+// into the FeedSet; Correlate still does that.
+func (m *OVALModel) NeededSourcePackages(inv inventory.Inventory) map[string]bool {
+	adv, _ := m.advisories(inv)
+	src := make(map[string]string, len(inv.Packages))
+	for _, p := range inv.Packages {
+		if p.BinaryPackage != "" && p.SourcePackage != "" {
+			src[p.BinaryPackage] = p.SourcePackage
+		}
+	}
+	out := map[string]bool{}
+	for bin, list := range adv {
+		for _, a := range list {
+			if a.Status == "needed" {
+				if s := src[bin]; s != "" {
+					out[s] = true
+				}
+				break
+			}
+		}
+	}
+	return out
+}
+
 var kernelReleasePattern = regexp.MustCompile(`^[0-9][0-9.]*-[0-9]+[-\w]+$`)
 
 func (m *OVALModel) evalKernelTest(t OVALTest, inv inventory.Inventory) ovalTruth {
