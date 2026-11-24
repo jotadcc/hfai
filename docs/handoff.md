@@ -233,6 +233,25 @@ Share card (`internal/share`):
 Terminal output of `hfai scan` (#9):
 - Simple coloured summary: title, risk score `/100` with a level dot, Critical/High/Medium counts and the verdict, followed by the findings.
 
+## Private beta amd64 engine fixes (`fix/beta-amd64`, #11)
+
+Status: implemented on top of the beta commit (`beta/amd64-2026-11-20`). The amd64 beta (`docs/beta/amd64-2026-11-20.md`) left three correlation false positives with failing regression tests; this branch fixes F1–F3 and strengthens those tests. All of `go vet ./...`, `go test ./...` and `go test -race ./internal/correlate/ ./internal/feeds/` are green.
+
+What changed and why:
+
+- **F1 — Livepatch notices are not package coverage (`internal/feeds/osv.go`).** `advisoriesFromOSVReport` now short-circuits any record whose id is a Livepatch Security Notice (`LSN-*`): it emits no advisory, records no coverage gap and no "contradictory identifiers" skip, counting it only as `Skipped["livepatch notice"]`. LSN records are published under the Pro ecosystem yet carry a plain `distro=noble` purl, which the identifier cross-check previously read as a contradiction — one coverage gap per record (106 on the beta host), which made the whole assessment unavailable. A Livepatch status is never evidence a package is fixed or mitigated, so no advisory is produced even when the record maps CVEs, so an LSN can never later be treated as a fix. `internal/score` now also collapses identical coverage-gap lines (`source: reason`) so any residual duplication is not printed many times.
+- **F2 — kernel-source userspace packages are not kernel exposure (`internal/correlate/engine.go`, `kernel.go`).** Kernel CVEs attach to the running/installed kernel image, never to residual userspace packages built from a kernel source. In the main correlation loop, a kernel-family `(source, version)` that is not the running kernel, has no installed kernel image binary (`linux-image-*`, signed or unsigned), and sits at an ABI older than the running kernel is treated as superseded leftover. When it belongs to another variant than the running kernel (e.g. `linux-libc-dev` / `linux-tools-common` from source `linux` on a host running an HWE kernel) it is dropped entirely — the generic-kernel CVE does not apply to the running HWE kernel. This removes the 592 FIX_AVAILABLE false positives seen on the beta host.
+- **F3 — superseded same-variant kernel packages defer to the running image (`internal/correlate/engine.go`).** When the superseded, image-less kernel-family `(source, version)` is the running kernel's own variant (the `linux`/`linux-hwe-*`/`linux-signed*` aliases), its CVEs are not reported against the stale ABI; instead they are routed into the running-kernel component and assessed against the running/installed kernel image (which may already carry the fix, giving NOT_EXPOSED). A kernel-family source at an ABI newer than or equal to the running kernel, or one with an actual installed image, is left on its existing path, so a genuinely different installed kernel is still assessed and the existing "different ABI is not merged" behaviour is unchanged.
+
+Tests (strengthened, not weakened):
+
+- `internal/feeds` `TestBetaLivepatchNoticeIsNotContradictory` now also asserts the LSN fixture emits **zero advisories**, plus a second sub-case with a CVE mapping that must likewise emit no advisory and open no gap.
+- `internal/correlate` `TestBetaKernelSourceUserspacePackagesAreNotKernelExposure` now rejects any non-`NOT_EXPOSED` match (exposed or unknown), not only `VULNERABLE_FIX_AVAILABLE`.
+- `internal/correlate` `TestBetaSupersededHWEHeadersAreNotExposure` now includes a positive control: the running kernel image of the same variant must still be assessed and reported `NOT_EXPOSED` for the CVE, so the test cannot pass merely because correlation emitted nothing.
+- `testdata/feeds/osv/beta/README.md` records the LSN fixture's public source URL and that the `versions` list was omitted (no host identifiers).
+
+Out of scope / not changed here: the beta's **F4** "ignored"/"deferred" false positives (mozjs115, git) are blocked on a maintainer decision — the CVE Tracker is not yet part of the scan, so those states report as NO_FIX and the KEV floor then applies to an ignored CVE. The engine's conservative conflict handling (ignored → `IGNORED_NO_FIX`, still AFFECTED; most-conservative-wins so `VulnerableNoFix` outranks `IgnoredNoFix`) is intentional and tested, so this needs a decision on whether/how to consume tracker status before a fixture can assert the corrected behaviour. `EnableTrackerCrossCheck`, the conservative merge rank and treating "ignored" as not-affected were left untouched. F5 (`apt-cache policy` remediation evidence) is still future work.
+
 ## CI
 
 The workflow below was not pushed because the token lacked the `workflow` scope. Add it as `.github/workflows/ci.yml`:

@@ -55,6 +55,10 @@ func Correlate(inv inventory.Inventory, feeds FeedSet) Result {
 	kernelSrc := inv.Kernel.ResolvedSourcePackage
 	kernelVer := inv.Kernel.ResolvedSourceVersion
 	kernelKnown := kernelSrc != "" && kernelVer != ""
+	runningABI, runningABIOK := kernelABI(inv.Kernel.Running)
+	if !runningABIOK {
+		runningABI, runningABIOK = kernelABI(kernelVer)
+	}
 
 	// Candidates for the running kernel's own (source, version) are kept raw
 	// and merged once with the OVAL kernel candidates, so no feed evidence
@@ -86,6 +90,30 @@ func Correlate(inv inventory.Inventory, feeds FeedSet) Result {
 		if len(advisories) == 0 {
 			continue
 		}
+
+		// Kernel CVEs attach to the running/installed kernel image, never to
+		// residual userspace packages built from a kernel source. A
+		// kernel-family (source, version) that is not the running kernel, has
+		// no installed kernel image, and sits at an ABI older than the running
+		// kernel is superseded leftover (linux-libc-dev, linux-tools-*,
+		// linux-headers-* of a kernel the host has moved past). Of the running
+		// kernel's own variant, its CVEs are assessed against the running image
+		// (which may already carry the fix); of any other variant they do not
+		// apply to the running kernel at all. Either way it must not become a
+		// standalone kernel-exposure finding.
+		if kernelKnown && isKernelFamilySource(sv.pkg) && !(sv.pkg == kernelSrc && sv.ver == kernelVer) {
+			abi, abiOK := kernelABI(sv.ver)
+			if abiOK && runningABIOK && kernelABIOlder(abi, runningABI) && !hasInstalledKernelImage(inv, sv.pkg, sv.ver) {
+				if kernelVariant(sv.pkg) == kernelVariant(kernelSrc) {
+					byCVE, order := candidatesForPackage(sv.pkg, kernelVer, advisories)
+					for _, cve := range order {
+						addKernel(cve, byCVE[cve])
+					}
+				}
+				continue
+			}
+		}
+
 		byCVE, order := candidatesForPackage(sv.pkg, sv.ver, advisories)
 		if kernelKnown && sv.pkg == kernelSrc && sv.ver == kernelVer {
 			for _, cve := range order {

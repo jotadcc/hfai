@@ -44,7 +44,11 @@ func TestBetaKernelSourceUserspacePackagesAreNotKernelExposure(t *testing.T) {
 		Ranges: []OSVRange{{Type: "ECOSYSTEM", Events: []map[string]string{{"introduced": "0"}, {"fixed": "6.8.0-151.151"}}}}}
 	r := Correlate(inv, betaFeeds("linux", a))
 	for _, f := range r.Findings {
-		if f.CVE == "CVE-SYNTHETIC-1" && f.Exposure == VulnerableFixAvailable {
+		// A kernel CVE of the generic linux source must not attach to residual
+		// linux-libc-dev / linux-tools-common on a host whose running kernel is
+		// a different variant: reject any exposed OR unknown match, not only
+		// VULNERABLE_FIX_AVAILABLE.
+		if f.CVE == "CVE-SYNTHETIC-1" && f.Exposure != NotExposed {
 			t.Fatalf("userspace packages of the kernel source must not be reported as kernel exposure: %+v", f)
 		}
 	}
@@ -60,9 +64,23 @@ func TestBetaSupersededHWEHeadersAreNotExposure(t *testing.T) {
 	a := Advisory{CVE: "CVE-SYNTHETIC-2", SourcePackage: "linux-hwe-7.0", Status: "released", Source: "osv", FixedVersion: "7.0.0-43.43~24.04.1", Priority: "critical",
 		Ranges: []OSVRange{{Type: "ECOSYSTEM", Events: []map[string]string{{"introduced": "0"}, {"fixed": "7.0.0-43.43~24.04.1"}}}}}
 	r := Correlate(inv, betaFeeds("linux-hwe-7.0", a))
+	// Positive control: the test must not pass merely because correlation
+	// dropped the superseded header package. The applicable installed/running
+	// kernel image of the same variant (linux-signed-hwe-7.0 at 7.0.0-43, which
+	// already carries the fix) must still be assessed and reported NOT_EXPOSED.
+	var assessed bool
 	for _, f := range r.Findings {
-		if f.CVE == "CVE-SYNTHETIC-2" && f.Exposure != NotExposed {
+		if f.CVE != "CVE-SYNTHETIC-2" {
+			continue
+		}
+		if f.Exposure != NotExposed {
 			t.Fatalf("the running kernel already carries the fix: %+v", f)
 		}
+		if f.SourcePackage == "linux-signed-hwe-7.0" && f.InstalledVersion == "7.0.0-43.43~24.04.1" {
+			assessed = true
+		}
+	}
+	if !assessed {
+		t.Fatalf("the running kernel image of the same variant must still be assessed for CVE-SYNTHETIC-2: %+v", r.Findings)
 	}
 }
