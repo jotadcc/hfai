@@ -14,6 +14,11 @@ import (
 	"time"
 
 	"github.com/jotadcc/hfai/internal/cache"
+	"github.com/jotadcc/hfai/internal/correlate"
+	"github.com/jotadcc/hfai/internal/dpkg"
+	"github.com/jotadcc/hfai/internal/inventory"
+	"github.com/jotadcc/hfai/internal/score"
+	"github.com/jotadcc/hfai/internal/system"
 	"github.com/ulikunitz/xz"
 )
 
@@ -123,6 +128,87 @@ func TestOtherFixtures(t *testing.T) {
 		t.Fatalf("NVD: %v", e)
 	}
 }
+
+// TestBetaF4TrackerIgnoredCrossCheck consumes the two beta F4 CVE Tracker
+// fixtures (testdata/feeds/cve-tracker/beta), confirms each yields a noble
+// `ignored` cross-check advisory, and drives the full cross-check → correlate
+// → score path: with the tracker enabled the OSV `needed` reading is overruled
+// to IGNORED_NO_FIX, and for the CISA-KEV mozjs115 case the KEV floor lifts the
+// score to 85 / CRITICAL (docs/beta/amd64-2026-11-20.md §F4, rows 1 and 12).
+func TestBetaF4TrackerIgnoredCrossCheck(t *testing.T) {
+	for _, tc := range []struct {
+		fixture string
+		cve     string
+		pkg     string
+		binary  string
+		version string
+		kev     bool
+	}{
+		{"feeds/cve-tracker/beta/CVE-2024-9680.json", "CVE-2024-9680", "mozjs115", "libmozjs-115-0t64", "115.10.0-1", true},
+		{"feeds/cve-tracker/beta/CVE-2018-1000021.json", "CVE-2018-1000021", "git", "git", "2.43.0-1ubuntu7.4", false},
+	} {
+		t.Run(tc.pkg, func(t *testing.T) {
+			cve, err := parseTrackerCVE(bytes.NewReader(fixture(t, tc.fixture)))
+			if err != nil {
+				t.Fatalf("parse tracker fixture: %v", err)
+			}
+			adv := advisoriesFromTrackerCVE(cve, tc.pkg, "noble")
+			if len(adv) != 1 || adv[0].Status != "ignored" || adv[0].Source != "cve-tracker" || adv[0].CVE != tc.cve {
+				t.Fatalf("cross-check advisory = %+v, want one noble ignored cve-tracker row for %s", adv, tc.cve)
+			}
+
+			// Tracker cross-check enabled: OSV `needed` plus the tracker's
+			// `ignored` for the same (CVE, source package) must resolve to
+			// IGNORED_NO_FIX, never VULNERABLE_NO_FIX.
+			kev := map[string]bool{}
+			if tc.kev {
+				kev[tc.cve] = true
+			}
+			fs := correlate.FeedSet{
+				OSV: correlate.SourceStatus{Available: true}, OVAL: correlate.SourceStatus{Available: true},
+				KEV: kev,
+				Freshness: []correlate.FeedFreshness{
+					{Source: "osv", FetchedAt: "2026-11-20T00:00:00Z"}, {Source: "oval", FetchedAt: "2026-11-20T00:00:00Z"},
+				},
+				Advisories: map[string][]correlate.Advisory{
+					tc.pkg: append([]correlate.Advisory{
+						{CVE: tc.cve, SourcePackage: tc.pkg, Status: "needed", Source: "osv"},
+					}, adv...),
+				},
+			}
+			inv := inventory.Inventory{
+				Release:  system.OSRelease{VersionCodename: "noble"},
+				Packages: []dpkg.ResolvedPackage{{BinaryPackage: tc.binary, BinaryVersion: tc.version, SourcePackage: tc.pkg, SourceVersion: tc.version}},
+			}
+			res := correlate.Correlate(inv, fs)
+			var found bool
+			for _, f := range res.Findings {
+				if f.CVE != tc.cve {
+					continue
+				}
+				found = true
+				if f.Exposure != correlate.IgnoredNoFix {
+					t.Fatalf("%s exposure = %q, want IGNORED_NO_FIX", tc.cve, f.Exposure)
+				}
+			}
+			if !found {
+				t.Fatalf("no finding for %s in %+v", tc.cve, res.Findings)
+			}
+
+			// mozjs115 is a CISA-KEV, still-exposed CVE: the KEV floor applies.
+			scored := score.Score(res)
+			if tc.kev {
+				if scored.Score != 85 || scored.Level != score.LevelCritical {
+					t.Fatalf("score = %d (%s), want 85 CRITICAL from the KEV floor", scored.Score, scored.Level)
+				}
+				if scored.Explain.KEVFloor == nil || scored.Explain.KEVFloor.Exposure != string(correlate.IgnoredNoFix) {
+					t.Fatalf("KEV floor not recorded for the IGNORED_NO_FIX finding: %+v", scored.Explain.KEVFloor)
+				}
+			}
+		})
+	}
+}
+
 func TestTrackerGuidanceDocumented(t *testing.T) {
 	if !strings.Contains(trackerProductionGuidance, "not intended for production or automated use") {
 		t.Fatal("guidance missing")

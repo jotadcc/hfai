@@ -108,13 +108,13 @@ Resolution summary: finding 4 is fixed with tests; findings 1–3 are documented
 - **Feeds** (`internal/feeds`):
   - OSV bulk tar.xz. Only the `Ubuntu:24.04:LTS` and `Ubuntu:Pro:24.04:LTS` ecosystems are used. Other ecosystems are skipped per entry and counted, and a malformed record becomes a coverage note instead of failing the whole feed.
   - OVAL bzip2, stream-parsed into a criteria model.
-  - CVE Tracker as a paginated cross-check that fails soft.
+  - CVE Tracker as a paginated cross-check that fails soft. Opt-in only (`--tracker-cross-check`, off by default); when enabled its `ignored` status overrides an OSV/OVAL `needed` (§F4).
   - Launchpad, CISA KEV and NVD.
 - **Correlation** (`internal/correlate`):
   - Full Canonical status mapping. NOT_EXPOSED is produced only for not-affected, DNE, or a valid installed version at or above the fixed version.
   - Strict Debian version validation, plus the guard against very long numeric parts.
   - OVAL criteria are evaluated as true/false/unknown (AND/OR, negate, extend_definition with a cycle guard). This includes kernel `uname_test`/`variable_test` with `machine_class`.
-  - Dedupe across sources, with the most conservative state winning.
+  - Dedupe across sources, with the most conservative state winning. One policy exception: when the CVE Tracker cross-check is enabled, a tracker `ignored` reading wins over an OSV/OVAL `needed` for the same CVE/package (→ `IGNORED_NO_FIX`); see §F4.
   - Primary-feed outage gives a CoverageGap and `Assessable=false`.
   - Packages with an unresolved source package or version produce a coverage gap.
 - **Resolved review items:**
@@ -262,7 +262,15 @@ Tests (strengthened, not weakened):
 - `internal/correlate` `TestMergeRunningKernelComponent` ("different ABI is not merged") and `TestKernelVariantSharingABIIsNotMerged` now use a genuine second installed image rather than headers only, matching the rule that a userspace leftover with no image is not a finding while a distinct installed image stays its own.
 - `testdata/feeds/osv/beta/README.md` records the LSN fixture's public source URL, capture date (2026-11-20) and that the `versions` list was omitted (no host identifiers).
 
-Out of scope / not changed here: the beta's **F4** "ignored"/"deferred" false positives (mozjs115, git) are blocked on a maintainer decision — the CVE Tracker is not yet part of the scan, so those states report as NO_FIX and the KEV floor then applies to an ignored CVE. The engine's conservative conflict handling (ignored → `IGNORED_NO_FIX`, still AFFECTED; most-conservative-wins so `VulnerableNoFix` outranks `IgnoredNoFix`) is intentional and tested, so this needs a decision on whether/how to consume tracker status before a fixture can assert the corrected behaviour. `EnableTrackerCrossCheck`, the conservative merge rank and treating "ignored" as not-affected were left untouched. F5 (`apt-cache policy` remediation evidence) is still future work.
+### F4 — tracker `ignored` overrides OSV/OVAL `needed` (maintainer-approved)
+
+The beta's **F4** "ignored" false positives (mozjs115, git) are now resolved by a maintainer-approved policy change (`fix/tracker-ignored`, on top of `fix/beta-amd64`):
+
+- **Decision.** When the CVE Tracker cross-check is enabled and the tracker reports `ignored` for a package/CVE that OSV/OVAL only report as `needed`, the tracker's `ignored` wins: exposure is `IGNORED_NO_FIX` (still AFFECTED, scored at the ×0.25 no-fix weight, KEV floor still applies). `IgnoredNoFix` now outranks `VulnerableNoFix` in `conservativeRank` for exactly this conflict; `VulnerableNoFix` no longer outranks it. `ignored` is still never treated as `NOT_EXPOSED`, and `VULNERABLE_FIX_AVAILABLE` already lost to `IgnoredNoFix`.
+- **Opt-in, off by default.** `EnableTrackerCrossCheck` stays `false` by default and the CLI enables it only with the explicit `--tracker-cross-check` flag (scan-only). `IgnoredNoFix` is only ever produced from a `cve-tracker` advisory, so with the flag off there is no tracker reading in the merge and an OSV/OVAL `needed` still resolves to `VULNERABLE_NO_FIX` exactly as before (proven by `TestBetaF4NeededWithoutTrackerStaysVulnerableNoFix` and `TestTrackerFailSoftFallsBackToPrimary`). The flag is opt-in because Canonical states the Ubuntu CVE Tracker API is a work in progress, subject to change, and not intended for production or automated use (https://people.canonical.com/~ubuntu-security/priority.html); HFAI uses it only as a fail-soft cross-check.
+- **Tests / fixtures.** `internal/correlate` `TestTrackerIgnoredOutranksNeeded`, `TestBetaF4MozjsIgnoredNoFixIsKEVExposed` and `TestBetaF4NeededWithoutTrackerStaysVulnerableNoFix`; `internal/feeds` `TestBetaF4TrackerIgnoredCrossCheck` drives the fixture → cross-check → correlate → score path (mozjs115 CVE-2024-9680 with CISA KEV ⇒ `IGNORED_NO_FIX` and the KEV floor ⇒ score 85 / CRITICAL; git CVE-2018-1000021 ⇒ `IGNORED_NO_FIX`); `cmd/hfai` `TestTrackerCrossCheckFlag`. The minimal tracker fixtures `testdata/feeds/cve-tracker/beta/CVE-2024-9680.json` and `CVE-2018-1000021.json` carry the noble `ignored` status from this beta report (see that directory's README), not a live recapture.
+
+F5 (`apt-cache policy` remediation evidence) is still future work.
 
 ## CI
 

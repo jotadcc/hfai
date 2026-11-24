@@ -25,7 +25,7 @@ func TestRun(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	old, oldFeeds := collect, buildFeeds
 	defer func() { collect, buildFeeds = old, oldFeeds }()
-	buildFeeds = func(context.Context, inventory.Inventory) (correlate.FeedSet, error) {
+	buildFeeds = func(context.Context, inventory.Inventory, bool) (correlate.FeedSet, error) {
 		return correlate.FeedSet{OSV: correlate.SourceStatus{Available: true}, OVAL: correlate.SourceStatus{Available: true},
 			Freshness: []correlate.FeedFreshness{{Source: "osv", FetchedAt: "2026-11-19T00:00:00Z"}, {Source: "oval", FetchedAt: "2026-11-19T00:00:00Z"}}}, nil
 	}
@@ -65,7 +65,7 @@ func TestRecentCommandRouting(t *testing.T) {
 	old := collect
 	oldFeeds := buildFeeds
 	defer func() { collect, buildFeeds = old, oldFeeds }()
-	buildFeeds = func(context.Context, inventory.Inventory) (correlate.FeedSet, error) {
+	buildFeeds = func(context.Context, inventory.Inventory, bool) (correlate.FeedSet, error) {
 		return correlate.FeedSet{OSV: correlate.SourceStatus{Available: true}, OVAL: correlate.SourceStatus{Available: true},
 			Freshness: []correlate.FeedFreshness{{Source: "osv", FetchedAt: "2026-11-19T00:00:00Z"}, {Source: "oval", FetchedAt: "2026-11-19T00:00:00Z"}}}, nil
 	}
@@ -99,6 +99,61 @@ func TestRecentCommandRouting(t *testing.T) {
 	}
 }
 
+// The --tracker-cross-check flag is a scan-only opt-in: it reaches buildFeeds
+// as true only for scan (default or explicit), is rejected for share, and
+// defaults to false when absent. Behaviour is otherwise unchanged.
+func TestTrackerCrossCheckFlag(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	oldCollect, oldFeeds := collect, buildFeeds
+	defer func() { collect, buildFeeds = oldCollect, oldFeeds }()
+	collect = func(context.Context, inventory.Dependencies) (inventory.Inventory, error) {
+		return inventory.Inventory{}, nil
+	}
+	var gotCrossCheck bool
+	buildFeeds = func(_ context.Context, _ inventory.Inventory, crossCheck bool) (correlate.FeedSet, error) {
+		gotCrossCheck = crossCheck
+		return correlate.FeedSet{OSV: correlate.SourceStatus{Available: true}, OVAL: correlate.SourceStatus{Available: true}}, nil
+	}
+	for _, tt := range []struct {
+		name string
+		args []string
+		code int
+		want bool // expected crossCheck passed to buildFeeds
+	}{
+		{"default off", nil, 0, false},
+		{"scan default off", []string{"scan"}, 0, false},
+		{"explicit on", []string{"--tracker-cross-check"}, 0, true},
+		{"scan explicit on", []string{"scan", "--tracker-cross-check"}, 0, true},
+		{"on with recent", []string{"--tracker-cross-check", "--recent=7d"}, 0, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			gotCrossCheck = false
+			var out, stderr bytes.Buffer
+			if code := run(tt.args, &out, &stderr); code != tt.code {
+				t.Fatalf("code = %d, want %d, stderr %q", code, tt.code, stderr.String())
+			}
+			if gotCrossCheck != tt.want {
+				t.Fatalf("buildFeeds cross-check = %v, want %v", gotCrossCheck, tt.want)
+			}
+		})
+	}
+
+	// The flag is scan-only: share must reject it before any pipeline runs.
+	collect = func(context.Context, inventory.Dependencies) (inventory.Inventory, error) {
+		t.Fatal("share --tracker-cross-check must be rejected before collect")
+		return inventory.Inventory{}, nil
+	}
+	var out, stderr bytes.Buffer
+	if code := run([]string{"share", "--tracker-cross-check"}, &out, &stderr); code != 1 || !strings.Contains(stderr.String(), "Usage:") {
+		t.Fatalf("share --tracker-cross-check: code %d, stderr %q", code, stderr.String())
+	}
+	// Help text documents the opt-in flag.
+	out.Reset()
+	if code := run([]string{"--help"}, &out, &stderr); code != 0 || !strings.Contains(out.String(), "--tracker-cross-check") {
+		t.Fatalf("help: code %d missing flag, out %q", code, out.String())
+	}
+}
+
 // An unavailable assessment prints no score and exits 3; a feeds error exits 4.
 func TestScanExitCodes(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
@@ -108,7 +163,7 @@ func TestScanExitCodes(t *testing.T) {
 		return inventory.Inventory{}, nil
 	}
 
-	buildFeeds = func(context.Context, inventory.Inventory) (correlate.FeedSet, error) {
+	buildFeeds = func(context.Context, inventory.Inventory, bool) (correlate.FeedSet, error) {
 		return correlate.FeedSet{OSV: correlate.SourceStatus{Reason: "unavailable, no usable cache"}, OVAL: correlate.SourceStatus{Reason: "unavailable, no usable cache"}}, nil
 	}
 	var out, stderr bytes.Buffer
@@ -116,7 +171,7 @@ func TestScanExitCodes(t *testing.T) {
 		t.Fatalf("unavailable: code %d out %q", code, out.String())
 	}
 
-	buildFeeds = func(context.Context, inventory.Inventory) (correlate.FeedSet, error) {
+	buildFeeds = func(context.Context, inventory.Inventory, bool) (correlate.FeedSet, error) {
 		return correlate.FeedSet{}, errors.New("cache directory not writable")
 	}
 	out.Reset()
@@ -152,7 +207,7 @@ func TestRecentDurationBounds(t *testing.T) {
 	collect = func(context.Context, inventory.Dependencies) (inventory.Inventory, error) {
 		return inventory.Inventory{}, nil
 	}
-	buildFeeds = func(context.Context, inventory.Inventory) (correlate.FeedSet, error) {
+	buildFeeds = func(context.Context, inventory.Inventory, bool) (correlate.FeedSet, error) {
 		return correlate.FeedSet{OSV: correlate.SourceStatus{Available: true}, OVAL: correlate.SourceStatus{Available: true}}, nil
 	}
 	for _, tc := range []struct {
@@ -174,7 +229,7 @@ func TestScanWriterAndSummaryFilter(t *testing.T) {
 	collect = func(context.Context, inventory.Dependencies) (inventory.Inventory, error) {
 		return inventory.Inventory{Packages: []dpkg.ResolvedPackage{{BinaryPackage: "sample", BinaryVersion: "1.0", SourcePackage: "sample", SourceVersion: "1.0"}}}, nil
 	}
-	buildFeeds = func(context.Context, inventory.Inventory) (correlate.FeedSet, error) {
+	buildFeeds = func(context.Context, inventory.Inventory, bool) (correlate.FeedSet, error) {
 		return correlate.FeedSet{OSV: correlate.SourceStatus{Available: true}, OVAL: correlate.SourceStatus{Available: true}, Advisories: map[string][]correlate.Advisory{"sample": {{CVE: "CVE-SYNTHETIC-0001", SourcePackage: "sample", Status: "needed", Source: "osv"}}}}, nil
 	}
 	var err bytes.Buffer
@@ -202,7 +257,7 @@ func TestPartialFeedUnavailable(t *testing.T) {
 	collect = func(context.Context, inventory.Dependencies) (inventory.Inventory, error) {
 		return inventory.Inventory{Packages: []dpkg.ResolvedPackage{{SourcePackage: "sample", SourceVersion: "1.0"}}}, nil
 	}
-	buildFeeds = func(context.Context, inventory.Inventory) (correlate.FeedSet, error) {
+	buildFeeds = func(context.Context, inventory.Inventory, bool) (correlate.FeedSet, error) {
 		return correlate.FeedSet{OSV: correlate.SourceStatus{Available: true}, OVAL: correlate.SourceStatus{Reason: "unavailable"}, Advisories: map[string][]correlate.Advisory{"sample": {{CVE: "CVE-SYNTHETIC-0001", SourcePackage: "sample", Status: "needed", Source: "osv"}}}}, nil
 	}
 	var out, err bytes.Buffer
@@ -223,7 +278,7 @@ func useSyntheticSharePipeline(t *testing.T) *int {
 		*calls++
 		return inventory.Inventory{Packages: []dpkg.ResolvedPackage{{BinaryPackage: "sample", BinaryVersion: "1.0", SourcePackage: "sample", SourceVersion: "1.0"}}}, nil
 	}
-	buildFeeds = func(context.Context, inventory.Inventory) (correlate.FeedSet, error) {
+	buildFeeds = func(context.Context, inventory.Inventory, bool) (correlate.FeedSet, error) {
 		return correlate.FeedSet{OSV: correlate.SourceStatus{Available: true}, OVAL: correlate.SourceStatus{Available: true}, Advisories: map[string][]correlate.Advisory{"sample": {{CVE: "CVE-SYNTHETIC-0001", SourcePackage: "sample", Status: "needed", Source: "osv"}}}}, nil
 	}
 	now = func() time.Time { return time.Date(2026, 11, 19, 0, 0, 0, 0, time.UTC) }
@@ -291,7 +346,7 @@ func TestShareUsesStoredScan(t *testing.T) {
 		t.Fatal("collect must not run with a stored scan")
 		return inventory.Inventory{}, nil
 	}
-	buildFeeds = func(context.Context, inventory.Inventory) (correlate.FeedSet, error) {
+	buildFeeds = func(context.Context, inventory.Inventory, bool) (correlate.FeedSet, error) {
 		t.Fatal("buildFeeds must not run with a stored scan")
 		return correlate.FeedSet{}, nil
 	}
@@ -366,7 +421,7 @@ func TestShareUnavailable(t *testing.T) {
 	collect = func(context.Context, inventory.Dependencies) (inventory.Inventory, error) {
 		return inventory.Inventory{}, nil
 	}
-	buildFeeds = func(context.Context, inventory.Inventory) (correlate.FeedSet, error) {
+	buildFeeds = func(context.Context, inventory.Inventory, bool) (correlate.FeedSet, error) {
 		return correlate.FeedSet{OSV: correlate.SourceStatus{Reason: "unavailable, no usable cache"}, OVAL: correlate.SourceStatus{Reason: "unavailable, no usable cache"}}, nil
 	}
 	p := filepath.Join(t.TempDir(), "card.png")
@@ -389,7 +444,7 @@ func TestShareCardHasNoHostData(t *testing.T) {
 	collect = func(context.Context, inventory.Dependencies) (inventory.Inventory, error) {
 		return inventory.Inventory{Packages: []dpkg.ResolvedPackage{{BinaryPackage: pkg, BinaryVersion: "2.0", SourcePackage: pkg, SourceVersion: "2.0"}}}, nil
 	}
-	buildFeeds = func(context.Context, inventory.Inventory) (correlate.FeedSet, error) {
+	buildFeeds = func(context.Context, inventory.Inventory, bool) (correlate.FeedSet, error) {
 		// A "needed" advisory is a real, non-clean finding, so the package and
 		// CVE flow into Explain/Components/Actions before Save strips them.
 		return correlate.FeedSet{OSV: correlate.SourceStatus{Available: true}, OVAL: correlate.SourceStatus{Available: true}, Advisories: map[string][]correlate.Advisory{pkg: {{CVE: cve, SourcePackage: pkg, Status: "needed", Source: "osv", Priority: "high"}}}}, nil
