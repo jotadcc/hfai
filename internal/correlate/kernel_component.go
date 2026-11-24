@@ -88,14 +88,6 @@ func inRunningKernelComponent(src, ver, kernelSrc, kernelVer, runningABI string)
 	return ok && abi == runningABI
 }
 
-// kernelABIOlder reports whether kernel ABI a is strictly older than ABI b in
-// Debian EVR order. Unparseable input fails closed to false (treated as "not
-// older"), so an uncertain comparison never suppresses a finding.
-func kernelABIOlder(a, b string) bool {
-	cmp, err := compareVersions(a, b)
-	return err == nil && cmp < 0
-}
-
 // kernelVariant strips the signed/meta packaging role from a kernel source
 // name: "linux-signed-hwe-6.8" and "linux-meta-hwe-6.8" both map to
 // "linux-hwe-6.8"; "linux-signed" maps to "linux".

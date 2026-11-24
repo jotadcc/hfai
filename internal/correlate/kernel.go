@@ -41,12 +41,20 @@ func isKernelImageBinary(name string) bool {
 	return strings.HasPrefix(base, "linux-image-")
 }
 
-// hasInstalledKernelImage reports whether a kernel-family (source, version)
-// pair has an actual installed kernel image binary, i.e. a bootable kernel
-// rather than only residual userspace packages (headers/tools/libc-dev).
-func hasInstalledKernelImage(inv inventory.Inventory, src, ver string) bool {
+// hasInstalledKernelImageABI reports whether a bootable kernel image of the
+// given kernel variant and ABI is installed. It matches the image across
+// signed/unsigned/meta source aliases (so a "linux-signed" image backs a
+// "linux" advisory of the same variant and ABI) rather than by an exact
+// source-package name, and compares the image's own source-version ABI.
+func hasInstalledKernelImageABI(inv inventory.Inventory, variant, abi string) bool {
 	for _, p := range inv.Packages {
-		if p.SourcePackage == src && p.SourceVersion == ver && isKernelImageBinary(p.BinaryPackage) {
+		if !isKernelImageBinary(p.BinaryPackage) {
+			continue
+		}
+		if !isKernelFamilySource(p.SourcePackage) || kernelVariant(p.SourcePackage) != variant {
+			continue
+		}
+		if pabi, ok := kernelABI(p.SourceVersion); ok && pabi == abi {
 			return true
 		}
 	}
