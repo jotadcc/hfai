@@ -31,14 +31,100 @@ func kernelFindings(inv inventory.Inventory, _ FeedSet) []Finding {
 	}}
 }
 
-// isKernelImageBinary reports whether a binary package name is a bootable
-// kernel image (signed or unsigned), e.g. "linux-image-6.8.0-149-generic" or
-// "linux-image-unsigned-6.8.0-149-generic", ignoring any ":arch" qualifier.
-// Userspace packages built from the same kernel source (linux-libc-dev,
-// linux-tools-*, linux-headers-*) are not kernel images.
+// isKernelImageBinary reports whether a binary package name is a versioned
+// bootable kernel image (signed or unsigned), e.g.
+// "linux-image-6.8.0-149-generic" or
+// "linux-image-unsigned-6.8.0-149-generic", ignoring any ":arch" qualifier. It
+// requires a parseable release (ABI and flavor): userspace packages built from
+// the same kernel source (linux-libc-dev, linux-tools-*, linux-headers-*) and
+// version-tracking metapackages (linux-image-generic,
+// linux-image-generic-hwe-*) are not bootable images and do not match.
 func isKernelImageBinary(name string) bool {
 	base, _, _ := strings.Cut(name, ":")
-	return strings.HasPrefix(base, "linux-image-")
+	rel := strings.TrimPrefix(base, "linux-image-")
+	if rel == base {
+		return false
+	}
+	rel = strings.TrimPrefix(rel, "unsigned-")
+	_, _, ok := splitKernelRelease(rel)
+	return ok
+}
+
+// kernelImage is a distinct installed bootable kernel image: its source
+// package and version, plus the variant and ABI parsed from them.
+type kernelImage struct {
+	source, version, variant, abi string
+}
+
+// distinctInstalledKernelImages returns one entry per installed bootable
+// kernel image, keyed by (source package, source version). Metapackages and
+// userspace packages are excluded (isKernelImageBinary), as is any image whose
+// source carries no kernel family or whose source version has no parseable ABI
+// (it cannot be associated to an advisory by ABI).
+func distinctInstalledKernelImages(inv inventory.Inventory) []kernelImage {
+	seen := make(map[string]bool)
+	var out []kernelImage
+	for _, p := range inv.Packages {
+		if !isKernelImageBinary(p.BinaryPackage) || !isKernelFamilySource(p.SourcePackage) {
+			continue
+		}
+		abi, ok := kernelABI(p.SourceVersion)
+		if !ok {
+			continue
+		}
+		key := p.SourcePackage + "\x00" + p.SourceVersion
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, kernelImage{source: p.SourcePackage, version: p.SourceVersion, variant: kernelVariant(p.SourcePackage), abi: abi})
+	}
+	return out
+}
+
+// kernelSourceAliases lists the source-package names a kernel variant's
+// advisories can be keyed under: the bare variant, its signed image source and
+// its version-tracking metapackage source. OSV keys kernel CVEs under the
+// unsigned source ("linux", "linux-hwe-6.8"), OVAL under the signed one, so an
+// installed image must look up all three to find every advisory for it.
+func kernelSourceAliases(variant string) []string {
+	if variant == "linux" {
+		return []string{"linux", "linux-signed", "linux-meta"}
+	}
+	suffix := strings.TrimPrefix(variant, "linux-")
+	if suffix == variant {
+		return []string{variant} // not a recognized linux- variant
+	}
+	return []string{variant, "linux-signed-" + suffix, "linux-meta-" + suffix}
+}
+
+// advisoriesForKernelImage gathers every advisory that applies to one installed
+// kernel image: the source-keyed advisories under each of its variant's
+// aliases, plus any advisory keyed directly to one of the image's binary
+// packages. Each is re-keyed to the image's own source package so
+// candidatesForPackage accepts it and the finding is reported against the
+// installed image at its own version.
+func advisoriesForKernelImage(img kernelImage, inv inventory.Inventory, feeds FeedSet) []Advisory {
+	var out []Advisory
+	for _, alias := range kernelSourceAliases(img.variant) {
+		for _, a := range feeds.Advisories[alias] {
+			a.SourcePackage = img.source
+			out = append(out, a)
+		}
+	}
+	for _, p := range inv.Packages {
+		if p.SourcePackage != img.source || p.SourceVersion != img.version {
+			continue
+		}
+		for _, a := range feeds.Advisories[p.BinaryPackage] {
+			if a.BinaryPackage == p.BinaryPackage {
+				a.SourcePackage = img.source
+				a.BinaryVersion = p.BinaryVersion
+				out = append(out, a)
+			}
+		}
+	}
+	return out
 }
 
 // hasInstalledKernelImageABI reports whether a bootable kernel image of the

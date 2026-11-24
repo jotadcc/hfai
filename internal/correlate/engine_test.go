@@ -83,14 +83,23 @@ func TestCorrelateReleasedFixAvailable(t *testing.T) {
 }
 
 // TestMultipleInstalledVersionsEachEvaluated confirms a source package with
-// two distinct installed versions produces a finding for each.
+// two distinct installed versions produces a finding for each. The realistic
+// case is two kernel images at different ABIs; neither is the running kernel
+// (an HWE kernel of another variant), so each installed image is assessed at
+// its own source version.
 func TestMultipleInstalledVersionsEachEvaluated(t *testing.T) {
 	osv, oval := primaryUp()
 	inv := inventory.Inventory{
 		Release: system.OSRelease{VersionCodename: "noble"},
+		Arch:    "amd64",
+		Kernel: system.KernelInfo{
+			Running:               "7.0.0-10-generic",
+			ResolvedSourcePackage: "linux-signed-hwe-7.0",
+			ResolvedSourceVersion: "7.0.0-10.10~24.04.1",
+		},
 		Packages: []dpkg.ResolvedPackage{
-			{BinaryPackage: "linux-image-old", SourcePackage: "linux", SourceVersion: "6.8.0-45.45"},
-			{BinaryPackage: "linux-image-new", SourcePackage: "linux", SourceVersion: "6.8.0-50.51"},
+			{BinaryPackage: "linux-image-6.8.0-45-generic", SourcePackage: "linux", SourceVersion: "6.8.0-45.45", BinaryVersion: "6.8.0-45.45"},
+			{BinaryPackage: "linux-image-6.8.0-50-generic", SourcePackage: "linux", SourceVersion: "6.8.0-50.51", BinaryVersion: "6.8.0-50.51"},
 		},
 	}
 	feeds := FeedSet{

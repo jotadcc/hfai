@@ -13,6 +13,7 @@ A Livepatch Security Notice, used by
   `https://raw.githubusercontent.com/canonical/ubuntu-security-notices/main/osv/lsn/LSN-0113-1.json`
   (also in the bulk tarball at
   `https://security-metadata.canonical.com/osv/osv-all.tar.xz`).
+- Captured: 2026-11-20 (amd64 private beta, issue #11).
 - Trimmed: the long per-release `versions` list of the single `affected`
   entry was removed; everything the test reads (`id`, the `affected` package
   `ecosystem`/`purl`, the `ranges` events and `ecosystem_specific`) is kept
