@@ -13,8 +13,10 @@ v0.1.0:
 - `hfai scan` / bare `hfai`: system and dpkg inventory collection,
   correlation against Ubuntu's own CVE data (OSV feed and OVAL as primary
   sources, CVE Tracker as an opt-in cross-check via `--tracker-cross-check`,
-  CISA KEV and NVD enrichment), and an explainable 0–100 score with a
-  LOW/MODERATE/HIGH/CRITICAL level and verdict.
+  and CISA KEV enrichment — NVD per-CVE enrichment exists in
+  `internal/feeds` but `cmd/hfai` does not wire it in yet), and an
+  explainable 0–100 score with a LOW/MODERATE/HIGH/CRITICAL level and
+  verdict.
 - `hfai --recent DURATION`: view filter that narrows the terminal summary
   to recently disclosed CVEs without changing the underlying score.
 - `hfai share`: renders a vertical 1080×1350 PNG share card from the most
@@ -30,6 +32,25 @@ v0.1.0:
 - `.goreleaser.yaml` and `nfpm` packaging producing `.deb` packages for
   `linux/amd64` and `linux/arm64`, with SHA-256 checksums for every
   release artifact.
+
+### Documentation
+
+- Rewrote `README.md` to describe the CLI as it actually behaves on
+  `main` (install, usage, scoring summary, data sources and their current
+  gaps, `--tracker-cross-check`, share-card privacy, exit codes,
+  limitations), removing the earlier "planned interface"/mockup framing
+  for features that already ship.
+- Added `CONTRIBUTING.md` (build/test/lint, fixture policy, branch/PR
+  conventions) and trimmed `AGENTS.md` to point at it instead of
+  duplicating it.
+- Added `SECURITY.md` describing how to report a vulnerability via
+  GitHub's private vulnerability reporting.
+- Added `examples/` (a synthetic terminal summary, its `--recent` view,
+  and a share-card PNG marked "Example data") plus `hack/gen-examples`,
+  the generator that produces them from the same fixture
+  `internal/render`'s golden tests use.
+- None of this makes the repository public or tags a release; see
+  `docs/backlog.md` #13 for what's still owner-gated.
 
 ### Notes
 
