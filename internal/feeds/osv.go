@@ -21,6 +21,7 @@ type osvRecord struct {
 	ID        string        `json:"id"`
 	Published string        `json:"published"`
 	Modified  string        `json:"modified"`
+	Withdrawn string        `json:"withdrawn"`
 	Upstream  []string      `json:"upstream"`
 	Aliases   []string      `json:"aliases"`
 	Affected  []osvAffected `json:"affected"`
@@ -151,6 +152,15 @@ func advisoriesFromOSVReport(rec osvRecord, codename string, report *OSVParseRep
 	// or a contradiction.
 	if isLivepatchNotice(rec.ID) {
 		report.Skipped["livepatch notice"]++
+		return nil, nil
+	}
+	// A withdrawn record (OSV schema top-level "withdrawn" timestamp) has been
+	// retracted by Canonical: the entry is no longer valid, so it is not
+	// evidence of exposure and must emit no advisory. Because the retraction is
+	// an explicit statement — not missing or unparsable data — it is not a
+	// coverage gap either, so no gap is recorded here.
+	if rec.Withdrawn != "" {
+		report.Skipped["withdrawn"]++
 		return nil, nil
 	}
 	var out []correlate.Advisory
