@@ -27,6 +27,17 @@ full state definitions. `NOT_EXPOSED` findings contribute 0 and are not
 listed in the "why this score" explain output (they may be shown in a
 verbose/`--verbose` listing later, out of scope here).
 
+`IGNORED_NO_FIX` is scored exactly like the other no-fix states: ×0.25
+no-fix weight (§Step 2), and the KEV floor (§Step 6) still applies to it. It
+arises when the (opt-in) CVE Tracker cross-check reports `ignored` for a
+package/CVE that OSV/OVAL only report as `needed`: the tracker's deliberate
+"won't fix" wins over a bare `needed`, so the finding is `IGNORED_NO_FIX`
+(still AFFECTED) rather than `VULNERABLE_NO_FIX` — Canonical has decided not
+to ship a fix, so there is no fix to wait for, but the host is still exposed.
+See `docs/architecture.md` §Cross-source conflict resolution. With the
+cross-check off (the default), the same CVE stays `VULNERABLE_NO_FIX`; the
+score is identical either way (both no-fix states carry the ×0.25 weight).
+
 ## Formula
 
 ### Step 1 — per-finding base points
