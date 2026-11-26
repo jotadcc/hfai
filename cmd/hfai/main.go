@@ -28,11 +28,17 @@ var commit = "unknown"
 var date = "unknown"
 var collect = inventory.Collect
 
+// cacheConfig configures the cache.Cache the real buildFeeds below opens.
+// It is a variable (rather than inlined) so a test can point the HTTP
+// transport, retry/backoff and root at a synthetic failing or local server
+// while still exercising the real buildFeeds body end to end.
+var cacheConfig = cache.Config{}
+
 // buildFeeds fetches (or reads from the offline cache) the feeds for an
 // inventory. It is a variable so tests run without a network. trackerCrossCheck
 // opts into the Ubuntu CVE Tracker cross-check (off by default); see run().
 var buildFeeds = func(ctx context.Context, inv inventory.Inventory, trackerCrossCheck bool) (correlate.FeedSet, error) {
-	c, err := cache.New(cache.Config{})
+	c, err := cache.New(cacheConfig)
 	if err != nil {
 		return correlate.FeedSet{}, fmt.Errorf("open cache: %w", err)
 	}
