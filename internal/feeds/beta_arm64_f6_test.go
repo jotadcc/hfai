@@ -91,6 +91,105 @@ func TestBetaWithdrawnOSVRecordEmitsNoAdvisory(t *testing.T) {
 	}
 }
 
+// TestBetaWithdrawnTimestampMustParse covers the F6 follow-up (fail closed,
+// AGENTS.md): a record is treated as withdrawn ONLY when its top-level
+// "withdrawn" field parses as an RFC3339 timestamp. A non-empty but unparsable
+// value (or a whitespace-only value) is NOT a reliable retraction, so the record
+// must be kept and its advisories emitted — silently discarding it would hide
+// exposure HFAI cannot positively resolve. A valid RFC3339Nano value still skips.
+func TestBetaWithdrawnTimestampMustParse(t *testing.T) {
+	const fixture = "../../testdata/feeds/osv/beta/UBUNTU-CVE-2024-6716-withdrawn-noble-tiff.json"
+
+	loadBase := func(t *testing.T) osvRecord {
+		t.Helper()
+		f, err := os.Open(fixture)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		var rec osvRecord
+		if err := decodeOSVRecordForTest(f, &rec); err != nil {
+			t.Fatal(err)
+		}
+		return rec
+	}
+
+	// Malformed value: keeps the tiff advisory, counts under the "(kept)" key,
+	// and must NOT count under "withdrawn".
+	t.Run("malformed kept", func(t *testing.T) {
+		rec := loadBase(t)
+		rec.Withdrawn = "not-a-date"
+		report := &OSVParseReport{Skipped: map[string]int{}}
+		advs, err := advisoriesFromOSVReport(rec, "noble", report)
+		if err != nil {
+			t.Fatal(err)
+		}
+		foundTiff := false
+		for _, a := range advs {
+			if a.SourcePackage == "tiff" {
+				foundTiff = true
+			}
+		}
+		if !foundTiff {
+			t.Fatalf("a record with an unparsable withdrawn value must be kept and emit the tiff advisory: %+v", advs)
+		}
+		if report.Skipped["withdrawn"] != 0 {
+			t.Fatalf("an unparsable withdrawn value must not count as withdrawn: %+v", report.Skipped)
+		}
+		if report.Skipped["withdrawn timestamp unparsable (kept)"] != 1 {
+			t.Fatalf("an unparsable withdrawn value must be tallied as kept: %+v", report.Skipped)
+		}
+		if len(report.Coverage) != 0 {
+			t.Fatalf("a kept record must not open a coverage gap: %+v", report.Coverage)
+		}
+	})
+
+	// Whitespace-only value: not withdrawn at all. Keeps the advisory and is not
+	// even tallied as kept (TrimSpace treats it as empty).
+	t.Run("whitespace kept", func(t *testing.T) {
+		rec := loadBase(t)
+		rec.Withdrawn = "  \t \n"
+		report := &OSVParseReport{Skipped: map[string]int{}}
+		advs, err := advisoriesFromOSVReport(rec, "noble", report)
+		if err != nil {
+			t.Fatal(err)
+		}
+		foundTiff := false
+		for _, a := range advs {
+			if a.SourcePackage == "tiff" {
+				foundTiff = true
+			}
+		}
+		if !foundTiff {
+			t.Fatalf("a whitespace-only withdrawn value means not withdrawn; the tiff advisory must survive: %+v", advs)
+		}
+		if report.Skipped["withdrawn"] != 0 || report.Skipped["withdrawn timestamp unparsable (kept)"] != 0 {
+			t.Fatalf("a whitespace-only withdrawn value must not be tallied: %+v", report.Skipped)
+		}
+	})
+
+	// Valid RFC3339Nano value: genuinely withdrawn, so no advisory and counted
+	// under "withdrawn".
+	t.Run("valid rfc3339nano skipped", func(t *testing.T) {
+		rec := loadBase(t)
+		rec.Withdrawn = "2025-07-08T12:34:56.123456789Z"
+		report := &OSVParseReport{Skipped: map[string]int{}}
+		advs, err := advisoriesFromOSVReport(rec, "noble", report)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(advs) != 0 {
+			t.Fatalf("a record withdrawn with a valid RFC3339Nano timestamp must emit no advisory: %+v", advs)
+		}
+		if report.Skipped["withdrawn"] != 1 {
+			t.Fatalf("a valid withdrawn timestamp must count under Skipped[\"withdrawn\"]: %+v", report.Skipped)
+		}
+		if len(report.Coverage) != 0 {
+			t.Fatalf("a withdrawn record must not open a coverage gap: %+v", report.Coverage)
+		}
+	})
+}
+
 // TestBetaWithdrawnOSVRecordSkippedInArchive drives the withdrawn record through
 // the full tarball path (ParseOSVAllReport) alongside one non-withdrawn
 // synthetic noble record, and asserts only the non-withdrawn one survives while
