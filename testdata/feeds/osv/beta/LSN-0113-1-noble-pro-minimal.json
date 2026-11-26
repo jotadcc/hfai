@@ -1,0 +1,37 @@
+{
+  "schema_version": "1.7.0",
+  "id": "LSN-0113-1",
+  "summary": "Kernel Live Patch Security Notice",
+  "upstream": [
+    "UBUNTU-CVE-2024-50047"
+  ],
+  "published": "2025-07-10T11:32:20Z",
+  "modified": "2026-06-03T10:46:32Z",
+  "affected": [
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:24.04:LTS",
+        "name": "linux",
+        "purl": "pkg:deb/ubuntu/linux@6.8.0-58.60?arch=source&distro=noble"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "6.8.0-58.60"
+            }
+          ]
+        }
+      ],
+      "ecosystem_specific": {
+        "availability": "Livepatch subscription required",
+        "module_name_regex": "lkp_Ubuntu_6_8_0[_|\\d]+_linux_(\\d+)",
+        "module_version": "113"
+      }
+    }
+  ]
+}
