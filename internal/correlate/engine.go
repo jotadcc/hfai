@@ -56,6 +56,15 @@ func Correlate(inv inventory.Inventory, feeds FeedSet) Result {
 	kernelVer := inv.Kernel.ResolvedSourceVersion
 	kernelKnown := kernelSrc != "" && kernelVer != ""
 
+	// The running kernel's variant and ABI, used to tell its own installed
+	// image (handled by the running-kernel component) apart from any other
+	// installed image (handled by the image-driven pass below).
+	runningVariant := kernelVariant(kernelSrc)
+	runningABI, _ := kernelABI(inv.Kernel.Running)
+	if runningABI == "" {
+		runningABI, _ = kernelABI(kernelVer)
+	}
+
 	// Candidates for the running kernel's own (source, version) are kept raw
 	// and merged once with the OVAL kernel candidates, so no feed evidence
 	// (fixed version, ABI, Pro/ESM ecosystem) is lost to an intermediate
@@ -86,6 +95,66 @@ func Correlate(inv inventory.Inventory, feeds FeedSet) Result {
 		if len(advisories) == 0 {
 			continue
 		}
+
+		// Kernel CVEs attach to installed kernel image packages, never to
+		// residual userspace packages (linux-libc-dev, linux-tools-*,
+		// linux-headers-*) built from a kernel source. A kernel-family
+		// (source, version) that is not the running kernel is decided purely on
+		// whether a bootable image of that variant and ABI is installed,
+		// matched across signed/unsigned/meta source aliases. This runs whether
+		// or not the running kernel could be resolved, so an image-less
+		// userspace leftover never produces an ordinary exposure finding:
+		//
+		//   - An installed image of this variant and ABI exists. Kernel CVEs
+		//     attach to that image, which the image-driven pass assesses at its
+		//     own source version; this (possibly userspace) package is skipped
+		//     so it cannot mask the image or report a wrong version. The running
+		//     kernel's own image stays on the running-kernel path below.
+		//   - No such image, same variant as the running kernel: a superseded
+		//     leftover whose CVEs still apply to the running kernel; route them
+		//     into the running-kernel component, assessed against the running
+		//     image (which may already carry the fix).
+		//   - No such image, another variant (running kernel resolved): a
+		//     userspace leftover of a kernel the host does not run; never kernel
+		//     exposure, at any ABI.
+		//   - No parseable ABI, or the running kernel is unresolved so no image
+		//     association can be established: fail closed to UNKNOWN rather than
+		//     drop it or trust a stale userspace version.
+		if isKernelFamilySource(sv.pkg) && !(kernelKnown && sv.pkg == kernelSrc && sv.ver == kernelVer) {
+			abi, abiOK := kernelABI(sv.ver)
+			variant := kernelVariant(sv.pkg)
+			switch {
+			case !abiOK:
+				byCVE, order := candidatesForPackage(sv.pkg, sv.ver, advisories)
+				for _, cve := range order {
+					res.Findings = append(res.Findings, unresolvedKernelFinding(cve, sv.pkg, sv.ver, byCVE[cve], feeds))
+				}
+				continue
+			case hasInstalledKernelImageABI(inv, variant, abi):
+				// Other installed images are assessed by the image-driven pass
+				// at the image's own version. The running kernel's own leftover
+				// is skipped here so a fixed userspace version at the same ABI
+				// cannot mask the running image; its alias-keyed advisories are
+				// fed into the running-kernel component below, assessed at the
+				// running image's version.
+				continue
+			case kernelKnown && variant == runningVariant:
+				byCVE, order := candidatesForPackage(sv.pkg, kernelVer, advisories)
+				for _, cve := range order {
+					addKernel(cve, byCVE[cve])
+				}
+				continue
+			case kernelKnown:
+				continue
+			default:
+				byCVE, order := candidatesForPackage(sv.pkg, sv.ver, advisories)
+				for _, cve := range order {
+					res.Findings = append(res.Findings, unresolvedKernelFinding(cve, sv.pkg, sv.ver, byCVE[cve], feeds))
+				}
+				continue
+			}
+		}
+
 		byCVE, order := candidatesForPackage(sv.pkg, sv.ver, advisories)
 		if kernelKnown && sv.pkg == kernelSrc && sv.ver == kernelVer {
 			for _, cve := range order {
@@ -95,6 +164,52 @@ func Correlate(inv inventory.Inventory, feeds FeedSet) Result {
 		}
 		for _, cve := range order {
 			res.Findings = append(res.Findings, mergeCandidates(cve, sv.pkg, sv.ver, byCVE[cve], feeds))
+		}
+	}
+
+	// Installed kernel images drive their own assessment. A kernel CVE is real
+	// only against a bootable image, and the advisory can be keyed under any of
+	// the variant's source aliases (linux, linux-signed, linux-meta and the
+	// hwe/flavor equivalents), which need not be installed as a userspace
+	// package or share the image's own source name. Each non-running image is
+	// assessed at its own source package and version, so a fixed userspace
+	// package at the same ABI cannot mask a vulnerable image and a signed image
+	// with no matching userspace package is still assessed. The running kernel's
+	// image is fed into the running-kernel component so alias-keyed advisories
+	// are not missed when the only installed package is the signed running image.
+	for _, img := range distinctInstalledKernelImages(inv) {
+		advisories := advisoriesForKernelImage(img, inv, feeds)
+		if len(advisories) == 0 {
+			continue
+		}
+		if kernelKnown && img.variant == runningVariant && img.abi == runningABI {
+			// The running image itself is already walked in the package loop.
+			// Other aliases (e.g. linux-hwe-* when only linux-signed-hwe-* is
+			// installed, or when that alias exists only as skipped userspace)
+			// still need to reach the running-kernel component, assessed at
+			// the running image's version.
+			var extra []Advisory
+			for _, alias := range kernelSourceAliases(img.variant) {
+				if alias == img.source {
+					continue
+				}
+				for _, a := range feeds.Advisories[alias] {
+					a.SourcePackage = img.source
+					extra = append(extra, a)
+				}
+			}
+			if len(extra) == 0 {
+				continue
+			}
+			byCVE, order := candidatesForPackage(img.source, img.version, extra)
+			for _, cve := range order {
+				addKernel(cve, byCVE[cve])
+			}
+			continue
+		}
+		byCVE, order := candidatesForPackage(img.source, img.version, advisories)
+		for _, cve := range order {
+			res.Findings = append(res.Findings, mergeCandidates(cve, img.source, img.version, byCVE[cve], feeds))
 		}
 	}
 
@@ -273,6 +388,40 @@ func mergeCandidates(cve, pkg, installed string, cands []candidate, feeds FeedSe
 	}
 
 	f.Remediation = remediationFor(f.Exposure, f.fixTarget(), cands, feeds.Remediation[pkg])
+	return f
+}
+
+// unresolvedKernelFinding fails closed to UNKNOWN for a kernel-family package
+// whose ABI — and therefore its association to an installed kernel image —
+// could not be determined. The CVE is neither silently dropped nor read as a
+// concrete exposure against a stale userspace version; enrichment that does
+// not depend on the exposure state is still carried.
+func unresolvedKernelFinding(cve, pkg, installed string, cands []candidate, feeds FeedSet) Finding {
+	f := Finding{
+		CVE:              cve,
+		SourcePackage:    pkg,
+		InstalledVersion: installed,
+		Exposure:         Unknown,
+		ExposureDetail:   "kernel image/ABI association could not be resolved; exposure is unknown, not clean",
+		Priority:         pickPriority(cands),
+		Source:           joinSources(cands),
+		DisclosureDate:   pickDisclosure(cands),
+		Remediation:      Remediation{Status: RemediationUnknown, Detail: "kernel image/ABI unresolved; remediation not assessable"},
+		fixUnverifiable:  true,
+	}
+	if feeds.NVD != nil {
+		if score, ok := feeds.NVD[cve]; ok {
+			s := score
+			f.CVSSBaseScore = &s
+		}
+	}
+	if f.CVSSBaseScore == nil {
+		f.CVSSBaseScore = pickCVSS(cands)
+	}
+	if feeds.KEV != nil {
+		v := feeds.KEV[cve]
+		f.KnownExploited = &v
+	}
 	return f
 }
 
