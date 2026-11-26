@@ -190,6 +190,93 @@ func TestBetaWithdrawnTimestampMustParse(t *testing.T) {
 	})
 }
 
+// TestBetaWithdrawnTimestampValidStrict is the round-2 follow-up: time.Parse is
+// too lenient for a fail-closed check (it accepts a one-digit hour and
+// out-of-range numeric offsets), so withdrawnTimestampValid now enforces the
+// RFC3339 date-time grammar exactly plus semantic bounds. A value counts as a
+// retraction only if it is strictly well-formed; anything malformed leaves the
+// record live (kept), per AGENTS.md fail-closed.
+func TestBetaWithdrawnTimestampValidStrict(t *testing.T) {
+	cases := []struct {
+		name  string
+		value string
+		want  bool
+	}{
+		// Valid RFC3339 date-times.
+		{"basic utc", "2025-07-08T10:47:05Z", true},
+		{"fractional utc", "2025-07-08T10:47:05.123456Z", true},
+		{"positive offset", "2025-07-08T10:47:05+03:00", true},
+		// RFC3339 permits lower-case 't'/'z'; accept them.
+		{"lower t and z", "2025-07-08t10:47:05z", true},
+		{"lower t upper z", "2025-07-08t10:47:05Z", true},
+
+		// Invalid: syntax or semantic-bound violations. Each of these must leave
+		// the record live rather than silently discard it.
+		{"one digit hour", "2025-07-08T1:34:56Z", false},
+		{"offset hour 24", "2025-07-08T10:47:05+24:00", false},
+		{"offset minute 60", "2025-07-08T10:47:05+03:60", false},
+		{"month 13", "2025-13-08T10:47:05Z", false},
+		{"feb 30", "2025-02-30T10:47:05Z", false},
+		{"space separator", "2025-07-08 10:47:05Z", false},
+		{"no seconds", "2025-07-08T10:47Z", false},
+		{"date only", "2025-07-08", false},
+		{"not a date", "not-a-date", false},
+		{"no offset", "2025-07-08T10:47:05", false},
+		// Leap second: time.Parse rejects second value 60, so it is malformed and
+		// the record is kept live (documented behaviour).
+		{"leap second", "2025-07-08T10:47:60Z", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := withdrawnTimestampValid(tc.value); got != tc.want {
+				t.Fatalf("withdrawnTimestampValid(%q) = %v, want %v", tc.value, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestBetaWithdrawnLenientTimestampKeepsRecord drives a malformed-but-time.Parse-
+// acceptable withdrawn value ("2025-07-08T1:34:56Z", a one-digit hour) end to end
+// through advisoriesFromOSVReport and proves the tiff advisory is kept live and
+// tallied under the "(kept)" key — not discarded as withdrawn.
+func TestBetaWithdrawnLenientTimestampKeepsRecord(t *testing.T) {
+	const fixture = "../../testdata/feeds/osv/beta/UBUNTU-CVE-2024-6716-withdrawn-noble-tiff.json"
+	f, err := os.Open(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var rec osvRecord
+	if err := decodeOSVRecordForTest(f, &rec); err != nil {
+		t.Fatal(err)
+	}
+
+	rec.Withdrawn = "2025-07-08T1:34:56Z"
+	report := &OSVParseReport{Skipped: map[string]int{}}
+	advs, err := advisoriesFromOSVReport(rec, "noble", report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundTiff := false
+	for _, a := range advs {
+		if a.SourcePackage == "tiff" {
+			foundTiff = true
+		}
+	}
+	if !foundTiff {
+		t.Fatalf("a malformed (one-digit-hour) withdrawn value must keep the tiff advisory: %+v", advs)
+	}
+	if report.Skipped["withdrawn"] != 0 {
+		t.Fatalf("a malformed withdrawn value must not count as withdrawn: %+v", report.Skipped)
+	}
+	if report.Skipped["withdrawn timestamp unparsable (kept)"] != 1 {
+		t.Fatalf("a malformed withdrawn value must be tallied as kept: %+v", report.Skipped)
+	}
+	if len(report.Coverage) != 0 {
+		t.Fatalf("a kept record must not open a coverage gap: %+v", report.Coverage)
+	}
+}
+
 // TestBetaWithdrawnOSVRecordSkippedInArchive drives the withdrawn record through
 // the full tarball path (ParseOSVAllReport) alongside one non-withdrawn
 // synthetic noble record, and asserts only the non-withdrawn one survives while
