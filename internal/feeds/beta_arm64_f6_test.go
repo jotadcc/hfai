@@ -144,8 +144,9 @@ func TestBetaWithdrawnTimestampMustParse(t *testing.T) {
 		}
 	})
 
-	// Whitespace-only value: not withdrawn at all. Keeps the advisory and is not
-	// even tallied as kept (TrimSpace treats it as empty).
+	// Whitespace-only value: non-empty but not a strict RFC3339 timestamp, so the
+	// record is KEPT and tallied under the "(kept)" key. The original string is
+	// validated (no TrimSpace), so whitespace-only is not treated as empty.
 	t.Run("whitespace kept", func(t *testing.T) {
 		rec := loadBase(t)
 		rec.Withdrawn = "  \t \n"
@@ -161,12 +162,58 @@ func TestBetaWithdrawnTimestampMustParse(t *testing.T) {
 			}
 		}
 		if !foundTiff {
-			t.Fatalf("a whitespace-only withdrawn value means not withdrawn; the tiff advisory must survive: %+v", advs)
+			t.Fatalf("a whitespace-only withdrawn value is not a strict timestamp; the tiff advisory must survive: %+v", advs)
 		}
-		if report.Skipped["withdrawn"] != 0 || report.Skipped["withdrawn timestamp unparsable (kept)"] != 0 {
-			t.Fatalf("a whitespace-only withdrawn value must not be tallied: %+v", report.Skipped)
+		if report.Skipped["withdrawn"] != 0 {
+			t.Fatalf("a whitespace-only withdrawn value must not count as withdrawn: %+v", report.Skipped)
+		}
+		if report.Skipped["withdrawn timestamp unparsable (kept)"] != 1 {
+			t.Fatalf("a whitespace-only withdrawn value must be tallied as kept: %+v", report.Skipped)
 		}
 	})
+
+	// Padded-but-otherwise-valid values: a timestamp wrapped in whitespace is
+	// non-empty and does not pass strict (anchored) validation, so the record is
+	// KEPT rather than silently discarded. This is the MAJOR round-3 fix: trimming
+	// first would have let these slip through and drop the tiff advisory. Drive
+	// leading, trailing and both-sides padding end to end through
+	// advisoriesFromOSVReport and prove the tiff advisory survives each time.
+	for _, tc := range []struct {
+		name      string
+		withdrawn string
+	}{
+		{"leading padding", " 2025-07-08T10:47:05Z"},
+		{"trailing padding", "2025-07-08T10:47:05Z "},
+		{"both sides padding", " 2025-07-08T10:47:05Z "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := loadBase(t)
+			rec.Withdrawn = tc.withdrawn
+			report := &OSVParseReport{Skipped: map[string]int{}}
+			advs, err := advisoriesFromOSVReport(rec, "noble", report)
+			if err != nil {
+				t.Fatal(err)
+			}
+			foundTiff := false
+			for _, a := range advs {
+				if a.SourcePackage == "tiff" {
+					foundTiff = true
+				}
+			}
+			if !foundTiff {
+				t.Fatalf("a padded withdrawn value must keep the tiff advisory: %+v", advs)
+			}
+			if report.Skipped["withdrawn"] != 0 {
+				t.Fatalf("a padded withdrawn value must not count as withdrawn: %+v", report.Skipped)
+			}
+			if report.Skipped["withdrawn timestamp unparsable (kept)"] != 1 {
+				t.Fatalf("a padded withdrawn value must be tallied as kept: %+v", report.Skipped)
+			}
+			if len(report.Coverage) != 0 {
+				t.Fatalf("a kept record must not open a coverage gap: %+v", report.Coverage)
+			}
+		})
+	}
 
 	// Valid RFC3339Nano value: genuinely withdrawn, so no advisory and counted
 	// under "withdrawn".
@@ -274,6 +321,45 @@ func TestBetaWithdrawnLenientTimestampKeepsRecord(t *testing.T) {
 	}
 	if len(report.Coverage) != 0 {
 		t.Fatalf("a kept record must not open a coverage gap: %+v", report.Coverage)
+	}
+}
+
+// TestBetaWithdrawnRecordUnsupportedCodenameErrors is the MINOR round-3 fix: the
+// withdrawal check used to run before the unsupported-release (codename) check,
+// so a withdrawn record returned (nil, nil) and ParseOSVRecord could "succeed"
+// for a codename HFAI does not support. The codename is now validated first, so
+// a withdrawn record and a live record both error on an unsupported codename —
+// behaviour for unsupported codenames is identical regardless of withdrawal.
+func TestBetaWithdrawnRecordUnsupportedCodenameErrors(t *testing.T) {
+	const fixture = "../../testdata/feeds/osv/beta/UBUNTU-CVE-2024-6716-withdrawn-noble-tiff.json"
+	f, err := os.Open(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var rec osvRecord
+	if err := decodeOSVRecordForTest(f, &rec); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Withdrawn == "" {
+		t.Fatalf("fixture must carry a top-level withdrawn timestamp; got none")
+	}
+
+	// Withdrawn record + unsupported codename: must error, not return (nil, nil).
+	report := &OSVParseReport{Skipped: map[string]int{}}
+	advs, err := advisoriesFromOSVReport(rec, "jammy", report)
+	if err == nil {
+		t.Fatalf("a withdrawn record with an unsupported codename must error, got advs=%+v", advs)
+	}
+	if report.Skipped["withdrawn"] != 0 {
+		t.Fatalf("an unsupported codename must be rejected before the withdrawal tally: %+v", report.Skipped)
+	}
+
+	// A live (non-withdrawn) record errors the same way for the same codename.
+	live := rec
+	live.Withdrawn = ""
+	if _, err := advisoriesFromOSVReport(live, "jammy", &OSVParseReport{Skipped: map[string]int{}}); err == nil {
+		t.Fatalf("a live record with an unsupported codename must error too")
 	}
 }
 
