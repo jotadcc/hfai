@@ -1,0 +1,76 @@
+version: 2
+
+project_name: hfai
+
+builds:
+  - id: hfai
+    main: ./cmd/hfai
+    binary: hfai
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{.Version}} -X main.commit={{.Commit}} -X main.date={{.Date}}
+
+archives:
+  - id: hfai
+    ids:
+      - hfai
+    name_template: "hfai_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats:
+      - tar.gz
+    files:
+      - LICENSE
+      - NOTICE
+      - README.md
+
+nfpms:
+  - id: hfai-deb
+    ids:
+      - hfai
+    package_name: hfai
+    file_name_template: "hfai_{{ .Version }}_{{ .Arch }}"
+    formats:
+      - deb
+    maintainer: "jotadcc <julio.dcco@gmail.com>"
+    license: Apache-2.0
+    homepage: https://github.com/jotadcc/hfai
+    section: utils
+    description: |
+      CVE exposure check for Ubuntu 24.04
+      Checks installed packages against Canonical's own CVE data and
+      reports an explainable exposure score. Read-only.
+    bindir: /usr/bin
+    contents:
+      - src: LICENSE
+        dst: /usr/share/doc/hfai/copyright
+      - src: NOTICE
+        dst: /usr/share/doc/hfai/NOTICE
+
+checksum:
+  name_template: "sha256sum.txt"
+  algorithm: sha256
+
+changelog:
+  use: git
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+
+release:
+  github:
+    owner: jotadcc
+    name: hfai
+  draft: true
+  prerelease: auto
+
+snapshot:
+  version_template: "{{ .Version }}-next"
