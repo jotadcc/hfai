@@ -17,7 +17,11 @@
 </p>
 
 > [!IMPORTANT]
-> **HFAI is in development and has no release yet.** Everything below describes the planned behavior of v0.1.0 unless it says otherwise. Features marked 🚧 are not built yet. Private beta is planned for around **Dec 10, 2026** and v0.1.0 for around **Dec 17–20, 2026**. Those are targets, not promises.
+> **No release has been tagged yet.** Everything described below exists and
+> runs on `main` today; it can be built from source now (see
+> [Install](#install)). Packaged downloads will start once the repository
+> owner tags **v0.1.0**, targeted for around **Dec 17–20, 2026** — a
+> target, not a promise. `vX.Y.Z` below is a placeholder for that version.
 
 ---
 
@@ -25,27 +29,34 @@
 
 - [What it is](#what-it-is)
 - [Why](#why)
-- [Features](#features)
-- [Quick start](#quick-start)
+- [Install](#install)
 - [Usage](#usage)
 - [Sample output](#sample-output)
 - [How the score works](#how-the-score-works)
-- [Data sources](#data-sources)
-- [Privacy](#privacy)
+- [Data sources and their limits](#data-sources-and-their-limits)
+- [The `--tracker-cross-check` flag](#the---tracker-cross-check-flag)
+- [Privacy and the share card](#privacy-and-the-share-card)
+- [Exit codes](#exit-codes)
+- [Limitations](#limitations)
 - [Supported distros and roadmap](#supported-distros-and-roadmap)
 - [How it compares](#how-it-compares)
 - [Contributing](#contributing)
+- [Security](#security)
 - [License](#license)
 
 ## What it is
 
-HFAI is a single Go binary for **Ubuntu 24.04 LTS** (amd64 and arm64). It reads the packages installed on the machine, checks them against what Canonical says about each CVE for your release, and gives you:
+HFAI is a single, read-only Go binary for **Ubuntu 24.04 LTS** (amd64 and
+arm64 — see [Limitations](#limitations)). It reads the packages installed
+on the machine, checks them against what Canonical says about each CVE
+for your release, and gives you:
 
 - an **explainable score from 0 to 100**,
 - a **level**: `LOW`, `MODERATE`, `HIGH` or `CRITICAL`,
 - a **verdict** with a sense of humor, because bad news is easier to share when it is funny.
 
-You get a number you can reason about and trace back to specific findings, with no black-box "risk index".
+You get a number you can reason about and trace back to specific
+findings, with no black-box "risk index".
 
 ## Why
 
@@ -60,126 +71,268 @@ HFAI is built around those problems.
 
 <p align="center"><i>Made with mate 🧉 and ❤️ from Argentina <img src="assets/flag-ar.svg" alt="Argentina flag" height="14" align="absmiddle"></i></p>
 
-## Features
+## Install
 
-> 🚧 Planned for v0.1.0. Nothing here is released yet.
+Nothing has been tagged yet, so the packaged options below don't exist as
+downloads until the owner cuts **v0.1.0**. `vX.Y.Z` / `X.Y.Z` are
+placeholders for that version; see `docs/release.md` for the full release
+process.
 
-- 🎯 **Vendor-authoritative.** Canonical's data decides whether a package is affected or fixed. NVD and CISA KEV enrich the picture, and they never overrule the vendor.
-- 🩹 **Backport-aware.** Your installed version is compared with Ubuntu's *fixed* version for your release, using Debian version-comparison rules, not upstream version numbers.
-- 🧭 **Honest about uncertainty.** `ignored`, `deferred`, `needs-triage`, `pending` and unrecognized states are never reported as clean.
-- 🔀 **Exposure and remediation are separate.** First "are you exposed?", then, as a separate answer, "is a fix available to this machine?".
-- 🔍 **Explainable score.** 0–100 with LOW / MODERATE / HIGH / CRITICAL levels. Every point can be traced to a finding.
-- 🕒 **Recent-CVE mode.** `hfai --recent 7d` focuses on what was disclosed lately.
-- 🖼️ **Shareable card.** `hfai share` renders a vertical 1080×1350 (4:5) PNG card, easy to read on a phone, with no sensitive host data.
-- 🏠 **Local-first.** The scan runs on your machine and reads your installed dpkg packages locally.
-- 📦 **Single binary.** Built in Go, shipped for amd64 and arm64.
+### Build from source (works today)
 
-## Quick start
+Requires Go 1.27.3 or later (see `go.mod`):
 
-> 🚧 **Not available yet.** The packages below ship with **v0.1.0** (planned around Dec 17–20, 2026). The commands are a preview of the intended install flow. The version is a placeholder.
+```bash
+git clone https://github.com/jotadcc/hfai
+cd hfai
+go build -o hfai ./cmd/hfai
+./hfai --version
+```
+
+### `go install` (once a version is tagged)
+
+```bash
+go install github.com/jotadcc/hfai/cmd/hfai@vX.Y.Z
+```
+
+### `.deb` package (once v0.1.0 is released)
 
 A `.deb` package will be attached to each [GitHub Release](../../releases):
 
 ```bash
-# Planned: available at v0.1.0. X.Y.Z is a placeholder.
 curl -LO https://github.com/jotadcc/hfai/releases/download/vX.Y.Z/hfai_X.Y.Z_amd64.deb
+curl -LO https://github.com/jotadcc/hfai/releases/download/vX.Y.Z/sha256sum.txt
+# sha256sum.txt lists every release artifact; --ignore-missing checks the ones you downloaded.
+sha256sum -c --ignore-missing sha256sum.txt
 sudo apt install ./hfai_X.Y.Z_amd64.deb
 
 hfai --version
 hfai
 ```
 
-Use the `arm64` package on ARM machines. An APT repository is planned for later, so you can get updates through `apt`.
+Use `hfai_X.Y.Z_arm64.deb` on ARM machines. An APT repository is not
+available; releases are `.deb` and tarball downloads only. See
+`docs/release.md` for artifact names and how to verify them.
+
+### Tarball (once v0.1.0 is released)
+
+```bash
+curl -LO https://github.com/jotadcc/hfai/releases/download/vX.Y.Z/hfai_X.Y.Z_linux_amd64.tar.gz
+curl -LO https://github.com/jotadcc/hfai/releases/download/vX.Y.Z/sha256sum.txt
+# sha256sum.txt lists every release artifact; --ignore-missing checks the ones you downloaded.
+sha256sum -c --ignore-missing sha256sum.txt
+tar -xzf hfai_X.Y.Z_linux_amd64.tar.gz
+./hfai --version
+```
+
+Use the `linux_arm64` tarball on ARM machines. See `docs/release.md` for
+what each artifact contains and how to verify it.
 
 ## Usage
 
-> 🚧 Planned interface for v0.1.0.
+```
+$ hfai --help
+Usage: hfai [scan|share] [flags]
 
-```bash
-hfai                 # run the default assessment and print your score and verdict
-hfai scan            # run the scan explicitly
-hfai --recent 7d     # focus on CVEs disclosed in the last 7 days
-hfai share           # render a vertical 1080×1350 PNG card with no sensitive host data
-hfai --version       # print the version
-hfai --help          # list commands and flags
+Commands:
+  scan       assess this host (default)
+  share      create a share card
+
+Flags:
+  --recent DURATION      (scan) filter by a positive number of days or hours (e.g. 7d)
+  --tracker-cross-check  (scan) opt into the Ubuntu CVE Tracker cross-check (off by
+                         default; Canonical states that API is a work in progress,
+                         not intended for production/automated use — HFAI uses it
+                         only as a fail-soft cross-check)
+  --rescan               (share) ignore the saved scan and assess again
+  -o, --output PATH      (share) write the card to PATH (default ./hfai-card.png)
+  --version, -version    print version information
+  --help, -h             show this help
 ```
 
 | Command | What it does |
 |---|---|
-| `hfai` | Scores your machine and prints the verdict |
-| `hfai scan` | Runs the scan |
-| `hfai --recent 7d` | Narrows the view to recently disclosed CVEs |
-| `hfai share` | Creates a shareable PNG card |
-| `hfai --version` / `--help` | Version and help |
+| `hfai` | Equivalent to `hfai scan`: assesses the host and prints the score, level and verdict |
+| `hfai scan` | Runs the assessment explicitly |
+| `hfai scan --recent 7d` | Narrows the *displayed* findings to those disclosed in the last 7 days — the score itself is unchanged |
+| `hfai scan --tracker-cross-check` | Opt in to the Ubuntu CVE Tracker cross-check (see [below](#the---tracker-cross-check-flag)); off unless passed |
+| `hfai share` | Reuses the last scan (or runs a new one) and writes a shareable PNG card |
+| `hfai share --rescan` | Forces a fresh scan instead of reusing the saved one |
+| `hfai share -o PATH` | Writes the card to `PATH` instead of `./hfai-card.png` |
+| `hfai --version` / `--help` | Version and help, and exit immediately |
+
+The subcommand, if given, must be the first argument; flags follow it
+(e.g. `hfai scan --recent 7d`, not `hfai --recent 7d scan`).
 
 ## Sample output
 
-> ⚠️ **Illustrative mockup, not real data.** This is a sketch of the intended look. It is not produced by a real run, and the CVE IDs, packages and numbers are fake placeholders. The final format may differ.
+The excerpt below is **synthetic fixture output**, not a real host scan —
+every CVE ID is `CVE-SYNTHETIC-000N` and every package name is a
+placeholder (`pkg-N`) or a kernel source name used for illustration. It is
+generated by running the real renderer against a fixture, not hand-written
+— see [`examples/`](examples/) for the full output (including the
+`--recent` view and the share card) and how to regenerate it.
 
 ```text
-$ hfai
+HFAI — CVE security check
 
-  How F#cked Am I?                              (illustrative mockup, not real data)
-  ──────────────────────────────────────────────────────────────────────────────
-  Score: NN / 100        Level: LEVEL
+Risk score: 85 / 100  ● CRITICAL
+Confidence: MEDIUM
+Critical 1   High 1   Medium 2
 
-  "<a humorous verdict goes here>"
+  This one doesn't wait for a quiet weekend — start with the findings below.
 
-  Why this score
-    • CVE-XXXX-XXXX   example-package   exposed, fix available      (known exploited: yes/no)
-    • CVE-XXXX-XXXX   example-package   exposed, no fix yet
-    • CVE-XXXX-XXXX   example-package   status unknown, not counted as clean
+  ...
 
-  Remediation (reported separately from exposure)
-    • example-package: fix available for this machine
-    • example-package: could not verify a remediation path
+Why this score
+  #1 linux  CVE-SYNTHETIC-0001  vulnerable fix available  40.2 pts x 100% = 40.2
+      base 35 (priority), remediation x1.15
+  #2 pkg-1  CVE-SYNTHETIC-0003  vulnerable no fix  27.5 pts x 70% = 19.2
+      base 55 (priority), known exploited x2.0, no fix yet x0.25
+  ...
+  Raw score 71; known-exploited floor raises it to 85 (CVE-SYNTHETIC-0003 in
+  pkg-1)
+
+Remediation (separate from exposure)
+  linux: no verified fix path, kernel ABI 0:6.8.0-149 or later within the
+    validated kernel series - 2 CVEs
+  pkg-1: fix path not verified - 1 CVE
+  ...
 ```
 
 ## How the score works
 
 At a high level:
 
-1. HFAI lists the packages installed on the machine and keys them on their **source package** and version.
-2. It matches them against Canonical's data for your Ubuntu release to find which CVEs apply.
-3. Each finding keeps its **exact state**. Uncertain states are never turned into "clean".
-4. Findings are weighed into a **0–100 score** and a level (`LOW`, `MODERATE`, `HIGH`, `CRITICAL`). Enrichment signals, such as whether a CVE is known to be exploited (CISA KEV), are planned to inform the weighting. Exploit probability (EPSS) comes later.
-5. The score always comes with the findings behind it, so you can see why you got that number.
+1. HFAI lists the packages installed on the machine, keyed on their **source package** and version, and matches them against Canonical's data for your Ubuntu release.
+2. Each finding keeps its **exact state** (`VULNERABLE_FIX_AVAILABLE`, `VULNERABLE_NO_FIX`, `VULNERABLE_DEFERRED`, `IGNORED_NO_FIX`, `PENDING`, `UNKNOWN`, ...). Uncertain states are never turned into "clean".
+3. Every finding gets base points from Canonical's priority (falling back to a CVSS base score when a feed carries one but no priority — see [Data sources and their limits](#data-sources-and-their-limits) for where CVSS does and doesn't come from today), then modifiers: known-exploited (CISA KEV) doubles it, a gated or unverified remediation path adds a little, and the absence of any fix at all discounts it — ease of fixing never discounts risk, only its absence does.
+4. Findings are capped per-finding, then combined across packages with diminishing returns (so one outdated kernel with thousands of CVEs doesn't dominate the score on its own).
+5. A **known-exploited, still-exposed** CVE (CISA KEV) always floors the score at 85+ (`CRITICAL`), regardless of what the rest of the math says.
+6. The result is a **0–100 score** and a level: 0–24 `LOW`, 25–49 `MODERATE`, 50–79 `HIGH`, 80–100 `CRITICAL` — always shown with a **Confidence** (`HIGH`/`MEDIUM`/`LOW`) reflecting how much of the scan resolved to a definite state and how fresh the feed data is.
 
-> 🚧 The full scoring specification is coming in `docs/`. Until it lands, treat the description above as direction, not a contract.
+The full formula, every constant, and worked examples live in
+[`docs/scoring.md`](docs/scoring.md) — this section is a summary, not the
+spec. Vendor (Canonical) data decides what's affected or fixed; KEV and
+NVD enrich the picture but never overrule it. Uncertainty is never treated
+as clean.
 
-## Data sources
+## Data sources and their limits
 
-Canonical's vendor data is the authority. The other sources only enrich it.
+Canonical's data is the authority; everything else only enriches it.
 
-| Source | Role | Status |
+| Source | Role | Status in HFAI today |
 |---|---|---|
-| Ubuntu USN / LSN security notices (OSV feed) | Primary source for affected and fixed versions | Planned for v0.1.0 |
-| Ubuntu OVAL | Primary source; checks the installed version against the fixed version | Planned for v0.1.0 |
-| Ubuntu CVE Tracker | Cross-check for status detail that the feeds don't carry (`ignored`, `deferred`, `needs-triage`, `pending`). Canonical marks this API as not intended for automation, so HFAI uses it sparingly | Planned for v0.1.0 |
-| CISA KEV | Flags CVEs known to be exploited in the wild | Planned for v0.1.0 |
-| NVD | Severity and CVE metadata | Planned for v0.1.0 |
-| FIRST EPSS | Exploitation probability | Later |
+| Ubuntu USN/LSN OSV feed | Primary: affected/fixed versions per release | Always fetched |
+| Ubuntu OVAL | Primary: installed-vs-fixed version comparison | Always fetched |
+| Ubuntu CVE Tracker JSON API | Cross-check for status nuance OSV/OVAL don't carry (`ignored`, `deferred`, `needs-triage`, `pending`) | **Opt-in**, off by default — see [below](#the---tracker-cross-check-flag) |
+| CISA KEV | Flags CVEs known to be exploited in the wild | Enabled |
+| NVD | CVSS severity fallback / enrichment | **Not wired into the CLI today.** The code to enrich individual CVEs from NVD exists in `internal/feeds`, but `cmd/hfai` never calls it, so CVSS only appears in a finding when a primary feed already carries it |
+| Launchpad (published-archive check) | Remediation evidence: is a fix actually live in a pocket right now | **Not enabled by the CLI.** Without it, remediation for a vulnerable finding usually reports as "fix path not verified" rather than confirming a specific `apt` source |
+| Host `apt-cache policy` candidate check | Remediation evidence: is a fix selectable on *this* host | Not implemented |
+| FIRST EPSS | Exploitation-probability score | **Not used in v0.1.0** |
 
-For the research behind these choices, see [`docs/feasibility.md`](docs/feasibility.md) and [`docs/data-sources.md`](docs/data-sources.md).
+See [`docs/data-sources.md`](docs/data-sources.md) for the detail behind
+each source (URLs, formats, rate limits, licensing) and
+[`docs/feasibility.md`](docs/feasibility.md) for the research behind these
+choices.
 
-## Privacy
+## The `--tracker-cross-check` flag
 
-- **The scan is local.** HFAI reads your installed dpkg packages on your own machine.
-- **The share card is safe to post.** `hfai share` creates a vertical 1080×1350 PNG with **no hostnames, no IP addresses, no package lists and no OS or distribution version**.
-- You decide what to share. HFAI does not post anything for you.
+`hfai scan --tracker-cross-check` (equivalently `hfai --tracker-cross-check`)
+opts into querying the Ubuntu CVE Tracker JSON API as a cross-check. It is
+**off by default** because Canonical states that API is a work in
+progress and not intended for production or automated use — HFAI only
+calls it as a fail-soft cross-check scoped to packages a primary feed
+already reports as `needed`, never as a dependency of the scan.
+
+- **On:** if the tracker reports `ignored` for a package/CVE that OSV/OVAL
+  only report as `needed`, the finding becomes `IGNORED_NO_FIX` instead of
+  `VULNERABLE_NO_FIX`. It is still scored (the same ×0.25 no-fix weight),
+  and the KEV floor still applies to it — `ignored` is never "clean".
+- **Off (default):** the tracker is never consulted; the same CVE stays
+  `VULNERABLE_NO_FIX`, which scores identically.
+- `hfai share` does not pass this flag: a share-triggered re-scan never
+  enables the cross-check.
+
+See `docs/architecture.md` §Cross-source conflict resolution for the full
+policy.
+
+## Privacy and the share card
+
+- **The scan is local.** HFAI reads your installed dpkg packages on your
+  own machine. Outbound HTTP calls go only to the public feed endpoints in
+  `docs/data-sources.md`. By default that is the OSV and OVAL bulk feeds
+  and the CISA KEV catalog — the local package list, hostname, and other
+  host-identifying data are not sent. If you pass
+  `--tracker-cross-check`, HFAI also queries the Ubuntu CVE Tracker with
+  the *source package names* that a primary feed already reported as
+  `needed` (as the `package` query parameter). It still does not send
+  hostname, IP addresses, package versions, or the full inventory. The
+  flag is off by default.
+- **The share card is safe to post.** `hfai share` writes a vertical
+  1080×1350 PNG, charcoal background, titled "My score", with the header
+  `hfai_` / "HOW F#CKED AM I?" / "CVE SECURITY CHECK". It may only ever
+  contain: the numeric score and level, the verdict line, aggregate
+  finding counts by severity tier, the HFAI version, a generation
+  timestamp, the confidence/freshness flag, and (for example data only) an
+  "Example data" marker. It never contains a hostname, IP/MAC address,
+  username, file path, kernel version, OS/distribution/release version, or
+  any installed package name or version.
+- **Default output** is `./hfai-card.png` (change it with `-o`/`--output`).
+- **The last scan is saved locally** at `$XDG_STATE_HOME/hfai` (or
+  `~/.local/state/hfai` if that variable isn't set) so `hfai share` can
+  reuse it without a full re-scan. That file holds the score, level,
+  verdict, counts and confidence needed to render the card — it does not
+  store your package inventory, nor package names or CVE IDs.
+- You decide what to share; HFAI does not post anything for you.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Scored — any level, including `CRITICAL`. A bad result is not a program error |
+| 1 | Usage error (bad flags/arguments) |
+| 2 | System/inventory detection failed (e.g. unsupported OS, can't read dpkg state) |
+| 3 | Assessment unavailable (no feed source and no usable cache); no numeric score is printed — `hfai share` still writes a card in this case |
+| 4 | Unexpected internal or write error |
+
+A failure to persist the scan to local storage is logged as a warning only
+and never changes the exit code — the scan itself still succeeded.
+
+## Limitations
+
+- **Ubuntu 24.04 LTS (amd64/arm64) only.** Any other distro or
+  architecture fails system detection (exit code 2). An unsupported
+  distribution is reported with a message that only Ubuntu 24.04 LTS is
+  supported; an unsupported architecture is reported by name. See
+  [Supported distros and roadmap](#supported-distros-and-roadmap).
+- **NVD per-CVE enrichment is not wired into the CLI today** (see [Data
+  sources](#data-sources-and-their-limits)): CVSS appears only when a
+  primary feed already reports it.
+- **Remediation evidence is incomplete.** Without Launchpad or a host
+  `apt-cache policy` check, HFAI usually can't confirm that a fix is
+  *actually* selectable on your machine right now; it reports "fix path
+  not verified" instead of guessing.
+- **FIRST EPSS (exploitation probability) is not used in v0.1.0.**
+- A low score is a score band, not a guarantee: it can still include real,
+  unresolved findings (e.g. several `UNKNOWN` states). It says nothing
+  about non-dpkg software (snaps, containers, manually built binaries) or
+  misconfiguration. See `docs/scoring.md` §What the score is not.
 
 ## Supported distros and roadmap
 
 | Order | Distro | Status |
 |---|---|---|
-| 1 | **Ubuntu 24.04 LTS** (amd64, arm64) | 🚧 In development, first target |
+| 1 | **Ubuntu 24.04 LTS** (amd64, arm64) | Supported |
 | 2 | Ubuntu 22.04 LTS and 26.04 | Planned |
 | 3 | Debian 12 and 13 | Planned |
 | 4 | RHEL, Rocky Linux, AlmaLinux | Planned |
 | 5 | Amazon Linux 2023 | Planned |
 | 6 | Fedora, Arch Linux | Planned |
 
-Distribution: a `.deb` in GitHub Releases for v0.1.0, and an APT repository later.
+Distribution: a `.deb` and a tarball in GitHub Releases from v0.1.0
+onward; an APT repository is a later, not-yet-decided possibility.
 
 Order and timing may change.
 
@@ -189,7 +342,14 @@ HFAI doesn't try to replace general-purpose scanners such as [Trivy](https://git
 
 ## Contributing
 
-HFAI is pre-release, so the codebase and conventions are still taking shape. Issues and ideas are welcome. Please open an issue to discuss a change before sending a large pull request. Contribution guidelines will be added as the project settles.
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) for build/test/lint commands,
+fixture policy, and branch/PR conventions. Issues and ideas are welcome;
+please open an issue to discuss a larger change before sending a big pull
+request.
+
+## Security
+
+See [`SECURITY.md`](SECURITY.md) for how to report a vulnerability.
 
 ## License
 
