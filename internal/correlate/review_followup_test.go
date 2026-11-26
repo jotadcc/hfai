@@ -109,7 +109,10 @@ func TestKernelVariantSharingABIIsNotMerged(t *testing.T) {
 	pkgs := []dpkg.ResolvedPackage{
 		{BinaryPackage: "linux-image-6.8.0-147-generic", BinaryVersion: ver, SourcePackage: "linux-signed", SourceVersion: ver},
 		{BinaryPackage: "linux-headers-6.8.0-147", BinaryVersion: ver, SourcePackage: "linux", SourceVersion: ver},
-		{BinaryPackage: "linux-lowlatency-headers-6.8.0-147", BinaryVersion: ver, SourcePackage: "linux-lowlatency", SourceVersion: ver},
+		// A distinct lowlatency kernel image installed alongside the running
+		// generic kernel: it shares the ABI but is a different variant, so it is
+		// assessed on its own and must not merge into the running kernel.
+		{BinaryPackage: "linux-image-6.8.0-147-lowlatency", BinaryVersion: ver, SourcePackage: "linux-lowlatency", SourceVersion: ver},
 	}
 	inv := inventory.Inventory{Release: system.OSRelease{VersionCodename: "noble"}, Arch: "amd64", Packages: pkgs, Kernel: dpkg.ResolveKernel("6.8.0-147-generic", pkgs)}
 	adv := map[string][]Advisory{

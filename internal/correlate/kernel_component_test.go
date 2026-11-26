@@ -71,7 +71,10 @@ func TestMergeRunningKernelComponent(t *testing.T) {
 				"linux-signed": {{CVE: "CVE-SYNTHETIC-0001", SourcePackage: "linux-signed", Status: "released", FixedVersion: "6.8.0-149.149", Source: "oval"}},
 			},
 			wants: []kcWant{
-				{cve: "CVE-SYNTHETIC-0001", pkg: "linux-signed", ver: runningVer, exposure: VulnerableFixAvailable, source: "osv+oval", annoSubstr: []string{"running-kernel component (ABI 6.8.0-147)", "linux [osv]", "linux-signed [oval]"}},
+				// Alias-keyed linux (OSV) evidence is fed into the running-kernel
+				// candidate set and merged with the signed image (OVAL) there, so
+				// the finding is already one component under linux-signed.
+				{cve: "CVE-SYNTHETIC-0001", pkg: "linux-signed", ver: runningVer, exposure: VulnerableFixAvailable, source: "osv+oval"},
 				{cve: "CVE-SYNTHETIC-0001", pkg: "linux", ver: runningVer, absent: true},
 			},
 			wantCVECount: map[string]int{"CVE-SYNTHETIC-0001": 1},
@@ -85,7 +88,7 @@ func TestMergeRunningKernelComponent(t *testing.T) {
 				"linux-signed": {{CVE: "CVE-SYNTHETIC-0002", SourcePackage: "linux-signed", Status: "needed", Source: "oval"}},
 			},
 			wants: []kcWant{
-				{cve: "CVE-SYNTHETIC-0002", pkg: "linux-signed", ver: runningVer, exposure: VulnerableNoFix, source: "osv+oval", annoSubstr: []string{"cross-source state conflict", "linux[osv]=VULNERABLE_FIX_AVAILABLE", "linux-signed[oval]=VULNERABLE_NO_FIX"}},
+				{cve: "CVE-SYNTHETIC-0002", pkg: "linux-signed", ver: runningVer, exposure: VulnerableNoFix, source: "osv+oval", annoSubstr: []string{"cross-source conflict", "osv=VULNERABLE_FIX_AVAILABLE", "oval=VULNERABLE_NO_FIX"}},
 			},
 			wantCVECount: map[string]int{"CVE-SYNTHETIC-0002": 1},
 		},
@@ -106,8 +109,9 @@ func TestMergeRunningKernelComponent(t *testing.T) {
 			name:    "different ABI is not merged into the running kernel",
 			running: "6.8.0-147-generic",
 			pkgs: append(kernelPkgs(),
-				// Headers for a newer ABI left installed alongside the running kernel.
-				dpkg.ResolvedPackage{BinaryPackage: "linux-headers-6.8.0-150", SourcePackage: "linux", SourceVersion: "6.8.0-150.150", BinaryVersion: "6.8.0-150.150"}),
+				// A second kernel image for a newer ABI installed alongside the
+				// running kernel (a genuine distinct image, not a userspace leftover).
+				dpkg.ResolvedPackage{BinaryPackage: "linux-image-6.8.0-150-generic", SourcePackage: "linux", SourceVersion: "6.8.0-150.150", BinaryVersion: "6.8.0-150.150"}),
 			advisories: map[string][]Advisory{
 				// Keyed under "linux" => applies to the non-running 6.8.0-150 ABI.
 				"linux":        {{CVE: "CVE-SYNTHETIC-0004", SourcePackage: "linux", Status: "released", FixedVersion: "6.8.0-151.151", Source: "osv"}},
@@ -115,16 +119,25 @@ func TestMergeRunningKernelComponent(t *testing.T) {
 			},
 			wants: []kcWant{
 				// The running-ABI "linux" (headers) finding merges into the booted
-				// image's source; the non-running 6.8.0-150 ABI stays its own finding.
+				// image's source; the non-running 6.8.0-150 image stays its own
+				// finding, assessed at its own version. That image is assessed
+				// across its variant's aliases, so the "linux-signed" OVAL reading
+				// (clean at 6.8.0-150) is considered too, but the conservative
+				// "linux" OSV reading still wins.
 				{cve: "CVE-SYNTHETIC-0004", pkg: "linux-signed", ver: runningVer, exposure: VulnerableFixAvailable, source: "osv+oval"},
-				{cve: "CVE-SYNTHETIC-0004", pkg: "linux", ver: "6.8.0-150.150", exposure: VulnerableFixAvailable, source: "osv"},
+				{cve: "CVE-SYNTHETIC-0004", pkg: "linux", ver: "6.8.0-150.150", exposure: VulnerableFixAvailable, source: "osv+oval"},
 			},
 			wantCVECount: map[string]int{"CVE-SYNTHETIC-0004": 2},
 		},
 		{
-			name: "unparsable running ABI fails closed and keeps both findings",
+			name: "unparsable running ABI: running-kernel merge fails closed, image assessed on its own",
 			// SYNTHETIC: neither the uname nor the resolved source version carry a
-			// parseable ABI, so the merge must not run (fail closed).
+			// parseable ABI, so the running-kernel component merge must not run
+			// (fail closed). The one genuinely installed image is still assessed
+			// on its own, across its variant's aliases, so the linux (OSV) and
+			// linux-signed (OVAL) readings for that concrete image resolve to a
+			// single finding keyed under the image's source rather than being
+			// merged into a running-kernel identity.
 			override: &system.KernelInfo{
 				Running:               "nonversion",
 				ResolvedSourcePackage: "linux-signed",
@@ -136,10 +149,9 @@ func TestMergeRunningKernelComponent(t *testing.T) {
 				"linux-signed": {{CVE: "CVE-SYNTHETIC-0005", SourcePackage: "linux-signed", Status: "released", FixedVersion: "6.8.0-149.149", Source: "oval"}},
 			},
 			wants: []kcWant{
-				{cve: "CVE-SYNTHETIC-0005", pkg: "linux", ver: runningVer, exposure: VulnerableFixAvailable, source: "osv"},
-				{cve: "CVE-SYNTHETIC-0005", pkg: "linux-signed", ver: runningVer, exposure: VulnerableFixAvailable, source: "oval"},
+				{cve: "CVE-SYNTHETIC-0005", pkg: "linux-signed", ver: runningVer, exposure: VulnerableFixAvailable, source: "osv+oval"},
 			},
-			wantCVECount: map[string]int{"CVE-SYNTHETIC-0005": 2},
+			wantCVECount: map[string]int{"CVE-SYNTHETIC-0005": 1},
 		},
 		{
 			name:    "linux-base and linux-firmware stay separate components",

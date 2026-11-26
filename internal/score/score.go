@@ -341,8 +341,14 @@ func Score(res correlate.Result) Result {
 	// on the reading that won the points.
 	out.Actions = actionsFor(exposed)
 
+	seenGap := make(map[string]bool)
 	for _, g := range res.Coverage {
-		out.Gaps = append(out.Gaps, g.Source+": "+g.Reason)
+		line := g.Source + ": " + g.Reason
+		if seenGap[line] {
+			continue // collapse identical coverage-gap lines (e.g. one per record)
+		}
+		seenGap[line] = true
+		out.Gaps = append(out.Gaps, line)
 	}
 	out.Unavailable = !res.Assessable || len(res.Coverage) > 0
 	out.Confidence, out.Notes = confidence(res, out.Resolved, out.Checked)
