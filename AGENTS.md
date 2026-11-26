@@ -1,94 +1,12 @@
-# Contributing to HFAI
+# Agent guide for HFAI
 
-HFAI is an Apache-2.0 Go CLI that assesses a host's exposure to known
-CVEs on Ubuntu 24.04 LTS, using Canonical's own vendor data as the
-authority. This guide covers repo conventions for contributors.
-
-## Repo layout
-
-```
-cmd/hfai            CLI entry point
-internal/system     os-release, architecture, kernel detection
-internal/dpkg       dpkg-query parsing, source package/version resolution
-internal/feeds      Canonical feed retrieval (OSV, OVAL, CVE Tracker, Launchpad) + enrichment
-internal/cache      offline cache (XDG), freshness metadata
-internal/correlate  package state engine (exposure classification)
-internal/score      scoring formula
-internal/render     terminal output
-internal/share      PNG card renderer, scan persistence
-poc/                Stage 0 proof of concept — reference only, not production code
-testdata/           fixtures (real, with source + capture date, or labeled synthetic)
-docs/               architecture, scoring, data sources, feasibility, backlog
-```
-
-See `docs/architecture.md` for package responsibilities and the shared
-types each package depends on, and `docs/scoring.md` for the scoring
-formula.
-
-## Build, test, lint
-
-```sh
-go build ./...
-go test ./...
-go vet ./...
-gofmt -l .          # must print nothing
-staticcheck ./...   # if configured for this repo; not yet required otherwise
-```
-
-Run all four before opening a pull request. CI is expected to run the
-same commands.
-
-## Code style
-
-- Idiomatic Go: short functions, early returns, errors wrapped with `%w`
-  and enough context to locate the failure (package + what was being
-  parsed/fetched).
-- No panics in library code (`internal/...`); return an error. Panics are
-  acceptable only for programmer errors that should never happen at
-  runtime (e.g. a provably-unreachable `switch` default).
-- Prefer explicit types over `interface{}`/`any` for the shared domain
-  types (`Inventory`, `Finding`, `ExposureState`, etc. — see
-  `docs/architecture.md`). Treat their shape as a frozen contract once a
-  "contract freeze" PR lands; change them deliberately, not incidentally.
-- Keep `internal/` packages decoupled: a package should depend on the
-  shared types, not reach into another package's internals.
-
-## Branches and pull requests
-
-- Branch prefixes: `feat/`, `fix/`, `docs/`, `test/`.
-- Keep pull requests small and scoped to one issue where practical.
-  Reference the issue being closed (e.g. `Closes #7`).
-- Never push directly to `main`.
-- Commit messages: short, neutral, descriptive summary line (e.g. "add
-  Debian version comparison for backports"); no required prefix
-  convention beyond being clear about what changed and why.
-- Never commit secrets, API keys, or `.env` files. If a dependency needs
-  a credential (e.g. an optional NVD API key), document it as an
-  environment variable, never a committed default.
-
-## Data and fixtures
-
-- **Never invent CVE IDs, version strings, or endpoint URLs.** Every
-  fixture must either be a real, verbatim (or clearly truncated-for-size)
-  capture with its source URL and capture date recorded, or explicitly
-  labeled as synthetic/hypothetical in a comment or accompanying README.
-- Prefer adding to `testdata/` fixtures over inventing values inline in a
-  test when the real source is cheap to capture.
-- Keep fixtures append-only where possible; don't hand-edit a captured
-  field's value — if a fixture needs to change, re-capture it or add a
-  new one.
-
-## Tests
-
-- Table-driven tests for anything with more than two cases, especially
-  version comparison and exposure-state mapping.
-- No network calls in tests. Anything that talks to a feed source must be
-  tested against a fixture, not a live endpoint.
-- Golden files for rendered output (terminal summary, PNG metadata/text)
-  where practical, so rendering regressions are caught by diff.
-- Cross-check Debian version comparisons against `dpkg --compare-versions`
-  where the tool is available in the test environment; skip with a stated
-  reason otherwise, never fail the build.
+The full contributor guide — repo layout, build/test/lint commands, code
+style, branch and PR conventions, and fixture policy — lives in
+[`CONTRIBUTING.md`](CONTRIBUTING.md). Read that first; it applies to
+human and automated contributors alike. The rules below are the small set
+of invariants that are easy to violate by accident and expensive to get
+wrong, so they are repeated here rather than left to a single read of
+`CONTRIBUTING.md`.
 
 ## Critical-code rules
 
