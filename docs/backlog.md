@@ -116,6 +116,13 @@ branch.
   - A standing comment/test documents the CVE Tracker API's "not for
     production automation" guidance and keeps its call volume low
     (cache-first, cross-check only) per `docs/data-sources.md`.
+  - **Opt-in cross-check**: because of that guidance, `EnableTrackerCrossCheck`
+    stays off by default and is enabled only via the CLI `--tracker-cross-check`
+    flag. When enabled, a tracker `ignored` status wins over an OSV/OVAL
+    `needed` for the same CVE/package (→ `IGNORED_NO_FIX`, still AFFECTED;
+    `docs/handoff.md` §F4, `docs/architecture.md` §Cross-source conflict
+    resolution); with it off, that CVE stays `VULNERABLE_NO_FIX`. A test
+    proves the flag-off path is unchanged.
 - **Fixtures**: `testdata/stage0/ubuntu-cve-tracker/*.json`,
   `testdata/stage0/ubuntu-usn-osv/*.json`,
   `testdata/stage0/ubuntu-oval/*.xml`,

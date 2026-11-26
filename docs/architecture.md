@@ -216,6 +216,34 @@ rather than `UNKNOWN` is a deliberate, conservative DECISION ("never map it
 to not exposed in the meantime"), to revisit once a live `pending` example
 is confirmed.
 
+### Cross-source conflict resolution
+
+When OSV, OVAL and the CVE Tracker disagree on one `(CVE, source package,
+installed version)`, `internal/correlate` keeps the most conservative
+reading (`conservativeRank`): a clean `NOT_EXPOSED` never overrides a
+non-clean reading, and a concrete exposed state outranks `UNKNOWN`. The
+disagreement is recorded in the finding's annotations.
+
+One policy exception (maintainer-approved, `docs/handoff.md` §F4): when the
+CVE Tracker cross-check is enabled and it reports `ignored` for a
+package/CVE that OSV/OVAL only report as `needed`, the tracker's `ignored`
+wins, so `IGNORED_NO_FIX` outranks `VULNERABLE_NO_FIX`. Canonical has
+decided not to fix the issue, which is more specific than OSV/OVAL's bare
+"no fix yet". `IGNORED_NO_FIX` is only ever produced from a `cve-tracker`
+advisory, so:
+
+- the cross-check is **opt-in and off by default** (`EnableTrackerCrossCheck`;
+  CLI `--tracker-cross-check`), because Canonical states the Ubuntu CVE
+  Tracker API is a work in progress, not intended for production/automated
+  use (`docs/data-sources.md` §Ubuntu CVE Tracker JSON API) — HFAI uses it
+  only as a fail-soft cross-check; and
+- with it off, there is no tracker reading in the merge, so an OSV/OVAL
+  `needed` resolves to `VULNERABLE_NO_FIX` exactly as before — behaviour is
+  unchanged unless the flag is explicitly passed.
+
+`ignored` is still never treated as `NOT_EXPOSED`; both `IGNORED_NO_FIX` and
+`VULNERABLE_NO_FIX` are AFFECTED and score identically (§Scoring step 2).
+
 ## Offline cache: refresh and staleness
 
 - **Location**: `$XDG_CACHE_HOME/hfai` (falls back to `~/.cache/hfai`). One

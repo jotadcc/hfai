@@ -26,6 +26,11 @@ It contains definitions 100, 200224390000000, 2006100020000000,
 referenced elements, including the kernel local variable.
 
 The `synthetic-*.xml` files contain hypothetical OVAL cases.
+`oval/synthetic-f4-mozjs-needed.xml` is a minimal synthetic noble OVAL document
+whose stateless `dpkginfo_test` makes the installed binary `libmozjs-115-0t64`
+(source `mozjs115`) read `needed`; `oval/synthetic-f4-mozjs-needed.xml.bz2` is
+its bzip2 compression (Go has no bzip2 writer), used to drive the F4 tracker
+cross-check scope test through the real `BuildFeedSet`. Not a live recapture.
 
 ## Inventory (measurement input)
 
