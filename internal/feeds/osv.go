@@ -8,6 +8,7 @@ import (
 	"io"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/jotadcc/hfai/internal/correlate"
 	"github.com/ulikunitz/xz"
@@ -159,9 +160,23 @@ func advisoriesFromOSVReport(rec osvRecord, codename string, report *OSVParseRep
 	// evidence of exposure and must emit no advisory. Because the retraction is
 	// an explicit statement — not missing or unparsable data — it is not a
 	// coverage gap either, so no gap is recorded here.
-	if rec.Withdrawn != "" {
-		report.Skipped["withdrawn"]++
-		return nil, nil
+	//
+	// Fail closed (AGENTS.md): a record counts as withdrawn ONLY when the field
+	// parses as an RFC3339 timestamp. A non-empty value that does not parse is
+	// not a reliable retraction, so discarding the record would silently hide
+	// exposure HFAI cannot positively resolve. Such a record is therefore KEPT
+	// and processed as live (its advisories are emitted as usual); it is tallied
+	// under report.Skipped with the explicit "withdrawn timestamp unparsable
+	// (kept)" key — reusing the existing map is the least intrusive counter, and
+	// the "(kept)" suffix marks that the record was not skipped. It is not a
+	// coverage gap: the live record still establishes its own package coverage.
+	// Empty or whitespace-only means not withdrawn.
+	if w := strings.TrimSpace(rec.Withdrawn); w != "" {
+		if withdrawnTimestampValid(w) {
+			report.Skipped["withdrawn"]++
+			return nil, nil
+		}
+		report.Skipped["withdrawn timestamp unparsable (kept)"]++
 	}
 	var out []correlate.Advisory
 	for _, aff := range rec.Affected {
@@ -260,6 +275,19 @@ func highestFixedVersion(events []string) string {
 		return best
 	}
 	return fallback
+}
+
+// withdrawnTimestampValid reports whether an OSV top-level "withdrawn" value is
+// a usable RFC3339 retraction timestamp. The caller passes the value already
+// trimmed of surrounding whitespace. RFC3339Nano accepts a fractional-second
+// component as optional, so it also matches plain time.RFC3339 values; the
+// RFC3339 fallback is kept explicit to document that both forms are accepted.
+func withdrawnTimestampValid(s string) bool {
+	if _, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return true
+	}
+	_, err := time.Parse(time.RFC3339, s)
+	return err == nil
 }
 
 // isLivepatchNotice reports whether an OSV record id is a Canonical Livepatch
