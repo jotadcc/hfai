@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -40,6 +41,27 @@ func assertClean(t *testing.T, s string) {
 		if strings.Contains(low, bad) {
 			t.Errorf("output contains denylisted %q:\n%s", bad, s)
 		}
+	}
+}
+
+// riskScoreDigitsRe matches a numeric "Risk score: 42"-shaped line, proving
+// an unavailable outcome never printed a digit-valued score, not just that
+// it avoided the literal "/ 100" substring.
+var riskScoreDigitsRe = regexp.MustCompile(`Risk score:\s*\d+`)
+
+// scoreOutOf100Re matches a bare "<digits> / 100" regardless of spacing, the
+// shape a numeric score takes elsewhere in the same output.
+var scoreOutOf100Re = regexp.MustCompile(`\b\d+ ?/ ?100\b`)
+
+// assertNoNumericScore fails the test if out contains anything that looks
+// like a numeric risk score.
+func assertNoNumericScore(t *testing.T, out string) {
+	t.Helper()
+	if riskScoreDigitsRe.MatchString(out) {
+		t.Fatalf("stdout %q contains a numeric Risk score", out)
+	}
+	if scoreOutOf100Re.MatchString(out) {
+		t.Fatalf("stdout %q contains a score-like \"N / 100\" pattern", out)
 	}
 }
 
@@ -225,9 +247,7 @@ func TestFreshContainerNoNetworkNoCache(t *testing.T) {
 	if !strings.Contains(out.String(), "Could not assess") {
 		t.Fatalf("stdout %q missing the coverage-gap section", out.String())
 	}
-	if strings.Contains(out.String(), "/ 100") {
-		t.Fatalf("stdout %q must never show a numeric score when unavailable", out.String())
-	}
+	assertNoNumericScore(t, out.String())
 	assertClean(t, out.String()+stderr.String())
 }
 
@@ -293,9 +313,7 @@ func TestFeedsDownRealHTTPStackExitsUnavailable(t *testing.T) {
 			if !strings.Contains(out.String(), "Risk score: not available") {
 				t.Fatalf("stdout %q missing the unavailable verdict text", out.String())
 			}
-			if strings.Contains(out.String(), "/ 100") {
-				t.Fatalf("stdout %q must never show a numeric score when unavailable", out.String())
-			}
+			assertNoNumericScore(t, out.String())
 			assertClean(t, out.String()+stderr.String())
 		})
 	}

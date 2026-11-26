@@ -3,6 +3,7 @@ package cache
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -68,24 +69,37 @@ func hijackAndClose(w http.ResponseWriter, r *http.Request) {
 // starts from an empty cache: no cache, no LKG, so the only possible outcomes
 // are a clean "unavailable" result or a successful fetch; never a panic.
 func TestFetchAgainstRealServerFailures(t *testing.T) {
+	acceptAll := func([]byte) error { return nil }
+	rejectAll := func([]byte) error { return errors.New("synthetic: not a real feed format") }
+
 	for _, tc := range []struct {
-		name    string
+		name string
+		// handler drives the httptest.Server for this case.
 		handler http.HandlerFunc
+		// validate stands in for Request.Validate. HTTP-error cases use
+		// acceptAll, so a validator that happened to reject the body could
+		// never mask the server error being misread as success; only the
+		// "invalid body" case uses rejectAll.
+		validate func([]byte) error
+		// wantErrContains, when non-empty, must appear in the returned
+		// error so the failure is pinned to its actual cause rather than
+		// just "err != nil".
+		wantErrContains string
 	}{
-		{"internal server error", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusInternalServerError) }},
-		{"service unavailable", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }},
-		{"too many requests", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusTooManyRequests) }},
-		{"connection closed mid-request", hijackAndClose},
+		{"internal server error", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusInternalServerError) }, acceptAll, "HTTP 500"},
+		{"service unavailable", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }, acceptAll, "HTTP 503"},
+		{"too many requests", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusTooManyRequests) }, acceptAll, "HTTP 429"},
+		{"connection closed mid-request", hijackAndClose, acceptAll, ""},
 		{"hangs past the request timeout", func(w http.ResponseWriter, r *http.Request) {
 			select {
 			case <-time.After(2 * time.Second):
 			case <-r.Context().Done():
 			}
-		}},
+		}, acceptAll, ""},
 		{"invalid body that fails validation", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("this is not a valid feed document"))
-		}},
+		}, rejectAll, "failed validation"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(tc.handler)
@@ -95,9 +109,7 @@ func TestFetchAgainstRealServerFailures(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			req := Request{Source: "synthetic", URL: srv.URL + "/feed", SchemaVersion: 1, Validate: func(b []byte) error {
-				return errors.New("synthetic: not a real feed format")
-			}}
+			req := Request{Source: "synthetic", URL: srv.URL + "/feed", SchemaVersion: 1, Validate: tc.validate}
 
 			result, err := c.Fetch(context.Background(), req)
 			if err == nil {
@@ -106,41 +118,61 @@ func TestFetchAgainstRealServerFailures(t *testing.T) {
 			if result.Freshness.Available {
 				t.Fatalf("expected Freshness.Available=false with no usable cache, got %+v", result.Freshness)
 			}
+			if tc.wantErrContains != "" && !strings.Contains(err.Error(), tc.wantErrContains) {
+				t.Fatalf("error %q does not mention %q", err.Error(), tc.wantErrContains)
+			}
+			if tc.name != "invalid body that fails validation" && strings.Contains(err.Error(), "failed validation") {
+				t.Fatalf("error %q wrongly attributes a non-validation failure to Validate", err.Error())
+			}
 			assertClean(t, err.Error())
 		})
 	}
 }
 
+// toggleTransport is an http.RoundTripper that either fails every request
+// with a deterministic dial-style error (down) or forwards every request to
+// a real httptest.Server at addr. Switching via this flag, rather than
+// closing and hoping a real listener's port stays free, means "server is
+// down" never races with something else on the machine grabbing the port.
+type toggleTransport struct {
+	down bool
+	addr string
+}
+
+func (tt *toggleTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if tt.down {
+		return nil, errors.New("synthetic: dial tcp: connection refused")
+	}
+	clone := req.Clone(req.Context())
+	clone.URL.Scheme = "http"
+	clone.URL.Host = tt.addr
+	clone.Host = tt.addr
+	return http.DefaultTransport.RoundTrip(clone)
+}
+
 // TestFetchRecoversAfterRealServerComesBack confirms a source that was fully
-// down (connection refused against a closed real listener) and then comes
-// back online refetches successfully rather than staying stuck unavailable.
+// down (a deterministic dial error) and then comes back online refetches
+// successfully rather than staying stuck unavailable.
 func TestFetchRecoversAfterRealServerComesBack(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("real-data"))
 	}))
-	url := srv.URL + "/feed"
-	srv.Close() // closed before any request: connection refused
+	defer srv.Close()
 
+	transport := &toggleTransport{down: true, addr: srv.Listener.Addr().String()}
 	root := t.TempDir()
-	c, err := New(fastConfig(root, &http.Client{}))
+	c, err := New(fastConfig(root, &http.Client{Transport: transport}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := Request{Source: "synthetic", URL: url, SchemaVersion: 1}
+	req := Request{Source: "synthetic", URL: "http://synthetic.invalid/feed", SchemaVersion: 1}
 	result, err := c.Fetch(context.Background(), req)
 	if err == nil || result.Freshness.Available {
 		t.Fatalf("expected unavailable with the server down: %+v %v", result, err)
 	}
 	assertClean(t, err.Error())
 
-	srv2 := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte("real-data"))
-	}))
-	// Rebind the original closed address isn't guaranteed available, so point
-	// the request at a freshly started server instead.
-	srv2.Start()
-	defer srv2.Close()
-	req.URL = srv2.URL + "/feed"
+	transport.down = false
 	result, err = c.Fetch(context.Background(), req)
 	if err != nil || string(result.Data) != "real-data" || !result.Freshness.Available {
 		t.Fatalf("expected a clean recovery: %+v %v", result, err)
@@ -242,19 +274,27 @@ func TestCacheRootIsARegularFile(t *testing.T) {
 }
 
 // TestUnreadableCacheDirectory confirms a cache source directory with no
-// permissions produces a clean error rather than a panic. Skipped when
-// running as root, since root ignores Unix permission bits and the
-// permission-denial this test relies on would never trigger.
+// permissions produces a clean permission error rather than a panic. The
+// server behind the request answers normally, so the directory permissions
+// are the only possible source of failure: a dial-style error here would
+// mask the thing this test is meant to exercise. Skipped when running as
+// root, since root ignores Unix permission bits and the permission-denial
+// this test relies on would never trigger.
 func TestUnreadableCacheDirectory(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("running as root: permission bits don't restrict root, so this case can't be exercised")
 	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("real-data"))
+	}))
+	defer srv.Close()
+
 	root := t.TempDir()
-	c, err := New(fastConfig(root, &http.Client{Transport: failingTransport{}}))
+	c, err := New(fastConfig(root, &http.Client{}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := Request{Source: "synthetic", URL: "https://synthetic.invalid/feed", SchemaVersion: 1}
+	req := Request{Source: "synthetic", URL: srv.URL + "/feed", SchemaVersion: 1}
 	sourceDir := filepath.Join(root, req.Source)
 	if err := os.MkdirAll(sourceDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -268,15 +308,13 @@ func TestUnreadableCacheDirectory(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected an error with an unreadable cache directory, got %+v", result)
 	}
+	if !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("expected a permission error, got %v", err)
+	}
+	if result.Freshness.Available {
+		t.Fatalf("expected Freshness.Available=false with a permission error, got %+v", result.Freshness)
+	}
 	assertClean(t, err.Error())
-}
-
-// failingTransport fails every request with a dial-style error, standing in
-// for a host with no network connectivity at all.
-type failingTransport struct{}
-
-func (failingTransport) RoundTrip(*http.Request) (*http.Response, error) {
-	return nil, errors.New("synthetic: dial tcp: no network")
 }
 
 // TestStaleWithinWindowServedBeyondWindowRejected confirms the documented
@@ -289,18 +327,21 @@ func TestStaleWithinWindowServedBeyondWindowRejected(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("cached-data"))
 	}))
+	defer srv.Close()
+
+	transport := &toggleTransport{addr: srv.Listener.Addr().String()}
 	root := t.TempDir()
-	cfg := fastConfig(root, &http.Client{})
+	cfg := fastConfig(root, &http.Client{Transport: transport})
 	cfg.Clock = func() time.Time { return now }
 	c, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := Request{Source: "synthetic", URL: srv.URL + "/feed", SchemaVersion: 1}
+	req := Request{Source: "synthetic", URL: "http://synthetic.invalid/feed", SchemaVersion: 1}
 	if _, err := c.Fetch(context.Background(), req); err != nil {
 		t.Fatal(err)
 	}
-	srv.Close() // network now down; nothing left to refetch from
+	transport.down = true // network now down; nothing left to refetch from
 
 	now = now.Add(StaleWindow - time.Hour) // still within the allowed window
 	result, err := c.Fetch(context.Background(), req)
