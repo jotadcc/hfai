@@ -262,9 +262,14 @@ policy.
 
 - **The scan is local.** HFAI reads your installed dpkg packages on your
   own machine. Outbound HTTP calls go only to the public feed endpoints in
-  `docs/data-sources.md` (OSV, OVAL, and CISA KEV; plus the Ubuntu CVE
-  Tracker when `--tracker-cross-check` is passed). Your package list, hostname, and any other host-identifying
-  data are never uploaded anywhere.
+  `docs/data-sources.md`. By default that is the OSV and OVAL bulk feeds
+  and the CISA KEV catalog — the local package list, hostname, and other
+  host-identifying data are not sent. If you pass
+  `--tracker-cross-check`, HFAI also queries the Ubuntu CVE Tracker with
+  the *source package names* that a primary feed already reported as
+  `needed` (as the `package` query parameter). It still does not send
+  hostname, IP addresses, package versions, or the full inventory. The
+  flag is off by default.
 - **The share card is safe to post.** `hfai share` writes a vertical
   1080×1350 PNG, charcoal background, titled "My score", with the header
   `hfai_` / "HOW F#CKED AM I?" / "CVE SECURITY CHECK". It may only ever
@@ -298,9 +303,10 @@ and never changes the exit code — the scan itself still succeeded.
 ## Limitations
 
 - **Ubuntu 24.04 LTS (amd64/arm64) only.** Any other distro or
-  architecture fails system detection (exit code 2) with a message that
-  only Ubuntu 24.04 LTS is supported. See [Supported distros and
-  roadmap](#supported-distros-and-roadmap).
+  architecture fails system detection (exit code 2). An unsupported
+  distribution is reported with a message that only Ubuntu 24.04 LTS is
+  supported; an unsupported architecture is reported by name. See
+  [Supported distros and roadmap](#supported-distros-and-roadmap).
 - **NVD per-CVE enrichment is not wired into the CLI today** (see [Data
   sources](#data-sources-and-their-limits)): CVSS appears only when a
   primary feed already reports it.
