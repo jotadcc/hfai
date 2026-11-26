@@ -61,7 +61,16 @@ func TestOSVRealOpenRange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	adv, err := ParseOSVRecord(bytes.NewReader(b), "noble")
+	var rec osvRecord
+	if err := decodeOSVRecordForTest(bytes.NewReader(b), &rec); err != nil {
+		t.Fatal(err)
+	}
+	// This real record was later withdrawn by Canonical (a DISPUTED CVE). A
+	// withdrawn record now correctly emits no advisory — that behaviour is
+	// covered by TestBetaWithdrawnOSVRecordEmitsNoAdvisory. Clear the field
+	// here so this test keeps exercising open-range parsing on a real record.
+	rec.Withdrawn = ""
+	adv, err := advisoriesFromOSV(rec, "noble")
 	if err != nil {
 		t.Fatal(err)
 	}
