@@ -79,18 +79,23 @@ require repository-admin access and are listed here so the process is
 documented, not to imply any of this happens automatically from a local
 checkout:
 
-1. **Create the tag.** Only the owner (jotadcc) cuts a release by pushing a
-   `vX.Y.Z` tag to the `hfai` repository. This repo does not tag itself.
-2. **Add the release workflow.** The GitHub Actions workflow in the next
-   section is **not committed under `.github/`** in this change, because
-   the credentials available to this work cannot push a workflow file (GitHub
-   blocks non-admin tokens from writing to `.github/workflows/`). The owner
-   adds it by hand, once, directly on the repository (e.g. via the GitHub
-   web UI or a local push with sufficient permissions).
-3. **Grant the token permission.** The workflow needs `contents: write` on
+1. **Add the release workflow, merged to `main`.** The GitHub Actions
+   workflow in the next section is **not committed under `.github/`** in
+   this change, because the credentials available to this work cannot push
+   a workflow file (GitHub blocks non-admin tokens from writing to
+   `.github/workflows/`). The owner adds it by hand, once, directly on the
+   repository (e.g. via the GitHub web UI or a local push with sufficient
+   permissions), and merges it to `main` **before** the next step. This
+   order matters: a tag push can only trigger a workflow that already
+   exists in the tagged commit, so tagging first would cut a release that
+   never runs.
+2. **Grant the token permission.** The workflow needs `contents: write` on
    `GITHUB_TOKEN` (set via the workflow's `permissions:` block, shown
    below) so GoReleaser can create the draft GitHub Release and upload
    artifacts to it.
+3. **Create the tag.** Only once the workflow above is on `main` does the
+   owner (jotadcc) cut a release, by pushing a `vX.Y.Z` tag to the `hfai`
+   repository. This repo does not tag itself.
 4. **Signing decision.** Whether `sha256sum.txt` (or the artifacts
    themselves) are also cryptographically signed is left open for the
    owner to decide later; it is not required for v0.1.0 and nothing in
