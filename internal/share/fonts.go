@@ -41,7 +41,7 @@ func loadFonts() {
 	italicFont, fontErr = opentype.Parse(italicData)
 }
 
-type faces struct{ regular, bold, score, unavailable, mono, small, meta, chip, count, label, title, italic font.Face }
+type faces struct{ regular, bold, score, unavailable, mono, small, meta, chip, label, title, italic font.Face }
 
 func newFaces() (faces, error) {
 	fontOnce.Do(loadFonts)
@@ -53,7 +53,7 @@ func newFaces() (faces, error) {
 		target *font.Face
 		source *opentype.Font
 		size   float64
-	}{{&f.regular, regularFont, 36}, {&f.bold, boldFont, 30}, {&f.score, boldFont, 170}, {&f.unavailable, boldFont, 136}, {&f.mono, monoFont, 48}, {&f.small, regularFont, 26}, {&f.meta, regularFont, 28}, {&f.chip, regularFont, 46}, {&f.count, boldFont, 76}, {&f.label, regularFont, 36}, {&f.title, monoFont, 76}, {&f.italic, italicFont, 30}}
+	}{{&f.regular, regularFont, 36}, {&f.bold, boldFont, 30}, {&f.score, boldFont, 170}, {&f.unavailable, boldFont, 136}, {&f.mono, monoFont, 48}, {&f.small, regularFont, 26}, {&f.meta, regularFont, 28}, {&f.chip, regularFont, 46}, {&f.label, regularFont, 36}, {&f.title, monoFont, 76}, {&f.italic, italicFont, 30}}
 	for _, s := range specs {
 		face, err := opentype.NewFace(s.source, &opentype.FaceOptions{Size: s.size, DPI: 72, Hinting: font.HintingNone})
 		if err != nil {
@@ -65,7 +65,7 @@ func newFaces() (faces, error) {
 	return f, nil
 }
 func (f faces) close() {
-	for _, face := range []font.Face{f.regular, f.bold, f.score, f.unavailable, f.mono, f.small, f.meta, f.chip, f.count, f.label, f.title, f.italic} {
+	for _, face := range []font.Face{f.regular, f.bold, f.score, f.unavailable, f.mono, f.small, f.meta, f.chip, f.label, f.title, f.italic} {
 		if face != nil {
 			_ = face.Close()
 		}
