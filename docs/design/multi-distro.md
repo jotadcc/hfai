@@ -58,8 +58,8 @@ have been verified and a fixture test exists.
 | ubuntu | 26.04 | resolute | Canonical | LTS, released 2026-04-23 | OSV `Ubuntu:26.04:LTS` 114,299 + `Ubuntu:Pro:26.04:LTS` 2,022; OVAL 2026-11-26 | supported |
 | ubuntu | 26.10 | stonking | Canonical | released 2026-10-15, EOL 2027-07 | OSV `Ubuntu:26.10` 23,937; OVAL 2026-11-26 | supported |
 | debian | 11 | bullseye | Debian | LTS ended 2026-08-31 (Debian news 20260831); Freexian ELTS to 2031 | Tracker JSON: **no bullseye rows**; OSV `Debian:11` 3,132 entries (886 DLA, 706 DSA, 1,372 DEBIAN-CVE; last DLA 2026-08-31); OVAL 4,567 defs, DSA only, no DLA | supported **with end-of-life coverage gap** (see §6) |
-| debian | 12 | bookworm | Debian | oldstable, LTS to 2028-06-30 | Tracker JSON rows 74,289; OSV `Debian:12` 64,963; OVAL 64,229 defs | supported |
-| debian | 13 | trixie | Debian | stable | Tracker JSON rows 70,284; OSV `Debian:13` 64,347; OVAL 63,841 defs | supported |
+| debian | 12 | bookworm | Debian | oldstable, LTS to 2028-06-30 | Tracker JSON rows 74,271; OSV `Debian:12` 64,963; OVAL 64,229 defs | supported |
+| debian | 13 | trixie | Debian | stable | Tracker JSON rows 70,260; OSV `Debian:13` 64,347; OVAL 63,841 defs | supported |
 
 Each entry carries: ID, VERSION_ID, codename, feed family, the exact OSV
 ecosystem strings, the OVAL URL, the end-of-standard-support date (or none)
@@ -101,6 +101,24 @@ type Provider interface {
   comes from the tracker's `repositories` map (§5).
 - `BuildOptions.Codename` is replaced by `BuildOptions.Release distro.Release`.
 
+### Primary sources and `Assessable` per family
+
+Today the engine reads `FeedSet.OSV` and `FeedSet.OVAL` as the two primary
+sources: either one unavailable is a coverage gap, both unavailable makes the
+scan not assessable. That rule is generalized, not bypassed:
+
+- `FeedSet` gets a `Primary []PrimarySource` list (`{Name, Status}`), filled
+  by the provider. Ubuntu fills `osv` and `oval` exactly as today (the existing
+  fields stay as the Ubuntu view, so Ubuntu behaviour is identical).
+- Debian 12/13 fill `debian-tracker` and `debian-osv`. Debian 11 fills only
+  `debian-osv`, plus the mandatory end-of-life gap (§6).
+- Rules for every family: any listed primary unavailable (fetch error with no
+  usable cache, malformed document, schema mismatch) is a `CoverageGap`; all
+  listed primaries unavailable means `Assessable = false`. A source document
+  that has no row at all for the detected release (e.g. the tracker JSON
+  without `bookworm`) is a malformed/unavailable primary, not "no CVEs".
+- Each outage and partial-feed case gets a test per family.
+
 ### Coordination with F8 (#33, OSV memory)
 
 F8 (`perf/osv-memory`) is rewriting how the OSV archive is read
@@ -134,7 +152,9 @@ Notes:
   `urgency` ∈ {`not yet assigned`, `unimportant`, `low`, `medium`, `high`,
   `end-of-life`}; `nodsa_reason` ∈ {`postponed`, `ignored`, `""`}.
   "Not affected" is encoded as `status: resolved, fixed_version: "0"`
-  (10,093 bookworm rows).
+  (10,093 bookworm rows, all `resolved`). VERIFIED against the tracker web
+  page for CVE-2026-95692: bookworm has `fixed_version: "0"` in the JSON and
+  shows `(not affected)` / `<not-affected>` in the HTML note.
 - The per-release mirrors `.../osv-vulnerabilities/Debian:11/all.zip`
   (and `:12`, `:13`) are **stale** (last modified 2024-10-04) and must not be
   used. Only `Debian/all.zip` is current (updated 2026-11-27).
@@ -147,55 +167,104 @@ Notes:
   variant. It is documented and skipped; the two primaries are the tracker
   and OSV. Disagreement between them is handled like OSV vs OVAL today:
   the more exposed reading wins and the difference is annotated.
-- The tracker JSON is a single large document; it is fetched through the
-  existing cache with validation, parsed with a streaming decoder, and only
-  rows for the detected codename and wanted source packages are kept.
+- Memory: the tracker JSON (93 MB) is parsed with a token-streaming
+  `json.Decoder` straight from the cache file, keeping only rows for the
+  detected codename and the wanted source packages. The OSV zip is read from
+  the cache file through `zip.NewReader` on an `os.File` (`io.ReaderAt`), never
+  loaded whole into memory, and records are skipped by package name before a
+  full decode. First download is validated and parsed in one pass (same
+  approach as F8). **Acceptance budget:** peak RSS of a Debian 12 scan below
+  512 MB, cold cache and warm cache, measured with `/usr/bin/time -v` on the
+  validation rootfs (§9).
 
 ## 5. State mapping
 
-Ubuntu mapping is untouched. Debian tracker rows are normalized into the
+Ubuntu mapping is untouched. Debian evidence is normalized into the
 **existing** status vocabulary consumed by `correlate.classify`, so no new
-exposure state is added:
+exposure state is added.
 
-| Debian tracker row (for the host codename) | Normalized status | ExposureState | Score weight |
-|---|---|---|---|
-| `resolved`, `fixed_version` = `"0"` | `not-affected` | `NOT_EXPOSED` (`NOT_AFFECTED`) | 0 |
-| `resolved`, `fixed_version` = V | `released` V | `VULNERABLE_FIX_AVAILABLE` if installed < V, else `NOT_EXPOSED` (`FIXED_INSTALLED`) | as Ubuntu |
-| `resolved`, no/unparsable `fixed_version` | `released` "" | `UNKNOWN` (fail closed) | uncertainty floor |
-| `open`, no `nodsa_reason` | `needed` | `VULNERABLE_NO_FIX` | as Ubuntu |
-| `open`, `nodsa_reason: postponed` | `deferred` | `VULNERABLE_DEFERRED` | as Ubuntu |
-| `open`, `nodsa_reason: ignored` | `ignored` | `IGNORED_NO_FIX` | ×0.25, KEV floor applies |
-| `undetermined` | `needs-triage` | `UNKNOWN` | uncertainty floor |
-| any status, `urgency: end-of-life` (package out of security support) | `ignored` + annotation `debian: package out of security support` | `IGNORED_NO_FIX` | ×0.25, KEV floor applies |
-| any status / urgency not listed here | unrecognized | `UNKNOWN` | uncertainty floor |
-| CVE absent for an installed package | (no advisory) | no finding | 0 |
+### 5.1 Field validation first
 
-Severity: Debian `urgency` maps to `Finding.Priority` as `high`→`high`,
+Every tracker row is validated before mapping: `status` must be one of
+`resolved`/`open`/`undetermined`, `urgency` (after stripping a trailing `*`)
+one of the observed values, `nodsa_reason` one of `postponed`/`ignored`/empty,
+and `fixed_version` (when present) `"0"` or a parsable Debian version. Any
+other value makes the row `UNKNOWN` (uncertainty floor) with the raw value in
+the reason. No field can mask another invalid field.
+
+### 5.2 Tracker rows (precedence top to bottom)
+
+| Debian tracker row (host codename) | Normalized status | ExposureState |
+|---|---|---|
+| invalid per 5.1 | unrecognized | `UNKNOWN` |
+| `resolved`, `fixed_version` = `"0"` | `not-affected` | `NOT_EXPOSED` (`NOT_AFFECTED`), unless other evidence says exposed (5.4) |
+| `resolved`, `fixed_version` = V | `released` V | `VULNERABLE_FIX_AVAILABLE` if installed < V, else `NOT_EXPOSED` (`FIXED_INSTALLED`) |
+| `resolved`, no `fixed_version` | `released` "" | `UNKNOWN` |
+| `open`, `nodsa_reason: postponed` | `deferred` | `VULNERABLE_DEFERRED` |
+| `open`, `nodsa_reason: ignored` | `ignored` | `IGNORED_NO_FIX` (×0.25, KEV floor) |
+| `open`, `urgency: end-of-life` | `ignored` | `IGNORED_NO_FIX`, annotation `debian: package out of security support` |
+| `open`, otherwise | `needed` | `VULNERABLE_NO_FIX` |
+| `undetermined` | `needs-triage` | `UNKNOWN` |
+| CVE absent for an installed package | (no advisory) | no finding |
+
+`urgency: end-of-life` never overrides a `resolved` row: a proven fix or a
+not-affected verdict stands, and the out-of-support state is only an
+annotation there. For `open` rows it is equivalent to `ignored`.
+
+### 5.3 Severity and `unimportant`
+
+Debian `urgency` maps to `Finding.Priority`: `high`→`high`,
 `medium`→`medium`, `low`→`low`. Debian has no `critical`. `not yet assigned`
 maps to `""`, so the existing NVD CVSS fallback and uncertainty floor apply
-exactly as for an Ubuntu CVE without a Canonical priority. A trailing `*`
-(urgency inferred from the bug) is stripped.
+exactly as for an Ubuntu CVE without a Canonical priority.
 
-**`unimportant` (decision, documented here):** Debian uses it for issues the
-security team considers not worth fixing in stable (e.g. only exploitable in
-non-default builds). It is mapped to **informational, zero weight**: the
-finding keeps its real exposure state (so it is visible and never reads as
-"fixed"), gets `ExposureDetail`/annotation `debian: unimportant`, and the
-scorer skips it (no rank slot, no tail points, not counted toward the level).
-It is listed in the report under an "informational" count, like the
-non-running kernel images of F7. This rule is keyed on Debian findings only,
-so no Ubuntu finding can change weight. A KEV-listed CVE is never
-informational: KEV overrides `unimportant` and the normal KEV floor applies.
+`unimportant` (decision): Debian uses it for issues the security team
+considers ineffective or unexploitable in most configurations. HFAI lists
+them as **informational with zero weight only when that is safe**:
 
-**Remediation (Debian):** `AVAILABLE_APT` when a fixed version is published
-in the host's suite or `<codename>-security` per the tracker `repositories`
-map and is newer than the installed version; `NO_VERIFIED_PATH` when the
-fixed version only exists in a later release; `UNKNOWN` when the tracker
-row could not be read. `REQUIRES_PRO` is never used for Debian.
+- zero weight (no rank slot, no tail points, counted under "informational")
+  only if the exposure state is a *known* affected state
+  (`VULNERABLE_FIX_AVAILABLE`, `VULNERABLE_NO_FIX`, `VULNERABLE_DEFERRED`,
+  `IGNORED_NO_FIX`) **and** KEV was checked **and** the CVE is not in KEV;
+- KEV-listed: never informational, normal KEV floor;
+- KEV not checked (offline, feed unavailable): scored as `negligible`
+  (base 2), never zero;
+- `UNKNOWN`: keeps the uncertainty floor, never zero.
 
-**OSV records:** a Debian OSV range with a `fixed` event is `released`;
-without one it is `needed`. DSA/DLA ids are kept as annotations so the report
-can cite them (e.g. `DLA-4250-1`).
+The finding keeps its real exposure state, so it is shown and never reads as
+fixed. The rule is keyed on a Debian-only flag set by the Debian provider
+(`Finding.Informational` with reason `debian: unimportant`), so no Ubuntu
+finding can change weight; a regression test pins the 24.04 golden score.
+
+### 5.4 OSV evidence and reconciliation
+
+Debian OSV ranges are evaluated with the **same complete range evaluation**
+used for Canonical OSV today (`classifyOSVRanges`: every interval, open
+intervals after a fix, malformed events → `UNKNOWN`), not a "has a fixed
+event" shortcut. Tracker and OSV readings are reconciled per (source package,
+CVE) with the existing combination rule: an exposed or `UNKNOWN` reading
+always wins over a clean one, and the disagreement is annotated. In
+particular, a tracker `not-affected` does not clear a CVE for which OSV says
+the installed version is inside an affected range. DSA/DLA ids are kept as
+annotations so the report can cite them (e.g. `DLA-4250-1`).
+
+`not-affected` is a release-level statement about Debian's own packages. If
+the installed version is not one the Debian archive published for that
+release (the tracker `repositories` map lists the suite versions; a local or
+third-party build has a different version), the verdict becomes `UNKNOWN`
+with reason `installed version not published by Debian for <codename>`.
+
+### 5.5 Remediation
+
+The tracker `repositories` map only proves that Debian **published** a
+fixed version in `<codename>` or `<codename>-security`; it does not prove
+that the host has that suite enabled or that APT can install it. Like the
+current Ubuntu build (host APT evidence not wired), Debian findings get
+`UNKNOWN` remediation with the detail `fix published in <suite> <version>`
+until host evidence (`apt-cache policy`, read-only) is wired for both
+families. `AVAILABLE_APT` is only set from host evidence. Backports and
+mixed suites are not used as fix evidence. Debian 11 after 2026-08-31:
+`NO_VERIFIED_PATH` for open CVEs, with the end-of-life gap.
 
 ## 6. End-of-life releases
 
@@ -221,10 +290,18 @@ Running-kernel logic (F7) is Ubuntu-specific today (ABI-style
 `6.8.0-151-generic`, OVAL ABI thresholds, `linux-*` source aliases). For
 Ubuntu releases other than 24.04, the alias table comes from the registry
 (each release lists its kernel source packages, verified against that
-release's OVAL). For Debian the running kernel maps to the `linux` source
-package via the installed `linux-image-<uname -r>` binary; there is no ABI
-threshold, so the comparison is the plain source version. Anything that
-cannot be resolved becomes an `UNKNOWN` kernel finding, as today.
+release's OVAL).
+
+For Debian the running image is proven, not guessed: the package that owns
+`/boot/vmlinuz-$(uname -r)` (read-only `dpkg-query -S`) must be an installed
+`linux-image-*` binary whose source is `linux` or `linux-signed-<arch>`; its
+source version is the one compared (the signed wrapper maps to `linux` at the
+same version). If no package owns it (custom kernel, container, chroot), more
+than one does, or the source is anything else, the kernel CVEs become one
+`UNKNOWN` kernel finding with that reason, never `NOT_EXPOSED`. Only the
+running image is scored (F7 rule); other installed images are listed as info.
+Validation in a chroot sees the build box's kernel, so it is expected to hit
+the `UNKNOWN` path; the booted-kernel path is covered by fixture tests.
 
 ## 8. Share card
 
@@ -237,7 +314,10 @@ registry ID and codename is rejected by the privacy check.
 
 - `internal/distro`: table tests for every registry row (supported, EOL with
   gap, rejected), mismatched codename/version, derivatives (`ID=linuxmint`,
-  `ID_LIKE=ubuntu`), Debian testing/sid without `VERSION_ID`.
+  `ID_LIKE=ubuntu`), Debian testing/sid without `VERSION_ID`, missing or
+  malformed fields, duplicate keys, quoted values. os-release identifies the
+  release only; it cannot prove where each package came from (that is what
+  the §5.4 published-version check is for).
 - os-release fixtures copied verbatim from each real release image.
 - Feed fixtures: small real excerpts (a few records each) cut from the live
   feeds on 2026-11-27 with a reproducible `hack/` script, stored under
@@ -250,7 +330,9 @@ registry ID and codename is rejected by the privacy check.
 - Scoring: a 24.04 golden scan (existing `findings-before.json` style)
   must be byte-identical before and after; `unimportant` findings carry zero
   weight; KEV overrides `unimportant`.
-- Memory: the replay harness from F8 run on a Debian 12 inventory.
+- Memory: `/usr/bin/time -v` peak RSS of a Debian 12 scan, cold and warm cache, under 512 MB.
+- Outage tests per family: each primary unavailable, malformed, missing the release, and all unavailable (`Assessable = false`); an EOL scan with no findings must not read clean in terminal output, score or share card.
+- Reconciliation tests: tracker vs OSV conflicts, multi-interval and open-ended OSV ranges, malformed events, a non-Debian installed version against a `not-affected` row.
 - Real-host validation: rootfs images per release (linuxcontainers.org
   images or `debootstrap`) scanned in a chroot on the build box; results
   recorded in `docs/beta/`.
