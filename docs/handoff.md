@@ -223,12 +223,10 @@ Results on 2026-11-19 (664 packages, kernel 6.8.0-147-generic). Feeds re-downloa
 
 Share card (`internal/share`):
 - Vertical 1080x1350 (4:5), readable on a phone.
-- Soft charcoal background (about `#1E1F24`, subtle gradient allowed), never pure black.
-- Muted level colours: low `#6FCF8A`, moderate `#E3C766`, high `#E39A5C`, critical `#E36B77`. No glow, thin accents, modest number sizes.
-- Header: `hfai_` with terminal icon, and `HOW FRAGILE AM I?` over `CVE SECURITY CHECK`.
-- Title: `My score`. Score as `NN / 100` with a level pill, thin progress bar, three tiles (Critical, High, Medium), verdict banner, small meta line (confidence, date, version), footer with the repo URL (plus `Example data` for fixtures).
+- Dark terminal-style window with a gradient `hfai_` brand row and JetBrains Mono NL typography.
+- Large score and level, followed by Critical, High and Medium counts; zero counts are grey.
+- A short verdict, confidence, date, version and repo URL complete the card (plus `Example data` for fixtures).
 - Never shown: OS, distro or release version, hostname, IPs, MACs, users, paths, package names or CVE ids. `Validate` enforces this.
-- Approved and applied: the card uses its own short verdicts without "below", and tiles with a count of 0 are greyed.
 
 Terminal output of `hfai scan` (#9):
 - Simple coloured summary: title, risk score `/100` with a level dot, Critical/High/Medium counts and the verdict, followed by the findings.

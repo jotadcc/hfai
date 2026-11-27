@@ -1,8 +1,7 @@
 // Command gen-examples renders the files under examples/ by driving the real
 // internal/render and internal/share packages against a synthetic fixture.
-// The fixture mirrors internal/render/render_test.go's examplefixture.Sample() (which that
-// package's test file cannot be imported from outside the package) so the
-// generated terminal output matches internal/render/testdata/summary.golden
+// It uses the same examplefixture.Sample() as internal/render/render_test.go,
+// so the generated terminal output matches internal/render/testdata/summary.golden
 // byte-for-byte. It makes no network calls and inspects no host state.
 //
 // Run with: go run ./hack/gen-examples

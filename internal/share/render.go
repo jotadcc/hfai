@@ -23,11 +23,9 @@ var red = color.NRGBA{248, 113, 113, 255}
 var grey = color.NRGBA{107, 115, 133, 255}
 var white = color.NRGBA{230, 233, 239, 255}
 var secondary = color.NRGBA{139, 149, 167, 255}
-var tertiary = grey
 var panelFill = color.NRGBA{15, 20, 32, 255}
 var panelBorder = color.NRGBA{31, 39, 55, 255}
 var cyan = color.NRGBA{103, 232, 249, 255}
-var violet = color.NRGBA{196, 181, 253, 255}
 
 const (
 	margin           = 64
