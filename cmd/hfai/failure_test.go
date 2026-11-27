@@ -121,8 +121,8 @@ func TestUnsupportedDistroExitsCleanly(t *testing.T) {
 			if !strings.Contains(stderr.String(), tc.release.ID) || !strings.Contains(stderr.String(), tc.release.VersionID) {
 				t.Fatalf("stderr %q does not name the detected distro/version", stderr.String())
 			}
-			if !strings.Contains(stderr.String(), "only Ubuntu 24.04 LTS is supported") {
-				t.Fatalf("stderr %q does not name the only supported release", stderr.String())
+			if !strings.Contains(stderr.String(), "ubuntu 24.04 (noble)") {
+				t.Fatalf("stderr %q does not name a supported release", stderr.String())
 			}
 			assertClean(t, out.String()+stderr.String())
 		})
@@ -453,7 +453,7 @@ func TestRealBinarySmokeNonUbuntu2404(t *testing.T) {
 	if out.Len() != 0 {
 		t.Fatalf("stdout must stay empty, got %q", out.String())
 	}
-	if !strings.Contains(stderr.String(), "only Ubuntu 24.04 LTS is supported") {
+	if !strings.Contains(stderr.String(), "ubuntu 24.04 (noble)") {
 		t.Fatalf("stderr %q missing the documented clean message", stderr.String())
 	}
 	assertClean(t, out.String()+stderr.String())

@@ -14,6 +14,7 @@ import (
 
 	"github.com/jotadcc/hfai/internal/cache"
 	"github.com/jotadcc/hfai/internal/correlate"
+	"github.com/jotadcc/hfai/internal/distro"
 	"github.com/jotadcc/hfai/internal/feeds"
 	"github.com/jotadcc/hfai/internal/inventory"
 	"github.com/jotadcc/hfai/internal/render"
@@ -42,7 +43,12 @@ var buildFeeds = func(ctx context.Context, inv inventory.Inventory, trackerCross
 	if err != nil {
 		return correlate.FeedSet{}, fmt.Errorf("open cache: %w", err)
 	}
-	opts := feeds.BuildOptions{Codename: inv.Release.VersionCodename, EnableKEV: true}
+	// rel is looked up again rather than threaded through Inventory (a frozen
+	// shared type, docs/architecture.md): inv.Release already passed
+	// system.CheckSupported inside inventory.Collect, so this always finds a
+	// non-rejected row.
+	rel, _ := distro.Lookup(inv.Release.ID, inv.Release.VersionID, inv.Release.VersionCodename)
+	opts := feeds.BuildOptions{Codename: inv.Release.VersionCodename, Release: rel, EnableKEV: true}
 	if trackerCrossCheck {
 		opts.EnableTrackerCrossCheck = true
 		opts.Packages = distinctSourcePackages(inv)

@@ -3,10 +3,12 @@ package share
 import (
 	"fmt"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/jotadcc/hfai/internal/distro"
 	"golang.org/x/image/font"
 )
 
@@ -42,7 +44,48 @@ type Card struct {
 }
 
 var versionPattern = regexp.MustCompile(`^(dev|v?[0-9]+\.[0-9]+\.[0-9]+(-(rc|beta|alpha)\.?[0-9]+|-[0-9]+-g[0-9a-f]{7,40})?)$`)
-var privacyPattern = regexp.MustCompile(`(?i)ubuntu|debian|noble|jammy|focal|bookworm|bullseye|\blts\b|\b[0-9]{1,3}(\.[0-9]{1,3}){3}\b|::|[0-9a-f]{1,4}(:[0-9a-f]{1,4}){3,}|[0-9a-f]{2}([:-][0-9a-f]{2}){5}|[/\\@]|CVE-[0-9]{4}-[0-9]+`)
+var privacyPattern = regexp.MustCompile(buildPrivacyPattern())
+
+// buildPrivacyPattern assembles the share-card privacy denylist: every
+// registry distro ID and codename (internal/distro), plus the Debian
+// codenames and release versions the registry doesn't carry yet (no Debian
+// rows until a later PR), so a future registry row is blocked here without
+// a second edit. The rest (LTS marker, IPv4/IPv6/MAC shapes, path
+// separators, CVE IDs) is unrelated to the registry and unchanged.
+func buildPrivacyPattern() string {
+	nameSeen := map[string]bool{}
+	var names []string
+	addName := func(n string) {
+		if n != "" && !nameSeen[n] {
+			nameSeen[n] = true
+			names = append(names, regexp.QuoteMeta(n))
+		}
+	}
+	addName("ubuntu")
+	addName("debian")
+	for _, n := range []string{"jammy", "focal", "bullseye", "bookworm", "trixie"} {
+		addName(n)
+	}
+	versionSeen := map[string]bool{}
+	var versions []string
+	addVersion := func(v string) {
+		if v != "" && !versionSeen[v] {
+			versionSeen[v] = true
+			versions = append(versions, regexp.QuoteMeta(v))
+		}
+	}
+	for _, r := range distro.All() {
+		addName(r.ID)
+		addName(r.Codename)
+		addVersion(r.VersionID)
+	}
+	sort.Strings(names)
+	sort.Strings(versions)
+
+	return `(?i)` + strings.Join(names, "|") +
+		`|\b(` + strings.Join(versions, "|") + `)\b` +
+		`|\blts\b|\b[0-9]{1,3}(\.[0-9]{1,3}){3}\b|::|[0-9a-f]{1,4}(:[0-9a-f]{1,4}){3,}|[0-9a-f]{2}([:-][0-9a-f]{2}){5}|[/\\@]|CVE-[0-9]{4}-[0-9]+`
+}
 
 // VerdictFor returns the canonical verdict for a level or an unavailable assessment.
 func VerdictFor(level string, unavailable bool) (string, error) {

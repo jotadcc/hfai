@@ -7,6 +7,8 @@ import (
 	"os"
 	"runtime"
 	"strings"
+
+	"github.com/jotadcc/hfai/internal/distro"
 )
 
 type OSRelease struct{ ID, VersionID, VersionCodename string }
@@ -19,14 +21,33 @@ type KernelInfo struct {
 	LivepatchApplied             *bool
 }
 
-type UnsupportedError struct{ Release OSRelease }
+// UnsupportedError reports an os-release that is not a supported, non-rejected
+// registry release (internal/distro). Reason is set when the release is
+// recognized but explicitly rejected (e.g. end of life); "" otherwise, in
+// which case Error lists every currently supported release so the message
+// can never drift from the registry.
+type UnsupportedError struct {
+	Release OSRelease
+	Reason  string
+}
 
 func (e *UnsupportedError) Error() string {
-	return fmt.Sprintf("unsupported distribution %q version %q; only Ubuntu 24.04 LTS is supported for now", e.Release.ID, e.Release.VersionID)
+	if e.Reason != "" {
+		return fmt.Sprintf("unsupported release %s %s (%s): %s", e.Release.ID, e.Release.VersionID, e.Release.VersionCodename, e.Reason)
+	}
+	return fmt.Sprintf("unsupported distribution %q version %q; supported releases: %s", e.Release.ID, e.Release.VersionID, distro.SupportedList())
 }
+
+// CheckSupported looks up r in the release registry. ID_LIKE is never
+// consulted (see distro.Lookup): a derivative reports its own ID and is
+// rejected like any other release the registry does not recognize.
 func CheckSupported(r OSRelease) error {
-	if r.ID != "ubuntu" || r.VersionID != "24.04" {
-		return &UnsupportedError{r}
+	rel, found := distro.Lookup(r.ID, r.VersionID, r.VersionCodename)
+	if !found {
+		return &UnsupportedError{Release: r}
+	}
+	if rel.Rejected {
+		return &UnsupportedError{Release: r, Reason: rel.RejectReason}
 	}
 	return nil
 }

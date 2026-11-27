@@ -2,16 +2,25 @@ package feeds
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/jotadcc/hfai/internal/cache"
 	"github.com/jotadcc/hfai/internal/correlate"
+	"github.com/jotadcc/hfai/internal/distro"
 	"github.com/jotadcc/hfai/internal/inventory"
 )
 
 // BuildOptions parameterizes BuildFeedSet.
 type BuildOptions struct {
-	// Codename is the target release, e.g. "noble".
+	// Codename is the target release, e.g. "noble". Every fetch below is
+	// keyed on Codename directly, so it keeps working even when Release is
+	// left unset (e.g. in a test that does not need the registry).
 	Codename string
+	// Release is the matching registry entry (internal/distro), used only
+	// for release-level facts Codename alone doesn't carry (currently: the
+	// end-of-standard-support coverage gap below). Zero value disables that
+	// check, equivalent to a release still in standard support.
+	Release distro.Release
 	// Packages are the source packages to run the fail-soft CVE Tracker
 	// cross-check and the Launchpad remediation check against.
 	Packages []string
@@ -39,6 +48,18 @@ func (c *Client) BuildFeedSet(ctx context.Context, opts BuildOptions) correlate.
 	fs := correlate.FeedSet{
 		Advisories:  map[string][]correlate.Advisory{},
 		Remediation: map[string]correlate.RemediationEvidence{},
+	}
+
+	// A release past its standard support window still has usable feeds (it
+	// is not rejected, see internal/distro), but Canonical stops triaging new
+	// CVEs against it. That must never read as a clean, fully-assessed scan,
+	// so every scan of such a release records this gap regardless of what the
+	// primary feeds themselves report.
+	if opts.Release.EndOfStandardSupport != "" {
+		fs.Coverage = append(fs.Coverage, correlate.CoverageGap{
+			Source: "release",
+			Reason: fmt.Sprintf("release reached end of standard security support on %s; newer CVEs are not assessed", opts.Release.EndOfStandardSupport),
+		})
 	}
 
 	// Primary feed: OSV. Availability is decided by fr.Available, not by

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jotadcc/hfai/internal/distro"
 	"golang.org/x/image/font"
 )
 
@@ -409,6 +410,20 @@ func TestPrivacyPattern(t *testing.T) {
 	for _, value := range []string{"prefixjammySuffix", "v1.2.3-ubuntu24.04", "host 192.168.1.1 suffix", "host 2001:db8:abcd:1234 suffix", "host ::1", "mac 00-11-22-33-44-55", "path/secret", "user@example", "CVE-2025-1234", "LTS"} {
 		if !privacyPattern.MatchString(value) {
 			t.Errorf("did not detect %q", value)
+		}
+	}
+}
+
+// TestPrivacyPatternCoversRegistry confirms every internal/distro registry
+// row's ID, codename and version string is rejected, supported and rejected
+// releases alike, so a future registry row is blocked here with no second
+// edit required.
+func TestPrivacyPatternCoversRegistry(t *testing.T) {
+	for _, r := range distro.All() {
+		for _, value := range []string{r.ID, r.Codename, r.VersionID, "prefix-" + r.Codename + "-suffix", "host running " + r.ID + " " + r.VersionID} {
+			if !privacyPattern.MatchString(value) {
+				t.Errorf("release %s %s (%s): did not detect %q", r.ID, r.VersionID, r.Codename, value)
+			}
 		}
 	}
 }
