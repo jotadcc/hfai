@@ -287,8 +287,9 @@ mixed suites are not used as fix evidence. Debian 11 after 2026-08-31:
   standard security support on <date>; newer CVEs are not assessed`, which
   the terminal summary and JSON always print, and which forbids a clean
   reading: with zero exposed findings the summary says "no known exposure in
-  the data published until <date>", never a clean result, and the score
-  level cannot be below MODERATE for an end-of-life release. The share card
+  the data published until <date>", never a clean result. Whether an
+  end-of-life release should also get a minimum score level is an open
+  maintainer decision; this design does not add one. The share card
   shows a generic "partial data" marker (no release name). Tests cover an
   empty EOL scan in terminal output, JSON, score and card.
 - Debian 11 specifically: Debian's tracker JSON has dropped bullseye, so the
