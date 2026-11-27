@@ -6,19 +6,44 @@ import (
 	"strings"
 )
 
-// kernelFindings produces the findings that are specific to the running
-// kernel. If the running kernel could not be resolved to an installed source
-// package/version, it emits a single UNKNOWN finding so the kernel is never
-// silently read as clean. When it is resolved, exposure findings for the
-// running kernel are produced by the main package loop in Correlate (which
-// calls annotateRunningKernel on them); this function only covers the
-// unresolved case.
+// runningKernelABI resolves the running kernel's upstream+ABI identifier from
+// the uname, falling back to the resolved source version. ok is false when
+// neither carries a parseable ABI, in which case the running kernel image
+// cannot be identified among the installed images and the kernel must fail
+// closed to UNKNOWN rather than be read as clean or scored against a guess.
+func runningKernelABI(inv inventory.Inventory) (string, bool) {
+	if abi, ok := kernelABI(inv.Kernel.Running); ok {
+		return abi, true
+	}
+	return kernelABI(inv.Kernel.ResolvedSourceVersion)
+}
+
+// kernelFindings produces the fail-closed finding for the running kernel. Per
+// the maintainer decision (docs/scoring.md §Running kernel is the only scored
+// kernel image) only the running kernel image is scored; its exposure findings
+// are produced by the main package loop in Correlate (which calls
+// annotateRunningKernel on them). This function covers the case where the
+// running kernel cannot be positively resolved to a scorable image — its source
+// package/version is missing, or neither the uname nor that version carries a
+// parseable ABI — by emitting a single UNKNOWN finding so the running kernel's
+// risk stays visible and is never silently read as clean. Other installed
+// images remain informational (Result.NonRunningKernelImages) in that case.
 func kernelFindings(inv inventory.Inventory, _ FeedSet) []Finding {
-	if inv.Kernel.ResolvedSourcePackage != "" && inv.Kernel.ResolvedSourceVersion != "" {
+	src := inv.Kernel.ResolvedSourcePackage
+	ver := inv.Kernel.ResolvedSourceVersion
+	_, abiOK := runningKernelABI(inv)
+	if src != "" && ver != "" && abiOK {
 		return nil
 	}
 	detail := "running kernel could not be resolved to an installed source package; exposure is unknown, not clean"
-	if inv.Kernel.Running != "" {
+	switch {
+	case src != "" && ver != "": // resolved, but no parseable ABI to identify the image
+		if inv.Kernel.Running != "" {
+			detail = fmt.Sprintf("running kernel %q could not be resolved to a parseable ABI; exposure is unknown, not clean", inv.Kernel.Running)
+		} else {
+			detail = "running kernel could not be resolved to a parseable ABI; exposure is unknown, not clean"
+		}
+	case inv.Kernel.Running != "":
 		detail = fmt.Sprintf("running kernel %q could not be resolved to an installed source package; exposure is unknown, not clean", inv.Kernel.Running)
 	}
 	return []Finding{{
@@ -123,6 +148,28 @@ func advisoriesForKernelImage(img kernelImage, inv inventory.Inventory, feeds Fe
 				out = append(out, a)
 			}
 		}
+	}
+	return out
+}
+
+// kernelImageBinaries lists the distinct bootable kernel-image binary package
+// names installed for one (source package, source version) pair, with any
+// ":arch" qualifier stripped, in first-seen order. One source version can build
+// several image flavors (e.g. generic and generic-64k), so an image may have
+// more than one binary name.
+func kernelImageBinaries(img kernelImage, inv inventory.Inventory) []string {
+	seen := make(map[string]bool)
+	var out []string
+	for _, p := range inv.Packages {
+		if p.SourcePackage != img.source || p.SourceVersion != img.version || !isKernelImageBinary(p.BinaryPackage) {
+			continue
+		}
+		name, _, _ := strings.Cut(p.BinaryPackage, ":")
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		out = append(out, name)
 	}
 	return out
 }
