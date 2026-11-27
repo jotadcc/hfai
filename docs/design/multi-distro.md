@@ -248,11 +248,15 @@ particular, a tracker `not-affected` does not clear a CVE for which OSV says
 the installed version is inside an affected range. DSA/DLA ids are kept as
 annotations so the report can cite them (e.g. `DLA-4250-1`).
 
-`not-affected` is a release-level statement about Debian's own packages. If
-the installed version is not one the Debian archive published for that
-release (the tracker `repositories` map lists the suite versions; a local or
-third-party build has a different version), the verdict becomes `UNKNOWN`
-with reason `installed version not published by Debian for <codename>`.
+`not-affected` is a release-level statement about Debian's own packages,
+exactly like Canonical's `not-affected` that HFAI already honours for Ubuntu.
+The tracker `repositories` map lists only the current suite versions, so it
+cannot be used to reject older Debian builds. HFAI therefore applies the
+verdict to the installed source package, adds the annotation
+`release-level verdict (Debian tracker)`, and lets any OSV range that places
+the installed version inside an affected interval win (above). Locally
+rebuilt or third-party packages that reuse a Debian source name are a
+documented limitation, the same one that exists for Ubuntu today.
 
 ### 5.5 Remediation
 
