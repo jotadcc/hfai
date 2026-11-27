@@ -34,7 +34,12 @@ const (
 	DefaultLaunchpadURL = "https://api.launchpad.net"
 	DefaultKEVURL       = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 	DefaultNVDBaseURL   = "https://services.nvd.nist.gov/rest/json/cves/2.0"
-	defaultTrackerLimit = 100
+	// defaultTrackerLimit is the CVE Tracker cves.json page size. The endpoint
+	// rejects limit > 20 with HTTP 422 ("Must be greater than or equal to 1 and
+	// less than or equal to 20"), so 20 is the API maximum; listPackageCVEs
+	// paginates with ?offset= until a short page. A larger value here previously
+	// made every cross-check 422 and silently fall back to a plain scan.
+	defaultTrackerLimit = 20
 )
 
 // Cache schema versions let a future HFAI detect an incompatible cached blob

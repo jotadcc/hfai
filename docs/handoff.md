@@ -108,7 +108,7 @@ Resolution summary: finding 4 is fixed with tests; findings 1–3 are documented
 - **Feeds** (`internal/feeds`):
   - OSV bulk tar.xz. Only the `Ubuntu:24.04:LTS` and `Ubuntu:Pro:24.04:LTS` ecosystems are used. Other ecosystems are skipped per entry and counted, and a malformed record becomes a coverage note instead of failing the whole feed.
   - OVAL bzip2, stream-parsed into a criteria model.
-  - CVE Tracker as a paginated cross-check that fails soft. Opt-in only (`--tracker-cross-check`, off by default); when enabled its `ignored` status overrides an OSV/OVAL `needed` (§F4).
+  - CVE Tracker as a paginated cross-check that fails soft. Opt-in only (`--tracker-cross-check`, off by default); when enabled its `ignored` status overrides an OSV/OVAL `needed` (§F4). Pages at `limit=20` (the API maximum; a larger page is rejected HTTP 422), skips kernel source packages, and records a per-package failure as an advisory-only coverage gap (visible under Data quality, never makes the scan unavailable).
   - Launchpad, CISA KEV and NVD.
 - **Correlation** (`internal/correlate`):
   - Full Canonical status mapping. NOT_EXPOSED is produced only for not-affected, DNE, or a valid installed version at or above the fixed version.

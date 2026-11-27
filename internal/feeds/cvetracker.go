@@ -118,6 +118,7 @@ func (c *Client) listPackageCVEs(ctx context.Context, sourcePackage string, limi
 		limit = defaultTrackerLimit
 	}
 	var ids []string
+	seen := make(map[string]bool)
 	for offset := 0; ; offset += limit {
 		u := fmt.Sprintf("%s/security/cves.json?package=%s&limit=%d&offset=%d",
 			c.TrackerBaseURL, url.QueryEscape(sourcePackage), limit, offset)
@@ -138,13 +139,21 @@ func (c *Client) listPackageCVEs(ctx context.Context, sourcePackage string, limi
 		if err != nil {
 			return nil, err
 		}
+		fresh := 0
 		for _, cve := range page.CVEs {
+			if cve.ID == "" || seen[cve.ID] {
+				continue
+			}
+			seen[cve.ID] = true
 			ids = append(ids, cve.ID)
+			fresh++
 		}
 		// Stop once a page returns fewer rows than the limit — the documented
-		// end-of-listing signal. Also guard against a server that ignores the
-		// filter and returns a full first page forever.
-		if len(page.CVEs) < limit {
+		// end-of-listing signal. Also guard against a server that ignores
+		// ?offset= and returns the same full page forever: once a full page adds
+		// no new IDs there is no further progress to be made, so stop rather than
+		// loop (and re-fetch) without end.
+		if len(page.CVEs) < limit || fresh == 0 {
 			break
 		}
 	}

@@ -42,9 +42,11 @@ func Correlate(inv inventory.Inventory, feeds FeedSet) Result {
 	if !feeds.OVAL.Available {
 		res.Coverage = append(res.Coverage, CoverageGap{Source: "oval", Reason: reasonOr(feeds.OVAL.Reason, "unavailable, no usable cache")})
 	}
-	// Both primary feeds are required for an assessable result.
+	// Both primary feeds are required for an assessable result. Advisory-only
+	// gaps (e.g. a failed CVE Tracker cross-check) are surfaced but never block:
+	// only a blocking gap leaves the scan unassessable.
 	res.Coverage = append(res.Coverage, feeds.Coverage...)
-	res.Assessable = feeds.OSV.Available && feeds.OVAL.Available && len(res.Coverage) == 0
+	res.Assessable = feeds.OSV.Available && feeds.OVAL.Available && !HasBlockingGap(res.Coverage)
 	for _, p := range inv.Packages {
 		if p.SourcePackage == "" || p.SourceVersion == "" {
 			res.Coverage = append(res.Coverage, CoverageGap{Source: "inventory", Reason: "unresolved source for " + p.BinaryPackage})
