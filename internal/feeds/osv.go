@@ -8,6 +8,7 @@ import (
 	"io"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/jotadcc/hfai/internal/correlate"
 	"github.com/ulikunitz/xz"
@@ -21,6 +22,7 @@ type osvRecord struct {
 	ID        string        `json:"id"`
 	Published string        `json:"published"`
 	Modified  string        `json:"modified"`
+	Withdrawn string        `json:"withdrawn"`
 	Upstream  []string      `json:"upstream"`
 	Aliases   []string      `json:"aliases"`
 	Affected  []osvAffected `json:"affected"`
@@ -153,13 +155,46 @@ func advisoriesFromOSVReport(rec osvRecord, codename string, report *OSVParseRep
 		report.Skipped["livepatch notice"]++
 		return nil, nil
 	}
+	// Reject an unsupported target release before the withdrawal check below.
+	// The per-affected loop used to be the only place this was validated, so a
+	// withdrawn record returned early (nil, nil) and never reached it — letting
+	// ParseOSVRecord succeed for a codename HFAI does not support. Validating up
+	// front keeps the unsupported-codename behaviour identical whether or not the
+	// record is withdrawn.
+	if codename != "noble" {
+		return nil, fmt.Errorf("feeds: unsupported OSV target release %q", codename)
+	}
+	// A withdrawn record (OSV schema top-level "withdrawn" timestamp) has been
+	// retracted by Canonical: the entry is no longer valid, so it is not
+	// evidence of exposure and must emit no advisory. Because the retraction is
+	// an explicit statement — not missing or unparsable data — it is not a
+	// coverage gap either, so no gap is recorded here.
+	//
+	// Fail closed (AGENTS.md): a record counts as withdrawn ONLY when the field,
+	// exactly as it appears in the record, parses as a strict RFC3339 timestamp.
+	// The ORIGINAL string is validated — it is deliberately NOT trimmed first, so
+	// a padded value like " 2025-07-08T10:47:05Z " cannot slip through strict
+	// validation and silently discard a record. Only the empty string means "not
+	// withdrawn". Any non-empty value that is not a strict RFC3339 timestamp —
+	// including a whitespace-only or padded value — is not a reliable retraction,
+	// so discarding the record would silently hide exposure HFAI cannot positively
+	// resolve. Such a record is therefore KEPT and processed as live (its
+	// advisories are emitted as usual); it is tallied under report.Skipped with the
+	// explicit "withdrawn timestamp unparsable (kept)" key — reusing the existing
+	// map is the least intrusive counter, and the "(kept)" suffix marks that the
+	// record was not skipped. It is not a coverage gap: the live record still
+	// establishes its own package coverage.
+	if rec.Withdrawn != "" {
+		if withdrawnTimestampValid(rec.Withdrawn) {
+			report.Skipped["withdrawn"]++
+			return nil, nil
+		}
+		report.Skipped["withdrawn timestamp unparsable (kept)"]++
+	}
 	var out []correlate.Advisory
 	for _, aff := range rec.Affected {
 		distro, hasDistro := purlDistro(aff.Package.Purl)
 		eco := aff.Package.Ecosystem
-		if codename != "noble" {
-			return nil, fmt.Errorf("feeds: unsupported OSV target release %q", codename)
-		}
 		ecoMatch := eco == "Ubuntu:24.04:LTS" || eco == "Ubuntu:Pro:24.04:LTS"
 		if !ecoMatch {
 			reason := "non-ubuntu ecosystem"
@@ -250,6 +285,53 @@ func highestFixedVersion(events []string) string {
 		return best
 	}
 	return fallback
+}
+
+// withdrawnRFC3339 matches the RFC3339 date-time grammar exactly, anchored end
+// to end: four-digit year, two-digit month/day, a 'T' or 't' separator, two
+// digits each for hour/minute/second, an optional dot-plus-one-or-more-digit
+// fractional second, and a zone of 'Z'/'z' or a ±HH:MM numeric offset with two
+// digits per field. time.Parse alone is too lenient for a fail-closed check: it
+// accepts a one-digit hour ("2025-07-08T1:34:56Z") and out-of-range numeric
+// offsets ("+24:00", "+03:60"), any of which would let a malformed value
+// silently discard a record. The anchored pattern rejects those syntactically;
+// the offset-range and calendar checks below cover the remaining semantics.
+var withdrawnRFC3339 = regexp.MustCompile(
+	`^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})$`)
+
+// withdrawnTimestampValid reports whether an OSV top-level "withdrawn" value is
+// a usable RFC3339 retraction timestamp. The caller passes the value exactly as
+// it appears in the record (NOT trimmed): the anchored pattern below requires
+// the timestamp to span the whole string, so any surrounding whitespace makes a
+// padded value fail validation and leaves the record live, per the documented
+// fail-closed path.
+//
+// Validation is strict (fail closed, AGENTS.md): a value counts as withdrawn
+// only when it matches the RFC3339 date-time grammar exactly AND passes
+// semantic bounds. Syntax is enforced by the anchored withdrawnRFC3339 pattern
+// (exactly two digits per field, 'T'/'t' separator, 'Z'/'z' or ±HH:MM zone,
+// RFC3339 permits the lower-case forms). The numeric offset's hour (00-23) and
+// minute (00-59) are then bounds-checked explicitly because time.Parse does not
+// reject out-of-range offsets. Finally time.Parse(time.RFC3339Nano, ...)
+// validates the calendar portion — month/day-of-month, hour 00-23, minute
+// 00-59, second 00-59; it is given the value upper-cased so a lower-case 't'/'z'
+// (which the Go parser rejects but RFC3339 allows) is accepted here. time.Parse
+// rejects a leap second (second value 60), so such a value is treated as
+// malformed and the record is kept live, per the documented fail-closed path.
+func withdrawnTimestampValid(s string) bool {
+	if !withdrawnRFC3339.MatchString(s) {
+		return false
+	}
+	// Explicit offset bounds: time.Parse accepts e.g. "+24:00" and "+03:60".
+	if last := s[len(s)-1]; last != 'Z' && last != 'z' {
+		offH := s[len(s)-5 : len(s)-3] // ±HH:MM -> HH
+		offM := s[len(s)-2:]           //           MM
+		if offH > "23" || offM > "59" {
+			return false
+		}
+	}
+	_, err := time.Parse(time.RFC3339Nano, strings.ToUpper(s))
+	return err == nil
 }
 
 // isLivepatchNotice reports whether an OSV record id is a Canonical Livepatch
