@@ -107,7 +107,7 @@ type FeedFreshness struct {
 // merely a Finding marked UNKNOWN, since no Finding may have been produced
 // at all for CVEs that feed would have surfaced.
 type CoverageGap struct {
-	Source string // "osv" | "oval"
+	Source string // "osv" | "oval" | "inventory" | "release"
 	Reason string // e.g. "unavailable, no usable cache"
 }
 

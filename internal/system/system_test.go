@@ -13,10 +13,10 @@ func TestDetect(t *testing.T) {
 		supported           bool
 	}{
 		{"ubuntu", "ID=ubuntu\nVERSION_ID=\"24.04\"\nVERSION_CODENAME=noble\n", "amd64", true},
-		{"arm", "ID=ubuntu\nVERSION_ID='24.04'\n", "arm64", true},
+		{"arm", "ID=ubuntu\nVERSION_ID='24.04'\nVERSION_CODENAME=noble\n", "arm64", true},
 		{"debian", "ID=debian\nVERSION_ID=\"99\"\n", "amd64", false},
 		{"fedora", "ID=fedora\nVERSION_ID=\"99\"\n", "amd64", false},
-		{"architecture", "ID=ubuntu\nVERSION_ID=24.04\n", "other", false},
+		{"architecture", "ID=ubuntu\nVERSION_ID=24.04\nVERSION_CODENAME=noble\n", "other", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -34,7 +34,7 @@ func TestDetect(t *testing.T) {
 			}
 			if tt.name == "debian" {
 				var unsupported *UnsupportedError
-				if !errors.As(err, &unsupported) || !strings.Contains(err.Error(), "Ubuntu 24.04 LTS") {
+				if !errors.As(err, &unsupported) || !strings.Contains(err.Error(), "ubuntu 24.04 (noble)") {
 					t.Fatalf("unexpected error: %v", err)
 				}
 			}

@@ -25,18 +25,19 @@ func assertClean(t *testing.T, s string) {
 	}
 }
 
-// TestDetectUnsupportedDistros exercises every documented "not Ubuntu 24.04"
-// shape: a different distro entirely, the wrong Ubuntu release (older and
-// newer than 24.04), and an unsupported CPU architecture. Each must fail
-// closed with a *UnsupportedError (or, for the architecture case, a plain
-// clean error) that names what was detected, never a panic.
+// TestDetectUnsupportedDistros exercises every documented unsupported shape:
+// a different distro entirely, an Ubuntu release the registry has never
+// heard of, an Ubuntu release the registry explicitly rejects as end of
+// life, and an unsupported CPU architecture. Each must fail closed with a
+// *UnsupportedError (or, for the architecture case, a plain clean error)
+// that names what was detected, never a panic.
 func TestDetectUnsupportedDistros(t *testing.T) {
 	for _, tc := range []struct {
-		name, osRelease, arch string
+		name, osRelease, arch, wantContains string
 	}{
-		{"debian 12", "ID=debian\nVERSION_ID=\"12\"\nVERSION_CODENAME=bookworm\n", "amd64"},
-		{"ubuntu 22.04 (older LTS)", "ID=ubuntu\nVERSION_ID=\"22.04\"\nVERSION_CODENAME=jammy\n", "amd64"},
-		{"ubuntu 26.04 (newer LTS)", "ID=ubuntu\nVERSION_ID=\"26.04\"\nVERSION_CODENAME=resolute\n", "amd64"},
+		{"debian 12", "ID=debian\nVERSION_ID=\"12\"\nVERSION_CODENAME=bookworm\n", "amd64", "ubuntu 24.04 (noble)"},
+		{"ubuntu 22.04 (not in registry)", "ID=ubuntu\nVERSION_ID=\"22.04\"\nVERSION_CODENAME=jammy\n", "amd64", "ubuntu 24.04 (noble)"},
+		{"ubuntu 24.10 (rejected, end of life)", "ID=ubuntu\nVERSION_ID=\"24.10\"\nVERSION_CODENAME=oracular\n", "amd64", "end of life"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, _, _, err := Detect(Dependencies{GOARCH: tc.arch, ReadFile: func(path string) ([]byte, error) {
@@ -52,8 +53,8 @@ func TestDetectUnsupportedDistros(t *testing.T) {
 			if !errors.As(err, &unsupported) {
 				t.Fatalf("error = %v, want *UnsupportedError", err)
 			}
-			if !strings.Contains(err.Error(), "Ubuntu 24.04 LTS") {
-				t.Fatalf("error %q does not name the only supported release", err.Error())
+			if !strings.Contains(err.Error(), tc.wantContains) {
+				t.Fatalf("error %q does not contain %q", err.Error(), tc.wantContains)
 			}
 			assertClean(t, err.Error())
 		})
