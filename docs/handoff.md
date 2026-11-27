@@ -216,7 +216,7 @@ Results on 2026-11-19 (664 packages, kernel 6.8.0-147-generic). Feeds re-downloa
 ## Product rules
 
 - HFAI is read-only: it installs, upgrades or changes nothing on the system. It is a health triage.
-- Verdicts and all output are fully clean: no profanity, not even masked. Only the project name uses "How F#cked Am I?". Use "HFAI" in formal contexts.
+- Verdicts and all output are fully clean: no profanity, not even masked. The project name is "How Fragile Am I?". Use "HFAI" in formal contexts.
 - Feed outages or unresolvable data mean "could not assess", never clean.
 
 ## Design rules
@@ -225,7 +225,7 @@ Share card (`internal/share`):
 - Vertical 1080x1350 (4:5), readable on a phone.
 - Soft charcoal background (about `#1E1F24`, subtle gradient allowed), never pure black.
 - Muted level colours: low `#6FCF8A`, moderate `#E3C766`, high `#E39A5C`, critical `#E36B77`. No glow, thin accents, modest number sizes.
-- Header: `hfai_` with terminal icon, and `HOW F#CKED AM I?` over `CVE SECURITY CHECK`.
+- Header: `hfai_` with terminal icon, and `HOW FRAGILE AM I?` over `CVE SECURITY CHECK`.
 - Title: `My score`. Score as `NN / 100` with a level pill, thin progress bar, three tiles (Critical, High, Medium), verdict banner, small meta line (confidence, date, version), footer with the repo URL (plus `Example data` for fixtures).
 - Never shown: OS, distro or release version, hostname, IPs, MACs, users, paths, package names or CVE ids. `Validate` enforces this.
 - Approved and applied: the card uses its own short verdicts without "below", and tiles with a count of 0 are greyed.

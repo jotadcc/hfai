@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.png" alt="How F#cked Am I? (hfai): know how exposed you are to known CVEs" width="100%">
+  <img src="assets/banner.png" alt="How Fragile Am I? (hfai): know how exposed you are to known CVEs" width="100%">
 </p>
 
 <p align="center">
@@ -13,7 +13,7 @@
 <h3 align="center">One command. One honest number. Zero denial.</h3>
 
 <p align="center">
-  <b>HFAI</b> (<i>How F#cked Am I?</i>) is an open-source CLI that tells you how exposed your Ubuntu machine is to known CVEs, using the vendor's own data instead of guesswork.
+  <b>HFAI</b> (<i>How Fragile Am I?</i>) is an open-source CLI that tells you how exposed your Ubuntu machine is to known CVEs, using the vendor's own data instead of guesswork.
 </p>
 
 > [!IMPORTANT]
@@ -283,7 +283,7 @@ policy.
   flag is off by default.
 - **The share card is safe to post.** `hfai share` writes a vertical
   1080×1350 PNG, charcoal background, titled "My score", with the header
-  `hfai_` / "HOW F#CKED AM I?" / "CVE SECURITY CHECK". It may only ever
+  `hfai_` / "HOW FRAGILE AM I?" / "CVE SECURITY CHECK". It may only ever
   contain: the numeric score and level, the verdict line, aggregate
   finding counts by severity tier, the HFAI version, a generation
   timestamp, the confidence/freshness flag, and (for example data only) an

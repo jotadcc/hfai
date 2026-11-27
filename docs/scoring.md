@@ -313,7 +313,7 @@ hosts land consistently in HIGH or LOW.
 **No profanity or insults, censored or not, in any verdict line, score
 output, test, fixture, or share-card text** — this includes "softened"
 forms like `f#ck`, `sh*t`, or similar, not just unredacted slurs/profanity.
-The product name (`HFAI` / "How F#cked Am I?") stays as the name; it is
+The product name is `HFAI` / "How Fragile Am I?". It is clean, and it is
 never reused as a word inside a verdict or output string. Humor should be
 dry/witty, never mocking the user or any group. Issues #8, #9, and #10
 must each include a test that checks verdict/output strings against a

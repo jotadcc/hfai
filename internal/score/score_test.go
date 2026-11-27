@@ -508,8 +508,8 @@ func TestShareCardAcceptsResults(t *testing.T) {
 	}
 }
 
-// denylist holds profanity and insults, including softened forms, plus the
-// product name's masked spelling, which never appears inside output text.
+// denylist holds profanity and insults, including softened forms. None of
+// these strings may appear in output text.
 var denylist = []string{"f#ck", "f*ck", "fuck", "fck", "sh*t", "sh#t", "shit", "crap", "damn", "bitch", "asshole", "idiot", "stupid", "dumb", "screwed"}
 
 func TestOutputStringsPassDenylist(t *testing.T) {
