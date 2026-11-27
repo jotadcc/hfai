@@ -158,7 +158,7 @@ func (c Card) texts(face font.Face) []string {
 	} else {
 		meta = "Confidence: " + c.Confidence + " · " + meta
 	}
-	t := []string{"hfai", "_", "HOW F#CKED AM I?", "CVE SECURITY CHECK", "My score", meta, score}
+	t := []string{"hfai", "_", "HOW FRAGILE AM I?", "CVE SECURITY CHECK", "My score", meta, score}
 	if !c.Unavailable {
 		t = append(t, "/ 100")
 	}

@@ -131,7 +131,7 @@ func TestRenderGolden(t *testing.T) {
 }
 func TestValidationAndPrivacy(t *testing.T) {
 	c := cards()[0]
-	for _, change := range []func(*Card){func(c *Card) { c.Score = -1 }, func(c *Card) { c.Score = 101 }, func(c *Card) { c.Level = "OTHER" }, func(c *Card) { c.Verdict = verdictHigh }, func(c *Card) { c.Counts.Medium = -1 }, func(c *Card) { c.Verdict = "HOW F#CKED AM I?" }} {
+	for _, change := range []func(*Card){func(c *Card) { c.Score = -1 }, func(c *Card) { c.Score = 101 }, func(c *Card) { c.Level = "OTHER" }, func(c *Card) { c.Verdict = verdictHigh }, func(c *Card) { c.Counts.Medium = -1 }, func(c *Card) { c.Verdict = "HOW FRAGILE AM I?" }} {
 		v := c
 		change(&v)
 		if v.Validate() == nil {
@@ -210,7 +210,7 @@ func TestTextAndWrapping(t *testing.T) {
 			if osText.MatchString(s) {
 				t.Errorf("OS information in text %q", s)
 			}
-			if deny.MatchString(strings.ReplaceAll(s, "HOW F#CKED AM I?", "")) {
+			if deny.MatchString(strings.ReplaceAll(s, "HOW FRAGILE AM I?", "")) {
 				t.Fatalf("disallowed text %q", s)
 			}
 		}
@@ -285,7 +285,7 @@ func TestSamples(t *testing.T) {
 
 func TestTextsAllowList(t *testing.T) {
 	forbidden := regexp.MustCompile(`(?i)(?:\b(?:\d{1,3}\.){3}\d{1,3}\b|[0-9a-f]{1,4}:[0-9a-f:]+|/home/|\b\d+\.\d+\.\d+-\d+|\b[a-z]+ \d+\.\d+\.\d+|CVE-\d|@)`)
-	static := map[string]bool{"hfai": true, "_": true, "HOW F#CKED AM I?": true, "CVE SECURITY CHECK": true, "My score": true, "/ 100": true, "LOW RISK": true, "MODERATE RISK": true, "HIGH RISK": true, "CRITICAL RISK": true, "NOT ASSESSED": true, "–": true, "Critical": true, "High": true, "Medium": true, "Example data": true, "github.com/jotadcc/hfai": true}
+	static := map[string]bool{"hfai": true, "_": true, "HOW FRAGILE AM I?": true, "CVE SECURITY CHECK": true, "My score": true, "/ 100": true, "LOW RISK": true, "MODERATE RISK": true, "HIGH RISK": true, "CRITICAL RISK": true, "NOT ASSESSED": true, "–": true, "Critical": true, "High": true, "Medium": true, "Example data": true, "github.com/jotadcc/hfai": true}
 	digits := regexp.MustCompile(`^\d+$`)
 	f, err := newFaces()
 	if err != nil {
