@@ -136,12 +136,28 @@ func HasBlockingGap(gaps []CoverageGap) bool {
 	return false
 }
 
+// NonRunningKernelImage is an installed bootable kernel image that is not the
+// running kernel. Per the maintainer decision (docs/scoring.md §Running kernel
+// is the only scored kernel image) only the running kernel image is scored, so
+// these images produce no exposure findings and carry no score weight. They are
+// recorded for transparency only — an informational list, never a Finding — and
+// are never written to the share card, which carries no host inventory data.
+type NonRunningKernelImage struct {
+	BinaryPackage string
+	SourcePackage string
+	SourceVersion string
+}
+
 // Result is the full output of Correlate. A caller can never present it as
 // clean when Coverage is non-empty or Assessable is false.
 type Result struct {
 	Findings  []Finding
 	Coverage  []CoverageGap
 	Freshness []FeedFreshness
+	// NonRunningKernelImages lists installed kernel images other than the
+	// running one. They are informational only: no exposure, no score weight.
+	// See NonRunningKernelImage and docs/scoring.md.
+	NonRunningKernelImages []NonRunningKernelImage
 	// Assessable is false when no primary feed produced usable data at all
 	// (total outage): the scan "could not assess" and must never read clean.
 	Assessable bool
