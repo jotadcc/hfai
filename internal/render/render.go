@@ -101,7 +101,12 @@ func levelColor(level string) string {
 
 // Summary writes the terminal summary. findings are the correlation findings
 // the result was scored from; they supply disclosure dates for --recent.
-func Summary(w io.Writer, res score.Result, findings []correlate.Finding, opts Options) error {
+// nonRunningKernels are installed kernel images other than the running one;
+// they are shown as an informational line only and never contribute to the
+// score (docs/scoring.md §Running kernel is the only scored kernel image). They
+// are passed separately, not through the persisted score.Result, so this host
+// inventory detail never reaches the share card.
+func Summary(w io.Writer, res score.Result, findings []correlate.Finding, nonRunningKernels []correlate.NonRunningKernelImage, opts Options) error {
 	width := opts.Width
 	if width < 40 {
 		width = defaultWidth
@@ -142,12 +147,38 @@ func Summary(w io.Writer, res score.Result, findings []correlate.Finding, opts O
 		}
 	}
 
+	otherKernels(p, nonRunningKernels)
+
 	if !res.Unavailable {
 		explain(p, res)
 	}
 	actions(p, res)
 	findingsList(p, res, findings, opts)
 	return p.err
+}
+
+// otherKernels lists installed kernel images other than the running one. Only
+// the running kernel image is scored (docs/scoring.md §Running kernel is the
+// only scored kernel image); these are shown for transparency, with no score or
+// exposure, and collapsed to a count when there are many.
+func otherKernels(p *writer, imgs []correlate.NonRunningKernelImage) {
+	if len(imgs) == 0 {
+		return
+	}
+	p.printf("\n%s\n", p.paint(colorBold, "Other installed kernel images (not scored)"))
+	const maxShown = 3
+	for i, img := range imgs {
+		if i == maxShown {
+			p.printf("  %s\n", p.paint(colorDim, fmt.Sprintf("... and %d more", len(imgs)-maxShown)))
+			break
+		}
+		name := img.BinaryPackage
+		if name == "" {
+			name = img.SourcePackage
+		}
+		p.printWrapped("  ", fmt.Sprintf("%s (source %s %s)", name, img.SourcePackage, img.SourceVersion))
+	}
+	p.printf("  %s\n", p.paint(colorDim, "only the running kernel image is scored"))
 }
 
 func bullet(i int) string {

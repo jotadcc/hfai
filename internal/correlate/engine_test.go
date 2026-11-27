@@ -31,6 +31,29 @@ func primaryUp() (SourceStatus, SourceStatus) {
 	return SourceStatus{Available: true}, SourceStatus{Available: true}
 }
 
+// noFindingForCVE fails if any finding for cve exists. Non-running kernel images
+// are not scored (docs/scoring.md §Running kernel is the only scored kernel
+// image), so their CVEs must not surface as findings.
+func noFindingForCVE(t *testing.T, res Result, cve string) {
+	t.Helper()
+	for _, f := range res.Findings {
+		if f.CVE == cve {
+			t.Fatalf("CVE %s must not produce a scored finding (non-running kernel image), got %+v", cve, f)
+		}
+	}
+}
+
+// hasNonRunningImage reports whether the informational list carries a kernel
+// image with the given binary package at the given source version.
+func hasNonRunningImage(res Result, binary, srcVer string) bool {
+	for _, img := range res.NonRunningKernelImages {
+		if img.BinaryPackage == binary && img.SourceVersion == srcVer {
+			return true
+		}
+	}
+	return false
+}
+
 // SYNTHETIC inventory entries exercise unresolved source associations.
 func TestUnresolvedInventorySourceCreatesCoverageGap(t *testing.T) {
 	osv, oval := primaryUp()
@@ -82,11 +105,12 @@ func TestCorrelateReleasedFixAvailable(t *testing.T) {
 	}
 }
 
-// TestMultipleInstalledVersionsEachEvaluated confirms a source package with
-// two distinct installed versions produces a finding for each. The realistic
-// case is two kernel images at different ABIs; neither is the running kernel
-// (an HWE kernel of another variant), so each installed image is assessed at
-// its own source version.
+// TestMultipleInstalledVersionsEachEvaluated confirms that installed kernel
+// images other than the running one are not scored. The host runs an HWE 7.0
+// kernel and carries two generic 6.8 images at different ABIs; neither is the
+// running kernel, so (maintainer decision F7, docs/scoring.md §Running kernel is
+// the only scored kernel image) neither produces a finding and both are listed
+// as informational instead.
 func TestMultipleInstalledVersionsEachEvaluated(t *testing.T) {
 	osv, oval := primaryUp()
 	inv := inventory.Inventory{
@@ -109,13 +133,14 @@ func TestMultipleInstalledVersionsEachEvaluated(t *testing.T) {
 		},
 	}
 	res := Correlate(inv, feeds)
-	older := findingFor(t, res, "CVE-2026-0001", "linux", "6.8.0-45.45")
-	newer := findingFor(t, res, "CVE-2026-0001", "linux", "6.8.0-50.51")
-	if older.Exposure != VulnerableFixAvailable {
-		t.Errorf("older version exposure = %q, want VULNERABLE_FIX_AVAILABLE", older.Exposure)
-	}
-	if newer.Exposure != NotExposed {
-		t.Errorf("newer version exposure = %q, want NOT_EXPOSED", newer.Exposure)
+	noFindingForCVE(t, res, "CVE-2026-0001")
+	for _, img := range []struct{ bin, ver string }{
+		{"linux-image-6.8.0-45-generic", "6.8.0-45.45"},
+		{"linux-image-6.8.0-50-generic", "6.8.0-50.51"},
+	} {
+		if !hasNonRunningImage(res, img.bin, img.ver) {
+			t.Errorf("non-running image %s %s must be listed informationally: %+v", img.bin, img.ver, res.NonRunningKernelImages)
+		}
 	}
 }
 

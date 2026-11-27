@@ -88,11 +88,12 @@ func TestBetaSupersededHWEHeadersAreNotExposure(t *testing.T) {
 // A second kernel image is genuinely installed alongside the running HWE 7.0
 // kernel: a generic 6.8 image carried by its signed alias (linux-signed),
 // with the matching linux-libc-dev userspace package under the unsigned
-// `linux` source. The `linux` advisory, keyed under the unsigned source, must
-// still reach that installed image and be assessed at the image's own 6.8 ABI
-// across the signed/unsigned alias — not dropped as an older, different
-// variant.
-func TestBetaSecondInstalledImageIsAssessedAtOwnVersion(t *testing.T) {
+// `linux` source. Only the running kernel image is scored (maintainer decision
+// F7, docs/scoring.md §Running kernel is the only scored kernel image), so this
+// non-running image must produce no finding — the `linux` advisory keyed under
+// the unsigned source must not surface a scored row for it. The image is listed
+// informationally instead, and the fixed userspace package cannot mask it.
+func TestBetaSecondInstalledImageIsInformationalNotScored(t *testing.T) {
 	inv := hweInventory(
 		// The booted HWE 7.0 image and its userspace, so the running kernel is
 		// itself a non-generic variant.
@@ -103,28 +104,16 @@ func TestBetaSecondInstalledImageIsAssessedAtOwnVersion(t *testing.T) {
 		dpkg.ResolvedPackage{BinaryPackage: "linux-libc-dev", BinaryVersion: "6.8.0-52.52", SourcePackage: "linux", SourceVersion: "6.8.0-52.52"},
 	)
 	// Advisory for the unsigned `linux` source, fixed above the installed 6.8
-	// image: the image at 6.8.0-52 is below the fix and genuinely exposed.
+	// image: under the old rule the image at 6.8.0-52 was reported exposed.
 	a := Advisory{CVE: "CVE-SYNTHETIC-3", SourcePackage: "linux", Status: "released", Source: "osv", FixedVersion: "6.8.0-60.60", Priority: "high",
 		Ranges: []OSVRange{{Type: "ECOSYSTEM", Events: []map[string]string{{"introduced": "0"}, {"fixed": "6.8.0-60.60"}}}}}
 	r := Correlate(inv, betaFeeds("linux", a))
 
-	var found *Finding
-	for i := range r.Findings {
-		if r.Findings[i].CVE == "CVE-SYNTHETIC-3" {
-			f := r.Findings[i]
-			found = &f
-		}
-	}
-	if found == nil {
-		t.Fatalf("the installed 6.8 kernel image must be assessed for CVE-SYNTHETIC-3, not dropped: %+v", r.Findings)
-	}
-	// Assessed at its own 6.8.0-52 version (not the running 7.0 version, and
-	// not silently dropped), so a real exposure in the second image survives.
-	if found.InstalledVersion != "6.8.0-52.52" {
-		t.Fatalf("second image must be assessed at its own version 6.8.0-52.52, got %q: %+v", found.InstalledVersion, *found)
-	}
-	if found.Exposure != VulnerableFixAvailable {
-		t.Fatalf("second installed image exposure = %q, want VULNERABLE_FIX_AVAILABLE: %+v", found.Exposure, *found)
+	// The non-running 6.8 image is not scored (no finding, in any state).
+	noFindingForCVE(t, r, "CVE-SYNTHETIC-3")
+	// It is listed informationally instead, at its own version.
+	if !hasNonRunningImage(r, "linux-image-6.8.0-52-generic", "6.8.0-52.52") {
+		t.Fatalf("the non-running 6.8 image must be listed informationally: %+v", r.NonRunningKernelImages)
 	}
 }
 
@@ -159,12 +148,13 @@ func TestBetaNewerEqualUserspaceLeftoversAreNotExposure(t *testing.T) {
 	}
 }
 
-// A signed kernel image is genuinely installed with no matching generic
-// userspace package: no installed (source, version) pair carries the "linux"
-// source the advisory is keyed under. The image must still be found by looking
-// up advisories across its variant's source aliases (linux / linux-signed /
-// linux-meta) and assessed at its own version, rather than being missed.
-func TestBetaSignedImageWithoutUserspaceIsAssessed(t *testing.T) {
+// A non-running signed kernel image is genuinely installed with no matching
+// generic userspace package: no installed (source, version) pair carries the
+// "linux" source the advisory is keyed under. It is not scored (maintainer
+// decision F7, docs/scoring.md §Running kernel is the only scored kernel image),
+// but it must still be recognized as an installed image (across its variant's
+// source aliases) so it is listed informationally rather than silently dropped.
+func TestBetaSignedImageWithoutUserspaceIsInformational(t *testing.T) {
 	inv := hweInventory(
 		dpkg.ResolvedPackage{BinaryPackage: "linux-image-7.0.0-43-generic", BinaryVersion: "7.0.0-43.43~24.04.1", SourcePackage: "linux-signed-hwe-7.0", SourceVersion: "7.0.0-43.43~24.04.1"},
 		// A second, genuinely installed generic 6.8 image under the signed
@@ -176,30 +166,21 @@ func TestBetaSignedImageWithoutUserspaceIsAssessed(t *testing.T) {
 		Ranges: []OSVRange{{Type: "ECOSYSTEM", Events: []map[string]string{{"introduced": "0"}, {"fixed": "6.8.0-60.60"}}}}}
 	r := Correlate(inv, betaFeeds("linux", a))
 
-	var found *Finding
-	for i := range r.Findings {
-		if r.Findings[i].CVE == "CVE-SYNTHETIC-5" {
-			f := r.Findings[i]
-			found = &f
-		}
-	}
-	if found == nil {
-		t.Fatalf("the signed image must be assessed for the linux-keyed advisory even without a linux userspace package: %+v", r.Findings)
-	}
-	if found.InstalledVersion != "6.8.0-52.52" {
-		t.Fatalf("signed image must be assessed at its own version 6.8.0-52.52, got %q: %+v", found.InstalledVersion, *found)
-	}
-	if found.Exposure != VulnerableFixAvailable {
-		t.Fatalf("signed image exposure = %q, want VULNERABLE_FIX_AVAILABLE: %+v", found.Exposure, *found)
+	// Not scored, but listed informationally at its own version.
+	noFindingForCVE(t, r, "CVE-SYNTHETIC-5")
+	if !hasNonRunningImage(r, "linux-image-6.8.0-52-generic", "6.8.0-52.52") {
+		t.Fatalf("the non-running signed image must be listed informationally: %+v", r.NonRunningKernelImages)
 	}
 }
 
-// A userspace package and an installed image share an ABI but carry different
-// source versions: the userspace linux-libc-dev is above the fix while the
-// image is below it. The advisory must be assessed against the image's own
-// (lower) source version, so the fixed userspace version cannot make the
-// vulnerable image read NOT_EXPOSED.
-func TestBetaImageAssessedNotUserspaceAtSharedABI(t *testing.T) {
+// A userspace package and a non-running installed image share an ABI but carry
+// different source versions: the userspace linux-libc-dev is above the fix while
+// the image is below it. The non-running image is not scored (maintainer
+// decision F7, docs/scoring.md §Running kernel is the only scored kernel image),
+// so it produces no finding — and critically the fixed userspace version at the
+// shared ABI must not produce a spurious NOT_EXPOSED "clean" row for it either.
+// The image is listed informationally.
+func TestBetaSharedABIUserspaceDoesNotMaskInformationalImage(t *testing.T) {
 	inv := hweInventory(
 		dpkg.ResolvedPackage{BinaryPackage: "linux-image-7.0.0-43-generic", BinaryVersion: "7.0.0-43.43~24.04.1", SourcePackage: "linux-signed-hwe-7.0", SourceVersion: "7.0.0-43.43~24.04.1"},
 		// Image below the fix (6.8.0-52.52), userspace above it (6.8.0-52.70):
@@ -211,20 +192,11 @@ func TestBetaImageAssessedNotUserspaceAtSharedABI(t *testing.T) {
 		Ranges: []OSVRange{{Type: "ECOSYSTEM", Events: []map[string]string{{"introduced": "0"}, {"fixed": "6.8.0-52.60"}}}}}
 	r := Correlate(inv, betaFeeds("linux", a))
 
-	var vulnerable bool
-	for _, f := range r.Findings {
-		if f.CVE != "CVE-SYNTHETIC-6" {
-			continue
-		}
-		if f.Exposure == NotExposed {
-			t.Fatalf("a fixed userspace version must not mask the vulnerable image: %+v", f)
-		}
-		if f.InstalledVersion == "6.8.0-52.52" && f.Exposure == VulnerableFixAvailable {
-			vulnerable = true
-		}
-	}
-	if !vulnerable {
-		t.Fatalf("the installed image below the fix must be VULNERABLE_FIX_AVAILABLE at its own 6.8.0-52.52: %+v", r.Findings)
+	// No scored row of any kind for this non-running image — in particular no
+	// NOT_EXPOSED row borrowed from the fixed userspace at the shared ABI.
+	noFindingForCVE(t, r, "CVE-SYNTHETIC-6")
+	if !hasNonRunningImage(r, "linux-image-6.8.0-52-generic", "6.8.0-52.52") {
+		t.Fatalf("the non-running image below the fix must be listed informationally: %+v", r.NonRunningKernelImages)
 	}
 }
 
@@ -309,6 +281,99 @@ func TestBetaRunningSignedImageWithoutUserspaceIsAssessed(t *testing.T) {
 	}
 	if found.Exposure != VulnerableFixAvailable {
 		t.Fatalf("running image exposure = %q, want VULNERABLE_FIX_AVAILABLE: %+v", found.Exposure, *found)
+	}
+}
+
+// Regression for the F7 beta host: the running kernel is 6.8.0-151-generic-64k
+// (source linux-signed 6.8.0-151.151), a generic flavor of the same ABI is
+// installed, and a fallback 6.8.0-147-generic (source linux-signed 6.8.0-147.147)
+// is left on the host. On that host the fallback image produced thousands of
+// VULNERABLE_FIX_AVAILABLE findings plus no-fix findings that duplicated the
+// running image's rows. Only the running kernel image is scored (maintainer
+// decision F7, docs/scoring.md §Running kernel is the only scored kernel image),
+// so the fallback must produce no scored finding and no duplicate rows, be
+// listed informationally, and leave the running image's findings unchanged.
+// CVE IDs are SYNTHETIC; versions are public archive values.
+func TestBetaNonRunningKernelImagesAreNotScored(t *testing.T) {
+	pkgs := []dpkg.ResolvedPackage{
+		// The running kernel image (generic-64k) and the generic flavor of the
+		// same ABI/source version — one scored running image, not two.
+		{BinaryPackage: "linux-image-6.8.0-151-generic-64k", BinaryVersion: "6.8.0-151.151", SourcePackage: "linux-signed", SourceVersion: "6.8.0-151.151"},
+		{BinaryPackage: "linux-image-6.8.0-151-generic", BinaryVersion: "6.8.0-151.151", SourcePackage: "linux-signed", SourceVersion: "6.8.0-151.151"},
+		// The fallback image still installed: a different ABI, not the running one.
+		{BinaryPackage: "linux-image-6.8.0-147-generic", BinaryVersion: "6.8.0-147.147", SourcePackage: "linux-signed", SourceVersion: "6.8.0-147.147"},
+		// Running-kernel userspace under the unsigned source, to exercise the
+		// linux/linux-signed alias split the way it runs in production.
+		{BinaryPackage: "linux-headers-6.8.0-151-generic-64k", BinaryVersion: "6.8.0-151.151", SourcePackage: "linux", SourceVersion: "6.8.0-151.151"},
+	}
+	inv := inventory.Inventory{
+		Arch:     "amd64",
+		Release:  system.OSRelease{VersionCodename: "noble"},
+		Packages: pkgs,
+		Kernel:   dpkg.ResolveKernel("6.8.0-151-generic-64k", pkgs),
+	}
+	osv, oval := primaryUp()
+	feeds := FeedSet{OSV: osv, OVAL: oval, Advisories: map[string][]Advisory{
+		"linux-signed": {
+			// A no-fix CVE that applies to both the running image (6.8.0-151.151)
+			// and the fallback (6.8.0-147.147): under the old rule it produced two
+			// rows, one per installed version. Now only the running row survives.
+			{CVE: "CVE-SYNTHETIC-7200", SourcePackage: "linux-signed", Status: "needed", Source: "oval", Priority: "high"},
+			// A running-kernel CVE with a fix above the running version: the
+			// running image stays VULNERABLE_FIX_AVAILABLE, unaffected by this change.
+			{CVE: "CVE-SYNTHETIC-7101", SourcePackage: "linux-signed", Status: "released", FixedVersion: "6.8.0-152.152", Source: "oval", Priority: "critical"},
+		},
+		"linux": {
+			// A CVE fixed at 6.8.0-148.148: the running image (above the fix) is
+			// NOT_EXPOSED, while the fallback (6.8.0-147.147, below the fix) was the
+			// source of the fallback-only VULNERABLE_FIX_AVAILABLE flood. It must no
+			// longer be scored.
+			{CVE: "CVE-SYNTHETIC-7147", SourcePackage: "linux", Status: "released", FixedVersion: "6.8.0-148.148", Source: "osv",
+				Ranges: []OSVRange{{Type: "ECOSYSTEM", Events: []map[string]string{{"introduced": "0"}, {"fixed": "6.8.0-148.148"}}}}},
+		},
+	}}
+	r := Correlate(inv, feeds)
+
+	// 1. Nothing is scored at the fallback image's version.
+	for _, f := range r.Findings {
+		if f.InstalledVersion == "6.8.0-147.147" {
+			t.Errorf("the non-running fallback image (6.8.0-147.147) must not be scored, got %+v", f)
+		}
+	}
+
+	// 2. No finding for the fallback-only fixed CVE at the fallback version, and
+	//    no duplicate rows: every CVE appears at most once.
+	counts := map[string]int{}
+	for _, f := range r.Findings {
+		counts[f.CVE]++
+	}
+	for cve, n := range counts {
+		if n > 1 {
+			t.Errorf("CVE %s produced %d rows, want no duplicates across installed images", cve, n)
+		}
+	}
+
+	// 3. The fallback image is listed informationally; the generic flavor of the
+	//    running ABI is part of the running image, not a separate entry.
+	if !hasNonRunningImage(r, "linux-image-6.8.0-147-generic", "6.8.0-147.147") {
+		t.Errorf("the fallback image must be listed informationally: %+v", r.NonRunningKernelImages)
+	}
+	for _, img := range r.NonRunningKernelImages {
+		if img.SourceVersion == "6.8.0-151.151" {
+			t.Errorf("the running ABI's images must not be listed as non-running: %+v", img)
+		}
+	}
+
+	// 4. The running image's findings are unchanged: the no-fix CVE is a single
+	//    VULNERABLE_NO_FIX row at the running version, and the fixed CVE above
+	//    the running version is VULNERABLE_FIX_AVAILABLE.
+	noFix := findingFor(t, r, "CVE-SYNTHETIC-7200", "linux-signed", "6.8.0-151.151")
+	if noFix.Exposure != VulnerableNoFix {
+		t.Errorf("running no-fix CVE exposure = %q, want VULNERABLE_NO_FIX", noFix.Exposure)
+	}
+	fixAvail := findingFor(t, r, "CVE-SYNTHETIC-7101", "linux-signed", "6.8.0-151.151")
+	if fixAvail.Exposure != VulnerableFixAvailable {
+		t.Errorf("running fix-available CVE exposure = %q, want VULNERABLE_FIX_AVAILABLE", fixAvail.Exposure)
 	}
 }
 

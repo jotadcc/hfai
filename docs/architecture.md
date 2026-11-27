@@ -265,6 +265,40 @@ OSV/OVAL; it never aborts the scan or makes it unavailable.
 `ignored` is still never treated as `NOT_EXPOSED`; both `IGNORED_NO_FIX` and
 `VULNERABLE_NO_FIX` are AFFECTED and score identically (§Scoring step 2).
 
+### Running kernel is the only scored kernel image
+
+A kernel CVE is only real against a kernel image that can actually boot, and a
+host typically keeps several installed at once (the running one, a fallback, the
+freshly installed one awaiting a reboot). Scoring every installed image against
+its own version double-counts the host's kernel risk: a fallback image left on
+disk contributes its own no-fix findings (which duplicate the running image's
+rows at a different version) and its own fix-available findings for CVEs the
+running kernel has already moved past. On the F7 beta host (running
+`6.8.0-151-generic-64k`, with a `6.8.0-147-generic` fallback still installed)
+the fallback alone produced thousands of such findings.
+
+So `internal/correlate` scores **only the running kernel image** (maintainer
+decision F7). Its exposure findings are produced on the running-kernel path
+(the package loop plus `advisoriesForKernelImage` for alias-keyed advisories),
+with the existing variant/ABI resolution, source-alias handling
+(`linux`/`linux-signed`/`linux-meta` and the hwe/flavor equivalents) and
+reboot-required logic unchanged. Every other installed kernel image is recorded
+as informational only in `Result.NonRunningKernelImages` (`BinaryPackage`,
+`SourcePackage`, `SourceVersion`) — it produces no `Finding`, carries no
+exposure state and no score weight, and is shown in the terminal output as a
+short "Other installed kernel images (not scored)" line. It is **never** written
+to the share card, which carries no host inventory data at all.
+
+This stays **fail-closed** (§UNKNOWN and error handling): if the running kernel
+cannot be resolved to a scorable image — its source package/version is missing,
+or neither the uname nor that version yields a parseable ABI to identify the
+image among those installed — the running kernel still emits its single
+`UNKNOWN` finding so its risk stays visible, and the installed images (none of
+which can be confirmed as the running one) remain informational rather than
+being scored against a guess. Dropping the non-running images is a transparency
+choice, never a risk reduction: the running kernel's own exposure is always
+either scored or `UNKNOWN`.
+
 ## Offline cache: refresh and staleness
 
 - **Location**: `$XDG_CACHE_HOME/hfai` (falls back to `~/.cache/hfai`). One

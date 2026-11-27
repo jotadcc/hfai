@@ -99,7 +99,7 @@ func writeSummary(path string, res score.Result, fs []correlate.Finding, opts re
 		return err
 	}
 	defer f.Close()
-	return render.Summary(f, res, fs, opts)
+	return render.Summary(f, res, fs, nil, opts)
 }
 
 func fail(err error) {
