@@ -111,7 +111,7 @@ scan not assessable. That rule is generalized, not bypassed:
   by the provider. Ubuntu fills `osv` and `oval` exactly as today (the existing
   fields stay as the Ubuntu view, so Ubuntu behaviour is identical).
 - Debian 12/13 fill `debian-tracker` and `debian-osv`. Debian 11 fills only
-  `debian-osv`, plus the mandatory end-of-life gap (§6).
+  `debian-osv`; its end-of-life state is handled by §6, not as a gap.
 - The existing rule is kept verbatim and generalized: today
   `Assessable = OSV.Available && OVAL.Available && len(Coverage) == 0`
   (`internal/correlate/engine.go`). It becomes "every listed primary is
@@ -292,6 +292,14 @@ mixed suites are not used as fix evidence. Debian 11 after 2026-08-31:
   maintainer decision; this design does not add one. The share card
   shows a generic "partial data" marker (no release name). Tests cover an
   empty EOL scan in terminal output, JSON, score and card.
+- **Open maintainer decision (blocks the EOL part of both PRs):** an empty
+  EOL scan still scores `0 / LOW` under the current formula. Options:
+  (a) treat end-of-life as a coverage gap, so the scan is "not assessable"
+  and shows no score (simplest, consistent with today, hides real findings);
+  (b) keep the score and add a minimum level (e.g. MODERATE) for end-of-life
+  releases; (c) keep the score and rely on the notice only.
+  Recommendation: (b). Until decided, the implementation uses (a), which is
+  the fail-closed choice.
 - Debian 11 specifically: Debian's tracker JSON has dropped bullseye, so the
   only Debian-published data are the OSV `Debian:11` records (DSA, DLA up to
   `2026-08-31`, DEBIAN-CVE). Statuses for bullseye come from those ranges
@@ -315,10 +323,14 @@ the source package version in `/proc/version` (e.g.
 `... Debian 6.1.119-1 (2024-11-22)`). HFAI requires all of: that string
 parses as a Debian version; an installed `linux-image-$(uname -r)` package
 (or its `-unsigned` variant) whose source is `linux` or `linux-signed-<arch>`;
-and that the installed package's version equals the `/proc/version` one
-(otherwise a newer image was installed after boot and the running one is
-the older version from `/proc/version`, which is what gets compared, with a
-reboot-required annotation). The signed wrapper's version must equal the
+The version compared against CVE data is always the `/proc/version` one,
+because that is the code actually running. The installed package is only used
+to prove the source package (`linux`, or `linux-signed-<arch>` whose version
+is by construction the `linux` version it wraps). If the installed package
+version differs from `/proc/version` (image replaced after boot), the
+comparison still uses `/proc/version` and the finding gets a reboot-required
+annotation; if the two differ by more than a binNMU suffix in a way that
+breaks the source mapping, the result is `UNKNOWN`. The signed wrapper's version must equal the
 `linux` source version it wraps (binNMU suffixes `+bN` are stripped only
 for this equality, never for the CVE comparison). If any check fails
 (custom kernel, container, chroot, unparsable `/proc/version`), the kernel
@@ -356,6 +368,9 @@ registry ID and codename is rejected by the privacy check.
 - Scoring: a 24.04 golden scan (existing `findings-before.json` style)
   must be byte-identical before and after; `unimportant` findings carry zero
   weight; KEV overrides `unimportant`.
+- `unimportant`: tests for the four §5.3 cases (known affected + KEV checked
+  and not listed = zero weight; KEV listed; KEV unavailable = negligible;
+  `UNKNOWN` keeps the floor).
 - Memory: `/usr/bin/time -v` peak RSS of a Debian 12 scan, cold and warm cache, under 512 MB.
 - Outage tests per family: each primary unavailable, malformed, missing the release, and all unavailable (`Assessable = false`); an EOL scan with no findings must not read clean in terminal output, score or share card.
 - Reconciliation tests: tracker vs OSV conflicts, multi-interval and open-ended OSV ranges, malformed events, a non-Debian installed version against a `not-affected` row.
