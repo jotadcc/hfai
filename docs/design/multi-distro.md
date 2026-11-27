@@ -112,9 +112,13 @@ scan not assessable. That rule is generalized, not bypassed:
   fields stay as the Ubuntu view, so Ubuntu behaviour is identical).
 - Debian 12/13 fill `debian-tracker` and `debian-osv`. Debian 11 fills only
   `debian-osv`, plus the mandatory end-of-life gap (§6).
-- Rules for every family: any listed primary unavailable (fetch error with no
-  usable cache, malformed document, schema mismatch) is a `CoverageGap`; all
-  listed primaries unavailable means `Assessable = false`. A source document
+- The existing rule is kept verbatim and generalized: today
+  `Assessable = OSV.Available && OVAL.Available && len(Coverage) == 0`
+  (`internal/correlate/engine.go`). It becomes "every listed primary is
+  available and there is no coverage gap", which is identical for Ubuntu.
+  Any listed primary unavailable (fetch error with no usable cache, malformed
+  document, schema mismatch) is a `CoverageGap`, so a partial outage is not
+  assessable, exactly as today. A source document
   that has no row at all for the detected release (e.g. the tracker JSON
   without `bookworm`) is a malformed/unavailable primary, not "no CVEs".
 - Each outage and partial-feed case gets a test per family.
@@ -205,7 +209,8 @@ the reason. No field can mask another invalid field.
 | `open`, `urgency: end-of-life` | `ignored` | `IGNORED_NO_FIX`, annotation `debian: package out of security support` |
 | `open`, otherwise | `needed` | `VULNERABLE_NO_FIX` |
 | `undetermined` | `needs-triage` | `UNKNOWN` |
-| CVE absent for an installed package | (no advisory) | no finding |
+| package+CVE present in the tracker, but no row for the host codename | (missing row) | `UNKNOWN`, reason `no tracker row for <codename>` |
+| package or CVE absent from the tracker | (no advisory) | no finding |
 
 `urgency: end-of-life` never overrides a `resolved` row: a proven fix or a
 not-affected verdict stands, and the out-of-support state is only an
@@ -276,9 +281,16 @@ mixed suites are not used as fix evidence. Debian 11 after 2026-08-31:
   pruned their OSV data (207 and 295 entries left), so a scan would be
   silently empty.
 - Ubuntu 25.10 and Debian 11 still have data, but it no longer receives
-  fixes. A scan runs and always records the coverage gap
-  `release reached end of standard security support on <date>; newer CVEs are
-  not assessed`, so the result can never read as clean.
+  fixes. Recording that as a `CoverageGap` would make every such scan
+  not assessable under the rule in §3, which hides real findings. Instead the
+  result gets a separate `Result.Notices` entry `release reached end of
+  standard security support on <date>; newer CVEs are not assessed`, which
+  the terminal summary and JSON always print, and which forbids a clean
+  reading: with zero exposed findings the summary says "no known exposure in
+  the data published until <date>", never a clean result, and the score
+  level cannot be below MODERATE for an end-of-life release. The share card
+  shows a generic "partial data" marker (no release name). Tests cover an
+  empty EOL scan in terminal output, JSON, score and card.
 - Debian 11 specifically: Debian's tracker JSON has dropped bullseye, so the
   only Debian-published data are the OSV `Debian:11` records (DSA, DLA up to
   `2026-08-31`, DEBIAN-CVE). Statuses for bullseye come from those ranges
@@ -296,13 +308,22 @@ Ubuntu releases other than 24.04, the alias table comes from the registry
 (each release lists its kernel source packages, verified against that
 release's OVAL).
 
-For Debian the running image is proven, not guessed: the package that owns
-`/boot/vmlinuz-$(uname -r)` (read-only `dpkg-query -S`) must be an installed
-`linux-image-*` binary whose source is `linux` or `linux-signed-<arch>`; its
-source version is the one compared (the signed wrapper maps to `linux` at the
-same version). If no package owns it (custom kernel, container, chroot), more
-than one does, or the source is anything else, the kernel CVEs become one
-`UNKNOWN` kernel finding with that reason, never `NOT_EXPOSED`. Only the
+For Debian the running kernel's version is read from the running kernel
+itself, not from files that a later upgrade can replace: Debian kernels put
+the source package version in `/proc/version` (e.g.
+`... Debian 6.1.119-1 (2024-11-22)`). HFAI requires all of: that string
+parses as a Debian version; an installed `linux-image-$(uname -r)` package
+(or its `-unsigned` variant) whose source is `linux` or `linux-signed-<arch>`;
+and that the installed package's version equals the `/proc/version` one
+(otherwise a newer image was installed after boot and the running one is
+the older version from `/proc/version`, which is what gets compared, with a
+reboot-required annotation). The signed wrapper's version must equal the
+`linux` source version it wraps (binNMU suffixes `+bN` are stripped only
+for this equality, never for the CVE comparison). If any check fails
+(custom kernel, container, chroot, unparsable `/proc/version`), the kernel
+CVEs become one `UNKNOWN` kernel finding with the reason, never
+`NOT_EXPOSED`. Tests: replaced image after boot, signed vs unsigned, binNMU
+suffix, missing image package. Only the
 running image is scored (F7 rule); other installed images are listed as info.
 Validation in a chroot sees the build box's kernel, so it is expected to hit
 the `UNKNOWN` path; the booted-kernel path is covered by fixture tests.
@@ -320,8 +341,8 @@ registry ID and codename is rejected by the privacy check.
   gap, rejected), mismatched codename/version, derivatives (`ID=linuxmint`,
   `ID_LIKE=ubuntu`), Debian testing/sid without `VERSION_ID`, missing or
   malformed fields, duplicate keys, quoted values. os-release identifies the
-  release only; it cannot prove where each package came from (that is what
-  the §5.4 published-version check is for).
+  release only; it cannot prove where each package came from (documented
+  limitation, §5.4).
 - os-release fixtures copied verbatim from each real release image.
 - Feed fixtures: small real excerpts (a few records each) cut from the live
   feeds on 2026-11-27 with a reproducible `hack/` script, stored under
