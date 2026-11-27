@@ -252,6 +252,16 @@ already reports as `needed`, never as a dependency of the scan.
   and the KEV floor still applies to it — `ignored` is never "clean".
 - **Off (default):** the tracker is never consulted; the same CVE stays
   `VULNERABLE_NO_FIX`, which scores identically.
+- **Scope:** the cross-check skips kernel source packages (`linux`,
+  `linux-signed*`, `linux-meta*`, `linux-hwe-*`, the cloud/hardware
+  flavours) — they carry thousands of CVEs, one detail request each, and
+  the running kernel's exposure is already established by OSV/OVAL.
+- **Fail-soft and visible:** the tracker endpoint rejects a page larger
+  than 20 CVEs, so HFAI paginates at that maximum. If a package's
+  cross-check fails anyway (HTTP error, unparsable response, or network
+  failure), the scan still scores from OSV/OVAL and the skipped
+  cross-check is shown under **Data quality**, never silently dropped. It
+  does not make the assessment unavailable.
 - `hfai share` does not pass this flag: a share-triggered re-scan never
   enables the cross-check.
 

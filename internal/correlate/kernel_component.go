@@ -49,6 +49,20 @@ var kernelSourcePrefixes = []string{
 	"linux-xilinx", "linux-laptop", "linux-oem",
 }
 
+// IsKernelSourcePackage reports whether a source-package name packages the
+// Linux kernel itself. It is the exported form of the engine's internal
+// kernel-family predicate (isKernelFamilySource), exposed so callers outside
+// the engine — e.g. the feeds package scoping the CVE Tracker cross-check —
+// can exclude kernel sources without duplicating the family list.
+//
+// It matches bare "linux" and the signed/meta/HWE and hardware-flavour
+// variants ("linux-signed", "linux-signed-*", "linux-meta", "linux-meta-*",
+// "linux-hwe-*", "linux-aws", "linux-aws-*", ...). It deliberately does NOT
+// match unrelated "linux-"-prefixed sources that do not package the kernel —
+// notably "linux-firmware" (also linux-base, linux-atm, ...), which are never
+// treated as kernel and so are never excluded on that basis.
+func IsKernelSourcePackage(src string) bool { return isKernelFamilySource(src) }
+
 // isKernelFamilySource reports whether a source-package name packages the
 // kernel. Bare "linux" matches exactly; the role/flavor variants match on
 // their prefix (so "linux-signed-hwe-6.8" and "linux-aws" match) but
