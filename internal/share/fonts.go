@@ -9,14 +9,18 @@ import (
 	"golang.org/x/image/font/opentype"
 )
 
-//go:embed fonts/DejaVuSans.ttf
+//go:embed fonts/JetBrainsMonoNL-Regular.ttf
 var regularData []byte
 
-//go:embed fonts/DejaVuSans-Bold.ttf
+//go:embed fonts/JetBrainsMonoNL-Bold.ttf
 var boldData []byte
 
-//go:embed fonts/DejaVuSansMono-Bold.ttf
+//go:embed fonts/JetBrainsMonoNL-ExtraBold.ttf
 var monoData []byte
+
+//go:embed fonts/JetBrainsMonoNL-Italic.ttf
+var italicData []byte
+var italicFont *opentype.Font
 var fontOnce sync.Once
 var regularFont, boldFont, monoFont *opentype.Font
 var fontErr error
@@ -31,9 +35,13 @@ func loadFonts() {
 		return
 	}
 	monoFont, fontErr = opentype.Parse(monoData)
+	if fontErr != nil {
+		return
+	}
+	italicFont, fontErr = opentype.Parse(italicData)
 }
 
-type faces struct{ regular, bold, score, unavailable, mono, small, meta, chip, count, label, title font.Face }
+type faces struct{ regular, bold, score, unavailable, mono, small, meta, chip, count, label, title, italic font.Face }
 
 func newFaces() (faces, error) {
 	fontOnce.Do(loadFonts)
@@ -45,7 +53,7 @@ func newFaces() (faces, error) {
 		target *font.Face
 		source *opentype.Font
 		size   float64
-	}{{&f.regular, regularFont, 36}, {&f.bold, boldFont, 30}, {&f.score, boldFont, 170}, {&f.unavailable, boldFont, 136}, {&f.mono, monoFont, 48}, {&f.small, regularFont, 26}, {&f.meta, regularFont, 28}, {&f.chip, regularFont, 46}, {&f.count, boldFont, 76}, {&f.label, regularFont, 30}, {&f.title, regularFont, 38}}
+	}{{&f.regular, regularFont, 36}, {&f.bold, boldFont, 30}, {&f.score, boldFont, 170}, {&f.unavailable, boldFont, 136}, {&f.mono, monoFont, 48}, {&f.small, regularFont, 26}, {&f.meta, regularFont, 28}, {&f.chip, regularFont, 46}, {&f.count, boldFont, 76}, {&f.label, regularFont, 36}, {&f.title, monoFont, 76}, {&f.italic, italicFont, 30}}
 	for _, s := range specs {
 		face, err := opentype.NewFace(s.source, &opentype.FaceOptions{Size: s.size, DPI: 72, Hinting: font.HintingNone})
 		if err != nil {
@@ -57,7 +65,7 @@ func newFaces() (faces, error) {
 	return f, nil
 }
 func (f faces) close() {
-	for _, face := range []font.Face{f.regular, f.bold, f.score, f.unavailable, f.mono, f.small, f.meta, f.chip, f.count, f.label, f.title} {
+	for _, face := range []font.Face{f.regular, f.bold, f.score, f.unavailable, f.mono, f.small, f.meta, f.chip, f.count, f.label, f.title, f.italic} {
 		if face != nil {
 			_ = face.Close()
 		}
