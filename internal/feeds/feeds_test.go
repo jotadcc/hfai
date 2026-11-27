@@ -413,7 +413,11 @@ func TestTrackerGuidanceDocumented(t *testing.T) {
 	if !strings.Contains(trackerProductionGuidance, "not intended for production or automated use") {
 		t.Fatal("guidance missing")
 	}
-	if defaultTrackerLimit != 100 {
-		t.Fatal("review tracker call volume")
+	// The CVE Tracker cves.json endpoint rejects limit > 20 with HTTP 422, so
+	// 20 is the API maximum; listPackageCVEs paginates past it. A value above 20
+	// here would make every cross-check 422 and silently fall back to a plain
+	// scan.
+	if defaultTrackerLimit != 20 {
+		t.Fatal("defaultTrackerLimit must be 20 (the CVE Tracker API maximum); review tracker call volume")
 	}
 }

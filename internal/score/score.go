@@ -342,16 +342,31 @@ func Score(res correlate.Result) Result {
 	out.Actions = actionsFor(exposed)
 
 	seenGap := make(map[string]bool)
+	seenAdvisory := make(map[string]bool)
+	var advisoryNotes []string
 	for _, g := range res.Coverage {
 		line := g.Source + ": " + g.Reason
-		if seenGap[line] {
-			continue // collapse identical coverage-gap lines (e.g. one per record)
+		if g.Blocking() {
+			if seenGap[line] {
+				continue // collapse identical coverage-gap lines (e.g. one per record)
+			}
+			seenGap[line] = true
+			out.Gaps = append(out.Gaps, line)
+			continue
 		}
-		seenGap[line] = true
-		out.Gaps = append(out.Gaps, line)
+		// Advisory-only gap (e.g. the opt-in CVE Tracker cross-check): surface
+		// it as a data-quality note so it is visible, but it never makes the
+		// assessment unavailable or drops the OSV/OVAL score.
+		note := "cross-check incomplete — " + line
+		if seenAdvisory[note] {
+			continue // collapse identical advisory lines
+		}
+		seenAdvisory[note] = true
+		advisoryNotes = append(advisoryNotes, note)
 	}
-	out.Unavailable = !res.Assessable || len(res.Coverage) > 0
+	out.Unavailable = !res.Assessable || correlate.HasBlockingGap(res.Coverage)
 	out.Confidence, out.Notes = confidence(res, out.Resolved, out.Checked)
+	out.Notes = append(out.Notes, advisoryNotes...)
 	if out.Unavailable {
 		out.Score, out.Level, out.Confidence = NoScore, "", ConfidenceLow
 		out.Explain.Partial, out.Explain.Final, out.Explain.KEVFloor = true, NoScore, nil
