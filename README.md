@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/assets/hero.png" alt="hfai: how fragile am i? — CVE exposure score for ubuntu and debian" width="100%"></p>
+
 <p align="center">
   <img src="assets/banner.png" alt="How Fragile Am I? (hfai): know how exposed you are to known CVEs" width="100%">
 </p>
