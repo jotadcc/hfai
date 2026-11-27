@@ -111,7 +111,7 @@ scan not assessable. That rule is generalized, not bypassed:
   by the provider. Ubuntu fills `osv` and `oval` exactly as today (the existing
   fields stay as the Ubuntu view, so Ubuntu behaviour is identical).
 - Debian 12/13 fill `debian-tracker` and `debian-osv`. Debian 11 fills only
-  `debian-osv`; its end-of-life state is handled by §6, not as a gap.
+  `debian-osv`; its end-of-life state adds the interim coverage gap in §6.
 - The existing rule is kept verbatim and generalized: today
   `Assessable = OSV.Available && OVAL.Available && len(Coverage) == 0`
   (`internal/correlate/engine.go`). It becomes "every listed primary is
@@ -206,15 +206,19 @@ the reason. No field can mask another invalid field.
 | `resolved`, no `fixed_version` | `released` "" | `UNKNOWN` |
 | `open`, `nodsa_reason: postponed` | `deferred` | `VULNERABLE_DEFERRED` |
 | `open`, `nodsa_reason: ignored` | `ignored` | `IGNORED_NO_FIX` (×0.25, KEV floor) |
-| `open`, `urgency: end-of-life` | `ignored` | `IGNORED_NO_FIX`, annotation `debian: package out of security support` |
+| `open`, `urgency: end-of-life` | `ignored` | `IGNORED_NO_FIX` |
 | `open`, otherwise | `needed` | `VULNERABLE_NO_FIX` |
 | `undetermined` | `needs-triage` | `UNKNOWN` |
 | package+CVE present in the tracker, but no row for the host codename | (missing row) | `UNKNOWN`, reason `no tracker row for <codename>` |
 | package or CVE absent from the tracker | (no advisory) | no finding |
 
-`urgency: end-of-life` never overrides a `resolved` row: a proven fix or a
-not-affected verdict stands, and the out-of-support state is only an
-annotation there. For `open` rows it is equivalent to `ignored`.
+After status classification, independently add the annotation
+`debian: package out of security support` to every valid row with
+`urgency: end-of-life`, including resolved, postponed, ignored and
+undetermined rows. It never overrides the classified state: a proven fix or
+not-affected verdict stands, and postponed and ignored retain their respective
+states. For an otherwise open row it maps to `ignored` as shown above. Tests
+cover the annotation across these classifications.
 
 ### 5.3 Severity and `unimportant`
 
@@ -280,26 +284,21 @@ mixed suites are not used as fix evidence. Debian 11 after 2026-08-31:
 - Ubuntu 24.10 and 25.04 are rejected with a clear message: Canonical has
   pruned their OSV data (207 and 295 entries left), so a scan would be
   silently empty.
-- Ubuntu 25.10 and Debian 11 still have data, but it no longer receives
-  fixes. Recording that as a `CoverageGap` would make every such scan
-  not assessable under the rule in §3, which hides real findings. Instead the
-  result gets a separate `Result.Notices` entry `release reached end of
-  standard security support on <date>; newer CVEs are not assessed`, which
-  the terminal summary and JSON always print, and which forbids a clean
-  reading: with zero exposed findings the summary says "no known exposure in
-  the data published until <date>", never a clean result. Whether an
-  end-of-life release should also get a minimum score level is an open
-  maintainer decision; this design does not add one. The share card
-  shows a generic "partial data" marker (no release name). Tests cover an
-  empty EOL scan in terminal output, JSON, score and card.
-- **Open maintainer decision (blocks the EOL part of both PRs):** an empty
-  EOL scan still scores `0 / LOW` under the current formula. Options:
-  (a) treat end-of-life as a coverage gap, so the scan is "not assessable"
-  and shows no score (simplest, consistent with today, hides real findings);
-  (b) keep the score and add a minimum level (e.g. MODERATE) for end-of-life
-  releases; (c) keep the score and rely on the notice only.
-  Recommendation: (b). Until decided, the implementation uses (a), which is
-  the fail-closed choice.
+- Ubuntu 25.10 and Debian 11 still have data, but no longer receive fixes.
+  Until the maintainer decides otherwise, each scan adds an end-of-life
+  `CoverageGap` with the support end date. Under §3 this makes `Assessable =
+  false`, even when every listed primary is available. Findings remain visible,
+  but the terminal summary and JSON report the gap and not-assessable state;
+  no score or score level is presented. The share card shows a generic
+  "partial data" marker without a release name or score. An empty scan must
+  never be presented as clean. Tests cover both empty and non-empty EOL scans,
+  with available primary feeds, asserting the gap, `Assessable = false`,
+  retained findings, and terminal, JSON, score and card output.
+- **Open maintainer decision (blocks the EOL part of both PRs):** whether to
+  retain the interim coverage gap and no score, keep a score with a minimum
+  level (e.g. MODERATE), or keep a score and rely on a notice only.
+  Recommendation: a minimum level. Until decided, the coverage-gap behavior
+  above is the fail-closed choice.
 - Debian 11 specifically: Debian's tracker JSON has dropped bullseye, so the
   only Debian-published data are the OSV `Debian:11` records (DSA, DLA up to
   `2026-08-31`, DEBIAN-CVE). Statuses for bullseye come from those ranges
@@ -317,29 +316,42 @@ Ubuntu releases other than 24.04, the alias table comes from the registry
 (each release lists its kernel source packages, verified against that
 release's OVAL).
 
-For Debian the running kernel's version is read from the running kernel
-itself, not from files that a later upgrade can replace: Debian kernels put
-the source package version in `/proc/version` (e.g.
-`... Debian 6.1.119-1 (2024-11-22)`). HFAI requires all of: that string
-parses as a Debian version; an installed `linux-image-$(uname -r)` package
-(or its `-unsigned` variant) whose source is `linux` or `linux-signed-<arch>`;
-The version compared against CVE data is always the `/proc/version` one,
-because that is the code actually running. The installed package is only used
-to prove the source package (`linux`, or `linux-signed-<arch>` whose version
-is by construction the `linux` version it wraps). If the installed package
-version differs from `/proc/version` (image replaced after boot), the
-comparison still uses `/proc/version` and the finding gets a reboot-required
-annotation; if the two differ by more than a binNMU suffix in a way that
-breaks the source mapping, the result is `UNKNOWN`. The signed wrapper's version must equal the
-`linux` source version it wraps (binNMU suffixes `+bN` are stripped only
-for this equality, never for the CVE comparison). If any check fails
-(custom kernel, container, chroot, unparsable `/proc/version`), the kernel
-CVEs become one `UNKNOWN` kernel finding with the reason, never
-`NOT_EXPOSED`. Tests: replaced image after boot, signed vs unsigned, binNMU
-suffix, missing image package. Only the
-running image is scored (F7 rule); other installed images are listed as info.
-Validation in a chroot sees the build box's kernel, so it is expected to hit
-the `UNKNOWN` path; the booted-kernel path is covered by fixture tests.
+For Debian, `/proc/version` supplies the running release and Debian source
+version; its release must exactly match `uname -r`, and its source version must
+parse as a Debian version. A matching string alone does not prove provenance:
+a custom kernel can reuse it. HFAI must also establish that the running image
+is the installed Debian image, using trustworthy boot-time measurement or
+attestation binding the running image to the exact package-owned image bytes,
+and verify those bytes against authenticated Debian package metadata. If such
+evidence is unavailable or cannot be verified, provenance is unproved. Merely
+checking the current file, package ownership, or a release string is not enough
+because the image may have been replaced before or after boot.
+
+The installed `linux-image-<release>` package (or its `-unsigned` variant)
+must own `/boot/vmlinuz-<release>` or the corresponding modules directory
+according to dpkg, and its dpkg source field must identify `linux` or
+`linux-signed-<arch>`. For a signed wrapper, dpkg's installed package
+`Depends` and source fields must establish the exact image/wrapper relationship
+and identify the corresponding `linux` source and version; verify that the
+wrapper version equals the mapped `linux` source version, stripping a binNMU
+suffix `+bN` only for this equality. A name or version match alone is not proof
+of the mapping. If the dependency or source evidence is missing, ambiguous, or
+inconsistent, the mapping is unproved. The CVE comparison uses the parsed
+running source version without stripping a binNMU suffix, only after provenance
+and mapping are established. If an image was replaced after boot, assess the
+running version only when the boot-time evidence still proves its package and
+source mapping; annotate that a reboot is required. Otherwise return
+`UNKNOWN`.
+
+If any check fails (including a custom kernel, container, chroot, unparsable
+`/proc/version`, or unavailable attestation), kernel CVEs become one
+`UNKNOWN` kernel finding with the reason, never `NOT_EXPOSED`. Tests cover a
+custom kernel with a matching release string, an unprovable signed-wrapper
+mapping, replaced image after boot with and without sufficient evidence,
+signed and unsigned images, binNMU suffixes, and a missing image package.
+Only the running image is scored (F7 rule); other installed images are listed
+as info. Validation in a chroot sees the build box's kernel, so it is expected
+to hit the `UNKNOWN` path; the booted-kernel path is covered by fixture tests.
 
 ## 8. Share card
 
@@ -372,7 +384,7 @@ registry ID and codename is rejected by the privacy check.
   and not listed = zero weight; KEV listed; KEV unavailable = negligible;
   `UNKNOWN` keeps the floor).
 - Memory: `/usr/bin/time -v` peak RSS of a Debian 12 scan, cold and warm cache, under 512 MB.
-- Outage tests per family: each primary unavailable, malformed, missing the release, and all unavailable (`Assessable = false`); an EOL scan with no findings must not read clean in terminal output, score or share card.
+- Outage tests per family: each primary unavailable, malformed, missing the release, and all unavailable (`Assessable = false`); EOL scans with and without findings must satisfy the gap and output assertions in §6.
 - Reconciliation tests: tracker vs OSV conflicts, multi-interval and open-ended OSV ranges, malformed events, a non-Debian installed version against a `not-affected` row.
 - Real-host validation: rootfs images per release (linuxcontainers.org
   images or `debootstrap`) scanned in a chroot on the build box; results
