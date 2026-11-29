@@ -50,13 +50,13 @@ func TestOVALFixturesParsePerRelease(t *testing.T) {
 	}
 }
 
-// TestBuildFeedSetEndOfStandardSupportCoverageGap confirms BuildFeedSet always
-// records the end-of-standard-support CoverageGap for a release past it
-// (questing, 25.10), regardless of the primary feeds' own availability, and
-// never records it for a release still within standard support (noble) --
-// so an EOL-but-supported scan can never read clean (docs/architecture.md
-// §Shared types CoverageGap; issue #35).
-func TestBuildFeedSetEndOfStandardSupportCoverageGap(t *testing.T) {
+// TestBuildFeedSetEndOfLifeNotice confirms BuildFeedSet marks a release past
+// standard support (questing, 25.10) end-of-life and attaches a dated notice,
+// rather than recording a blocking "release" coverage gap: an end-of-life
+// release is scanned normally and stays assessable when its primary feeds are
+// available (maintainer decision 2026-11-29). A release still within standard
+// support (noble) is never marked.
+func TestBuildFeedSetEndOfLifeNotice(t *testing.T) {
 	rel, found := distro.Lookup("ubuntu", "25.10", "questing")
 	if !found || rel.EndOfStandardSupport == "" {
 		t.Fatal("registry drift: questing must carry an end-of-standard-support date for this test to mean anything")
@@ -69,22 +69,31 @@ func TestBuildFeedSetEndOfStandardSupportCoverageGap(t *testing.T) {
 	c.OVALBaseURL = "https://synthetic.invalid"
 
 	fs := c.BuildFeedSet(context.Background(), BuildOptions{Codename: "questing", Release: rel})
-	gap := releaseCoverageGap(fs.Coverage)
-	if gap == nil {
-		t.Fatalf("expected a %q coverage gap, got %+v", "release", fs.Coverage)
+	if !fs.EndOfLife {
+		t.Fatalf("expected EndOfLife set for questing, got %+v", fs)
 	}
-	if !strings.Contains(gap.Reason, "2026-07-09") || !strings.Contains(gap.Reason, "end of standard security support") {
-		t.Errorf("gap reason = %q, want it to name the end-of-standard-support date", gap.Reason)
+	if gap := releaseCoverageGap(fs.Coverage); gap != nil {
+		t.Fatalf("an end-of-life release must not be a coverage gap: %+v", gap)
+	}
+	notice := eolNotice(fs.Notices)
+	if notice == "" {
+		t.Fatalf("expected an end-of-life notice, got %+v", fs.Notices)
+	}
+	if !strings.Contains(notice, "2026-07-09") || !strings.Contains(notice, "Unsupported release") {
+		t.Errorf("notice = %q, want it to name the end-of-support date", notice)
 	}
 
+	// The end-of-life state does not, by itself, make the scan unassessable:
+	// assessability still follows the primary feeds. Here both are offline, so
+	// the scan is unavailable via the OSV/OVAL gaps, not via a release gap.
 	res := correlate.Correlate(inventory.Inventory{}, fs)
-	if res.Assessable {
-		t.Fatalf("an end-of-life coverage gap must never leave a scan Assessable: %+v", res)
+	if !res.EndOfLife || eolNotice(res.Notices) == "" {
+		t.Fatalf("Correlate must carry EndOfLife and the notice through to the Result: %+v", res)
 	}
 
 	fsNoble := c.BuildFeedSet(context.Background(), BuildOptions{Codename: "noble"})
-	if gap := releaseCoverageGap(fsNoble.Coverage); gap != nil {
-		t.Fatalf("noble is still within standard support; unexpected release coverage gap: %+v", gap)
+	if fsNoble.EndOfLife || len(fsNoble.Notices) != 0 {
+		t.Fatalf("noble is still within standard support; unexpected end-of-life state: %+v", fsNoble)
 	}
 }
 
@@ -95,4 +104,13 @@ func releaseCoverageGap(gaps []correlate.CoverageGap) *correlate.CoverageGap {
 		}
 	}
 	return nil
+}
+
+func eolNotice(notices []string) string {
+	for _, n := range notices {
+		if strings.Contains(n, "Unsupported release") {
+			return n
+		}
+	}
+	return ""
 }
