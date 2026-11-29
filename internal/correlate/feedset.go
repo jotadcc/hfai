@@ -121,6 +121,16 @@ type FeedSet struct {
 	// Coverage contains gaps identified while parsing primary feeds.
 	Coverage []CoverageGap
 
+	// EndOfLife and Notices describe a scan of a release past its security
+	// support window. The release is still scanned normally (this is never a
+	// coverage gap), but EndOfLife drives the MODERATE score floor and the
+	// generic share-card marker, and Notices carries the release-level notice
+	// shown to the user. Both are filled by the feeds provider from the
+	// registry and copied unchanged onto the Result; supported releases leave
+	// them zero.
+	EndOfLife bool
+	Notices   []string
+
 	// Freshness is surfaced unchanged on the Result.
 	Freshness []FeedFreshness
 }

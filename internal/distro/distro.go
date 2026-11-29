@@ -37,9 +37,11 @@ type Release struct {
 
 	// EndOfStandardSupport is the RFC3339 date standard security support
 	// ended, or "" while the release is still within standard support. A
-	// release with this set is still scanned, never rejected, but every scan
-	// must record a CoverageGap so the result can never read clean (see
-	// internal/feeds).
+	// release with this set is still scanned normally, never rejected: it is
+	// not a coverage gap. Instead every scan of such a release carries a
+	// release-level notice and the end-of-life flag, which raise the score to
+	// the MODERATE floor and show a generic share-card marker (see
+	// internal/feeds and internal/score; maintainer decision 2026-11-29).
 	EndOfStandardSupport string
 
 	// Rejected releases are recognized by this registry (so Lookup finds
@@ -75,6 +77,7 @@ var releases = []Release{
 	},
 	{
 		ID: "ubuntu", VersionID: "25.10", Codename: "questing", Family: "ubuntu",
+		// Ubuntu:Pro:25.10 is real: 2 entries observed in osv-all.tar.xz on 2026-11-27.
 		OSVEcosystem: "Ubuntu:25.10", OSVProEcosystem: "Ubuntu:Pro:25.10",
 		OVALFile:             "com.ubuntu.questing.cve.oval.xml.bz2",
 		EndOfStandardSupport: "2026-07-09",

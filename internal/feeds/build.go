@@ -54,16 +54,17 @@ func (c *Client) BuildFeedSet(ctx context.Context, opts BuildOptions) correlate.
 		Remediation: map[string]correlate.RemediationEvidence{},
 	}
 
-	// A release past its standard support window still has usable feeds (it
-	// is not rejected, see internal/distro), but Canonical stops triaging new
-	// CVEs against it. That must never read as a clean, fully-assessed scan,
-	// so every scan of such a release records this gap regardless of what the
-	// primary feeds themselves report.
+	// A release past its standard support window still has usable feeds (it is
+	// not rejected, see internal/distro), but Canonical stops triaging new CVEs
+	// against it. This is deliberately not a coverage gap: the release is
+	// scanned normally and every finding is shown, so Assessable follows the
+	// usual primary-feed rule (a real outage is still a gap). Instead the result
+	// carries a release-level notice and the EndOfLife flag, which raises the
+	// score to the MODERATE floor (internal/score) and shows a generic marker on
+	// the share card (maintainer decision 2026-11-29, docs/md-design §6).
 	if opts.Release.EndOfStandardSupport != "" {
-		fs.Coverage = append(fs.Coverage, correlate.CoverageGap{
-			Source: "release",
-			Reason: fmt.Sprintf("release reached end of standard security support on %s; newer CVEs are not assessed", opts.Release.EndOfStandardSupport),
-		})
+		fs.EndOfLife = true
+		fs.Notices = append(fs.Notices, fmt.Sprintf("Unsupported release: security support ended on %s; newer CVEs are not assessed", opts.Release.EndOfStandardSupport))
 	}
 
 	// Primary feed: OSV. Availability is decided by fr.Available, not by
