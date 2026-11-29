@@ -47,11 +47,21 @@ var versionPattern = regexp.MustCompile(`^(dev|v?[0-9]+\.[0-9]+\.[0-9]+(-(rc|bet
 var privacyPattern = regexp.MustCompile(buildPrivacyPattern())
 
 // buildPrivacyPattern assembles the share-card privacy denylist: every
-// registry distro ID and codename (internal/distro), plus the Debian
-// codenames and release versions the registry doesn't carry yet (no Debian
-// rows until a later PR), so a future registry row is blocked here without
-// a second edit. The rest (LTS marker, IPv4/IPv6/MAC shapes, path
-// separators, CVE IDs) is unrelated to the registry and unchanged.
+// registry distro ID and codename (internal/distro), so adding a future
+// registry row — Ubuntu or Debian — blocks that release's name here with no
+// second edit. "jammy"/"focal" are also listed: they are older Ubuntu
+// codenames the registry deliberately does not carry (pre-24.04), so a leak
+// of either is still rejected. The rest (LTS marker, IPv4/IPv6/MAC shapes,
+// path separators, CVE IDs) is unrelated to the registry and unchanged.
+//
+// Only *dotted* release versions (e.g. "24.04") are added to the version
+// alternation. A bare numeric major such as Debian's "11"/"12"/"13" is
+// indistinguishable from the numeric score and finding counts the card is
+// meant to show (both render as "12"), so blocking it would reject a valid
+// card whose score happens to be 11-13. The card never renders a release
+// version in the first place (the allow-list in Texts carries only score,
+// level, counts, confidence, verdict, version and timestamp), so leaving a
+// bare major out of the denylist leaks nothing.
 func buildPrivacyPattern() string {
 	nameSeen := map[string]bool{}
 	var names []string
@@ -61,15 +71,13 @@ func buildPrivacyPattern() string {
 			names = append(names, regexp.QuoteMeta(n))
 		}
 	}
-	addName("ubuntu")
-	addName("debian")
-	for _, n := range []string{"jammy", "focal", "bullseye", "bookworm", "trixie"} {
+	for _, n := range []string{"jammy", "focal"} {
 		addName(n)
 	}
 	versionSeen := map[string]bool{}
 	var versions []string
 	addVersion := func(v string) {
-		if v != "" && !versionSeen[v] {
+		if v != "" && strings.Contains(v, ".") && !versionSeen[v] {
 			versionSeen[v] = true
 			versions = append(versions, regexp.QuoteMeta(v))
 		}

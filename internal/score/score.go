@@ -250,6 +250,11 @@ type scored struct {
 	micro int64
 	c     Contribution
 	tier  int // 3 critical, 2 high, 1 medium, 0 other
+	// informationalZero marks a Debian "unimportant" finding that scores at
+	// zero weight (§5.3): it takes no rank slot, adds no tail points and is not
+	// counted by severity tier. It still keeps its real exposure state and is
+	// shown; it simply contributes nothing to the number.
+	informationalZero bool
 }
 
 // Score computes the result for a correlation run.
@@ -276,7 +281,10 @@ func Score(res correlate.Result) Result {
 			out.Resolved++
 		}
 		s := scoreFinding(f)
-		if f.Exposure != correlate.NotExposed {
+		// A zero-weight informational finding (Debian "unimportant", §5.3) is
+		// kept out of the severity counts and remediation actions as well as the
+		// score: it is reported under "informational", not as scored risk.
+		if f.Exposure != correlate.NotExposed && !s.informationalZero {
 			exposed = append(exposed, s)
 		}
 		if floor == nil && confirmedExposed(f.Exposure) && f.KnownExploited != nil && *f.KnownExploited {
@@ -305,6 +313,9 @@ func Score(res correlate.Result) Result {
 		s.c.Readings, s.c.Uncertain = readings[k], uncertain[k]
 		if s.f.Exposure == correlate.NotExposed {
 			continue // contributes 0 and is not listed
+		}
+		if s.informationalZero {
+			continue // zero weight: no rank slot, no tail, not listed (§5.3)
 		}
 		live = append(live, s)
 		c := comps[s.comp]
@@ -559,6 +570,18 @@ func noFixState(s correlate.ExposureState) bool {
 	return false
 }
 
+// informationalAffected reports the known affected states the Debian
+// "unimportant" zero-weight / negligible rule applies to (§5.3). UNKNOWN is
+// excluded (it keeps the uncertainty floor) and so is PENDING (Debian never
+// produces it), so an uncertain finding is never discounted.
+func informationalAffected(s correlate.ExposureState) bool {
+	switch s {
+	case correlate.VulnerableFixAvailable, correlate.VulnerableNoFix, correlate.VulnerableDeferred, correlate.IgnoredNoFix:
+		return true
+	}
+	return false
+}
+
 func confirmedExposed(s correlate.ExposureState) bool {
 	switch s {
 	case correlate.VulnerableFixAvailable, correlate.VulnerableNoFix, correlate.VulnerableDeferred,
@@ -648,6 +671,26 @@ func scoreFinding(f correlate.Finding) scored {
 	if f.KnownExploited != nil && *f.KnownExploited {
 		kev = 200
 	}
+	// Debian "unimportant" (§5.3). The finding keeps its real exposure state;
+	// this only adjusts its weight, and only under guarded conditions so no
+	// uncertain or KEV-listed finding is ever discounted:
+	//   - UNKNOWN keeps the uncertainty floor (handled by baseDetail; no change);
+	//   - KEV-listed is never informational (normal scoring, KEV floor applies);
+	//   - a known affected state with KEV checked and not listed is zero weight;
+	//   - a known affected state with KEV not checked is scored negligible (2),
+	//     never zero.
+	if f.Informational && informationalAffected(f.Exposure) {
+		kevListed := f.KnownExploited != nil && *f.KnownExploited
+		switch {
+		case kevListed:
+			// KEV overrides unimportant: fall through to normal scoring.
+		case f.KnownExploited != nil:
+			s.informationalZero = true
+		default:
+			base, source, tier, severityBase = 2, "debian: unimportant, KEV not checked", 0, 0
+			s.tier = 0
+		}
+	}
 	rem := remediationPercent(f.Remediation.Status)
 	reboot := int64(100)
 	if f.RebootRequired != nil && *f.RebootRequired {
@@ -663,6 +706,10 @@ func scoreFinding(f correlate.Finding) scored {
 		Remediation: string(f.Remediation.Status),
 	}
 	if f.Exposure == correlate.NotExposed {
+		return s
+	}
+	if s.informationalZero {
+		s.c.Points = 0 // zero weight (§5.3); micro stays 0
 		return s
 	}
 	// Steps 2-3: multipliers in order (KEV, remediation, reboot, no-fix),
@@ -684,7 +731,16 @@ func confidence(res correlate.Result, resolved, checked int) (string, []string) 
 	}
 	var notes []string
 	stale, unconfirmed := false, false
-	for _, src := range []string{"osv", "oval"} {
+	// The primary feeds whose freshness gates confidence are named by the
+	// correlation run (Ubuntu: osv, oval; Debian: debian-tracker, debian-osv),
+	// falling back to the Ubuntu pair when unset so that behaviour is unchanged.
+	primaries := res.PrimarySources
+	if len(primaries) == 0 {
+		primaries = []string{"osv", "oval"}
+	}
+	primary := make(map[string]bool, len(primaries))
+	for _, src := range primaries {
+		primary[src] = true
 		ff, ok := fresh[src]
 		switch {
 		case !ok || strings.TrimSpace(ff.FetchedAt) == "":
@@ -696,7 +752,7 @@ func confidence(res correlate.Result, resolved, checked int) (string, []string) 
 		}
 	}
 	for _, ff := range res.Freshness {
-		if ff.Source != "osv" && ff.Source != "oval" && ff.Stale {
+		if !primary[ff.Source] && ff.Stale {
 			notes = append(notes, fmt.Sprintf("%s data is stale (last fetched %s)", ff.Source, ff.FetchedAt))
 		}
 	}

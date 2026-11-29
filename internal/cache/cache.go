@@ -294,6 +294,27 @@ func (c *Cache) Fetch(ctx context.Context, r Request) (Result, error) {
 	return Result{Freshness: Freshness{Source: r.Source, Available: false}}, fmt.Errorf("cache: %q unavailable and no usable cache: %w", r.Source, wrapFetchErr(err))
 }
 
+// FetchFile is Fetch, but returns the on-disk path of the validated blob
+// instead of its bytes. It exists for feeds too large to hold in memory as a
+// single []byte — the Debian OSV zip (read through zip.NewReader on an
+// io.ReaderAt) and the Debian security-tracker JSON (parsed with a streaming
+// json.Decoder) — which open the cache file directly and keep only the wanted
+// records (docs/architecture.md §Offline cache; design §4 memory budget). All
+// refresh, validation, corruption-recovery and staleness behaviour is Fetch's;
+// only the return shape differs. The path is valid until the next refresh of
+// the same request.
+func (c *Cache) FetchFile(ctx context.Context, r Request) (string, Freshness, error) {
+	res, err := c.Fetch(ctx, r)
+	if !res.Freshness.Available {
+		return "", res.Freshness, err
+	}
+	path := c.blobPath(r)
+	if res.UsedLKG {
+		path = c.lkgBlobPath(r)
+	}
+	return path, res.Freshness, err
+}
+
 func wrapFetchErr(err error) error {
 	if err == nil {
 		return errors.New("fetch failed")
