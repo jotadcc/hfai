@@ -42,11 +42,13 @@ var buildFeeds = func(ctx context.Context, inv inventory.Inventory, trackerCross
 	if err != nil {
 		return correlate.FeedSet{}, fmt.Errorf("open cache: %w", err)
 	}
-	opts := feeds.BuildOptions{Codename: inv.Release.VersionCodename, EnableKEV: true}
+	// Inventory is always supplied so BuildFeedSet scopes the retained OSV
+	// advisories to this host (the primary scan-memory lever); it additionally
+	// scopes the tracker cross-check when that is enabled.
+	opts := feeds.BuildOptions{Codename: inv.Release.VersionCodename, EnableKEV: true, Inventory: inv}
 	if trackerCrossCheck {
 		opts.EnableTrackerCrossCheck = true
 		opts.Packages = distinctSourcePackages(inv)
-		opts.Inventory = inv
 	}
 	return feeds.NewClient(c).BuildFeedSet(ctx, opts), nil
 }

@@ -105,21 +105,36 @@ func (c *Client) fetch(ctx context.Context, spec fetchSpec) (cache.Result, error
 
 // FetchOSVReport fetches and parses the OSV bulk tarball into advisories for
 // the release codename, keyed by source package, alongside parse coverage
-// and freshness.
+// and freshness. It retains every advisory; see FetchOSVReportFiltered.
 func (c *Client) FetchOSVReport(ctx context.Context, codename string) (map[string][]correlate.Advisory, OSVParseReport, cache.Freshness, error) {
+	return c.FetchOSVReportFiltered(ctx, codename, nil)
+}
+
+// FetchOSVReportFiltered is FetchOSVReport with an optional keep predicate
+// threaded into the parse (ParseOSVAllReportFiltered): when keep is non-nil
+// only advisories for kept source packages are retained, which is how a scan
+// avoids materialising advisories for the thousands of packages it does not
+// install. Coverage reporting is unaffected (see ParseOSVAllReportFiltered).
+//
+// The cache Validate hook is the cheap osvArchiveUsable streaming check rather
+// than a full parse, so the archive is decompressed and parsed once per scan
+// (here) instead of twice (validate + use).
+func (c *Client) FetchOSVReportFiltered(ctx context.Context, codename string, keep func(string) bool) (map[string][]correlate.Advisory, OSVParseReport, cache.Freshness, error) {
 	res, err := c.fetch(ctx, fetchSpec{source: "osv", name: "osv-all.tar.xz", url: c.OSVURL, schema: schemaOSV, validate: func(b []byte) error {
-		adv, _, err := ParseOSVAllReport(bytes.NewReader(b), codename)
-		if err != nil {
-			return err
-		}
-		return osvUsable(adv)
+		return osvArchiveUsable(bytes.NewReader(b), codename)
 	}})
 	if err != nil && !res.Freshness.Available {
 		return nil, OSVParseReport{}, res.Freshness, fmt.Errorf("feeds: OSV: %w", err)
 	}
 	refreshErr := err
-	adv, report, err := ParseOSVAllReport(bytes.NewReader(res.Data), codename)
-	if err == nil {
+	adv, report, err := ParseOSVAllReportFiltered(bytes.NewReader(res.Data), codename, keep)
+	if err == nil && keep == nil {
+		// osvUsable rejects an archive with no advisory for the release. It is
+		// only meaningful on the unfiltered path: with a keep predicate an empty
+		// result means the host installs nothing the archive carries an advisory
+		// for (a clean, assessed outcome), not an unusable feed — and the archive
+		// itself was already confirmed usable by the osvArchiveUsable validate
+		// hook before res.Data was returned.
 		err = osvUsable(adv)
 	}
 	if err != nil {
@@ -166,11 +181,7 @@ func (c *Client) FetchOVAL(ctx context.Context, codename string) (*correlate.OVA
 		url:    u,
 		schema: schemaOVAL,
 		validate: func(b []byte) error {
-			m, perr := ParseOVALBzip2(bytes.NewReader(b), codename)
-			if perr != nil {
-				return perr
-			}
-			return ovalUsable(m)
+			return ovalArchiveUsable(bytes.NewReader(b))
 		},
 	})
 	if err != nil && !res.Freshness.Available {
