@@ -321,6 +321,7 @@ func buildCard(sc scanstore.Scan) (share.Card, error) {
 		Verdict:     verdict,
 		Confidence:  result.Confidence,
 		Unavailable: result.Unavailable,
+		EndOfLife:   result.EndOfLife,
 		Counts:      share.SeverityCounts{Critical: result.Counts.Critical, High: result.Counts.High, Medium: result.Counts.Medium},
 		HFAIVersion: sc.HFAIVersion,
 		CreatedAt:   createdAt,

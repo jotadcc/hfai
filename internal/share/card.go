@@ -30,6 +30,11 @@ const (
 	verdictUnavailable = "Couldn't get a clear picture this time — not good news, just no news. Check your network and cache."
 )
 
+// markerEndOfLife is the generic end-of-life marker drawn on the card. It names
+// no release, version, codename or date, so the privacy check still passes
+// (docs/md-design §6); the terminal summary and JSON carry the dated notice.
+const markerEndOfLife = "unsupported release"
+
 type SeverityCounts struct{ Critical, High, Medium int }
 type Card struct {
 	Score       int
@@ -38,6 +43,10 @@ type Card struct {
 	Confidence  string
 	Unavailable bool
 	Example     bool
+	// EndOfLife shows a generic "unsupported release" marker on the card for a
+	// scan of a release past its security-support window. It never carries the
+	// release name, version, codename or date (docs/md-design §6).
+	EndOfLife   bool
 	Counts      SeverityCounts
 	HFAIVersion string
 	CreatedAt   time.Time
@@ -217,6 +226,9 @@ func (c Card) texts(face font.Face) []string {
 	t = append(t, wrapVerdict(c.Verdict, face)...)
 	if c.Example {
 		t = append(t, "Example data")
+	}
+	if c.EndOfLife {
+		t = append(t, markerEndOfLife)
 	}
 	return append(t, meta, "github.com/jotadcc/hfai")
 }

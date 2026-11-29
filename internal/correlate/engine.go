@@ -19,7 +19,7 @@ import (
 // computed as its own field from Launchpad/host-repository evidence and OSV
 // ESM signals, never inferred from the exposure state alone.
 func Correlate(inv inventory.Inventory, feeds FeedSet) Result {
-	res := Result{Freshness: feeds.Freshness}
+	res := Result{Freshness: feeds.Freshness, EndOfLife: feeds.EndOfLife, Notices: feeds.Notices}
 	if feeds.OVALModel != nil {
 		merged := make(map[string][]Advisory, len(feeds.Advisories))
 		for k, v := range feeds.Advisories {

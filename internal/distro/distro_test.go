@@ -47,9 +47,9 @@ func TestLookupSupportedReleases(t *testing.T) {
 }
 
 // TestLookupEndOfLifeCoverageGapFlag confirms exactly one release (25.10) is
-// marked past standard support, so internal/feeds can key its always-on
-// CoverageGap off this single field without a second "which releases are
-// EOL-but-supported" list to keep in sync.
+// marked past standard support, so internal/feeds and internal/score can key
+// the end-of-life notice and MODERATE score floor off this single field
+// without a second "which releases are EOL-but-supported" list to keep in sync.
 func TestLookupEndOfLifeCoverageGapFlag(t *testing.T) {
 	var withGap []string
 	for _, r := range All() {
