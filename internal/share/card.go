@@ -155,17 +155,25 @@ func (c Card) texts(face font.Face) []string {
 	counts := []string{strconv.Itoa(c.Counts.Critical), strconv.Itoa(c.Counts.High), strconv.Itoa(c.Counts.Medium)}
 	if c.Unavailable {
 		counts = []string{"–", "–", "–"}
-	} else {
-		meta = "Confidence: " + c.Confidence + " · " + meta
 	}
-	t := []string{"hfai", "_", "HOW FRAGILE AM I?", "CVE SECURITY CHECK", "My score", meta, score}
+	t := []string{">", "_", "hfai", "how fragile am i?", score}
 	if !c.Unavailable {
 		t = append(t, "/ 100")
 	}
-	t = append(t, level, counts[0], "Critical", counts[1], "High", counts[2], "Medium")
+	t = append(t, level, "hfai scan", "$ hfai scan", "score", score)
+	if !c.Unavailable {
+		t = append(t, "/ 100")
+	}
+	t = append(t, "level")
+	if c.Unavailable {
+		t = append(t, "NOT ASSESSED")
+	} else {
+		t = append(t, c.Level, "confidence", c.Confidence)
+	}
+	t = append(t, "critical", counts[0], "high", counts[1], "medium", counts[2])
 	t = append(t, wrapVerdict(c.Verdict, face)...)
 	if c.Example {
 		t = append(t, "Example data")
 	}
-	return append(t, "github.com/jotadcc/hfai")
+	return append(t, meta, "github.com/jotadcc/hfai")
 }
