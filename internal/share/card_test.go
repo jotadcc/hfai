@@ -3,6 +3,8 @@ package share
 import (
 	"bytes"
 	"flag"
+	"fmt"
+	"image/color"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -131,7 +133,7 @@ func TestRenderGolden(t *testing.T) {
 }
 func TestValidationAndPrivacy(t *testing.T) {
 	c := cards()[0]
-	for _, change := range []func(*Card){func(c *Card) { c.Score = -1 }, func(c *Card) { c.Score = 101 }, func(c *Card) { c.Level = "OTHER" }, func(c *Card) { c.Verdict = verdictHigh }, func(c *Card) { c.Counts.Medium = -1 }, func(c *Card) { c.Verdict = "HOW FRAGILE AM I?" }} {
+	for _, change := range []func(*Card){func(c *Card) { c.Score = -1 }, func(c *Card) { c.Score = 101 }, func(c *Card) { c.Level = "OTHER" }, func(c *Card) { c.Verdict = verdictHigh }, func(c *Card) { c.Counts.Medium = -1 }, func(c *Card) { c.Verdict = "unrecognized verdict" }} {
 		v := c
 		change(&v)
 		if v.Validate() == nil {
@@ -210,7 +212,7 @@ func TestTextAndWrapping(t *testing.T) {
 			if osText.MatchString(s) {
 				t.Errorf("OS information in text %q", s)
 			}
-			if deny.MatchString(strings.ReplaceAll(s, "HOW FRAGILE AM I?", "")) {
+			if deny.MatchString(s) {
 				t.Fatalf("disallowed text %q", s)
 			}
 		}
@@ -285,7 +287,7 @@ func TestSamples(t *testing.T) {
 
 func TestTextsAllowList(t *testing.T) {
 	forbidden := regexp.MustCompile(`(?i)(?:\b(?:\d{1,3}\.){3}\d{1,3}\b|[0-9a-f]{1,4}:[0-9a-f:]+|/home/|\b\d+\.\d+\.\d+-\d+|\b[a-z]+ \d+\.\d+\.\d+|CVE-\d|@)`)
-	static := map[string]bool{"hfai": true, "_": true, "HOW FRAGILE AM I?": true, "CVE SECURITY CHECK": true, "My score": true, "/ 100": true, "LOW RISK": true, "MODERATE RISK": true, "HIGH RISK": true, "CRITICAL RISK": true, "NOT ASSESSED": true, "–": true, "Critical": true, "High": true, "Medium": true, "Example data": true, "github.com/jotadcc/hfai": true}
+	static := map[string]bool{">": true, "how fragile am i?": true, "hfai scan": true, "$ hfai scan": true, "score": true, "level": true, "confidence": true, "critical": true, "high": true, "medium": true, "LOW": true, "MODERATE": true, "HIGH": true, "CRITICAL": true, "hfai": true, "_": true, "/ 100": true, "LOW RISK": true, "MODERATE RISK": true, "HIGH RISK": true, "CRITICAL RISK": true, "NOT ASSESSED": true, "–": true, "Critical": true, "High": true, "Medium": true, "Example data": true, "github.com/jotadcc/hfai": true}
 	digits := regexp.MustCompile(`^\d+$`)
 	f, err := newFaces()
 	if err != nil {
@@ -293,7 +295,7 @@ func TestTextsAllowList(t *testing.T) {
 	}
 	defer f.close()
 	for _, c := range cards() {
-		allowed := map[string]bool{"N/A": true, c.CreatedAt.UTC().Format("2006-01-02") + " UTC · hfai " + c.HFAIVersion: true, "Confidence: " + c.Confidence + " · " + c.CreatedAt.UTC().Format("2006-01-02") + " UTC · hfai " + c.HFAIVersion: true}
+		allowed := map[string]bool{"N/A": true, c.CreatedAt.UTC().Format("2006-01-02") + " UTC · hfai " + c.HFAIVersion: true}
 		for _, line := range wrapVerdict(c.Verdict, f.regular) {
 			allowed[line] = true
 		}
@@ -329,7 +331,7 @@ func TestRenderProperties(t *testing.T) {
 	a, _ := Render(c)
 	c.Counts.High++
 	b, _ := Render(c)
-	if bytes.Equal(a.Pix[540*a.Stride:710*a.Stride], b.Pix[540*b.Stride:710*b.Stride]) {
+	if bytes.Equal(a.Pix[700*a.Stride:900*a.Stride], b.Pix[700*b.Stride:900*b.Stride]) {
 		t.Fatal("counts did not change chip row")
 	}
 }
@@ -337,13 +339,9 @@ func TestRenderProperties(t *testing.T) {
 func TestUnavailableTexts(t *testing.T) {
 	c := cards()[4]
 	texts := c.Texts()
-	if texts[5] != "2025-01-02 UTC · hfai dev" {
-		t.Errorf("meta = %q", texts[5])
-	}
-	for _, i := range []int{8, 10, 12} {
-		if texts[i] != "–" {
-			t.Errorf("tile text at %d = %q", i, texts[i])
-		}
+	joined := strings.Join(texts, "|")
+	if !strings.Contains(joined, "2025-01-02 UTC · hfai dev") || strings.Count(joined, "–") != 3 || strings.Contains(joined, "/ 100") || strings.Contains(joined, "confidence") {
+		t.Fatal(texts)
 	}
 }
 
@@ -423,56 +421,60 @@ func TestVerdictsAvoidBelow(t *testing.T) {
 	}
 }
 
-// tileCenters returns the x of the centre of each severity tile, matching the
-// layout in Render.
-func tileCenters() [3]int {
-	const tileGap = 20
-	var centers [3]int
-	for i := 0; i < 3; i++ {
-		x := margin + i*(contentWidth+tileGap)/3
-		end := margin + (i+1)*(contentWidth+tileGap)/3 - tileGap
-		centers[i] = (x + end) / 2
-	}
-	return centers
-}
-
-// TestZeroCountTileIsGray renders the MODERATE fixture, whose Critical and
-// Medium counts are 0 while its High count is not, and inspects the tile accent
-// lines: the zero tiles go grey and the non-zero tile keeps its severity colour.
-// The accent lines are solid fills, so their pixels match the colour exactly.
+// TestZeroCountTileIsGray checks the rendered count glyphs use muted grey for zero.
 func TestZeroCountTileIsGray(t *testing.T) {
-	var mod Card
-	for _, c := range cards() {
-		if c.Level == "MODERATE" {
-			mod = c
-		}
-	}
-	if mod.Counts != (SeverityCounts{0, 2, 0}) {
-		t.Fatalf("fixture counts changed: %+v", mod.Counts)
-	}
-	img, err := Render(mod)
+	c := cards()[1]
+	img, err := Render(c)
 	if err != nil {
 		t.Fatal(err)
 	}
-	centers := tileCenters()
-	// Locate the accent row by the non-zero High tile, which keeps orange.
-	accentY := -1
-	for y := 0; y < Height; y++ {
-		if img.NRGBAAt(centers[1], y) == orange {
-			accentY = y
-			break
+	for _, tc := range []struct {
+		y   int
+		col color.NRGBA
+	}{{panelTop + 274, grey}, {panelTop + 318, orange}, {panelTop + 362, grey}} {
+		found := false
+		for y := tc.y - 30; y < tc.y; y++ {
+			for x := 480; x < 510; x++ {
+				if img.NRGBAAt(x, y) == tc.col {
+					found = true
+				}
+			}
+		}
+		if !found {
+			t.Errorf("count at %d missing color %v", tc.y, tc.col)
 		}
 	}
-	if accentY < 0 {
-		t.Fatal("no severity-coloured accent found for the non-zero tile")
+}
+
+func TestCardLayoutBounds(t *testing.T) {
+	f, err := newFaces()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := img.NRGBAAt(centers[0], accentY); got != grey {
-		t.Errorf("zero Critical tile accent = %v, want grey", got)
+	defer f.close()
+	brand, _ := font.BoundString(f.title, "hfai")
+	tagline, _ := font.BoundString(f.italic, "how fragile am i?")
+	if gap := taglineBaseline + tagline.Min.Y.Floor() - (brandBaseline + brand.Max.Y.Ceil()); gap < 14 {
+		t.Errorf("brand and tagline gap = %d, want at least 14", gap)
 	}
-	if got := img.NRGBAAt(centers[1], accentY); got != orange {
-		t.Errorf("non-zero High tile accent = %v, want orange", got)
-	}
-	if got := img.NRGBAAt(centers[2], accentY); got != grey {
-		t.Errorf("zero Medium tile accent = %v, want grey", got)
+	for _, c := range cards() {
+		t.Run(c.Level+fmt.Sprint(c.Unavailable), func(t *testing.T) {
+			lines := wrapVerdict(c.Verdict, f.regular)
+			if c.Unavailable && len(lines) != 3 {
+				t.Fatalf("unavailable verdict has %d lines, want 3", len(lines))
+			}
+			panelBottom := panelTop + 399
+			if c.Unavailable {
+				panelBottom -= rowStep
+			}
+			firstBounds, _ := font.BoundString(f.regular, lines[0])
+			if top := verdictBaseline + firstBounds.Min.Y.Floor(); top <= panelBottom {
+				t.Errorf("verdict top %d overlaps panel bottom %d", top, panelBottom)
+			}
+			bottom := verdictBaseline + (len(lines)-1)*verdictLineStep + f.regular.Metrics().Descent.Ceil()
+			if bottom >= footerTop {
+				t.Errorf("verdict bottom %d reaches footer top %d", bottom, footerTop)
+			}
+		})
 	}
 }

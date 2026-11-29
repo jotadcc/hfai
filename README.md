@@ -1,6 +1,4 @@
-<p align="center">
-  <img src="assets/banner.png" alt="How Fragile Am I? (hfai): know how exposed you are to known CVEs" width="100%">
-</p>
+<p align="center"><img src="docs/assets/hero.png" alt="hfai: how fragile am i? — CVE exposure score for ubuntu and debian" width="100%"></p>
 
 <p align="center">
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
