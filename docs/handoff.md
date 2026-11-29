@@ -108,7 +108,7 @@ Resolution summary: finding 4 is fixed with tests; findings 1–3 are documented
 - **Feeds** (`internal/feeds`):
   - OSV bulk tar.xz. Only the `Ubuntu:24.04:LTS` and `Ubuntu:Pro:24.04:LTS` ecosystems are used. Other ecosystems are skipped per entry and counted, and a malformed record becomes a coverage note instead of failing the whole feed.
   - OVAL bzip2, stream-parsed into a criteria model.
-  - CVE Tracker as a paginated cross-check that fails soft. Opt-in only (`--tracker-cross-check`, off by default); when enabled its `ignored` status overrides an OSV/OVAL `needed` (§F4).
+  - CVE Tracker as a paginated cross-check that fails soft. Opt-in only (`--tracker-cross-check`, off by default); when enabled its `ignored` status overrides an OSV/OVAL `needed` (§F4). Pages at `limit=20` (the API maximum; a larger page is rejected HTTP 422), skips kernel source packages, and records a per-package failure as an advisory-only coverage gap (visible under Data quality, never makes the scan unavailable).
   - Launchpad, CISA KEV and NVD.
 - **Correlation** (`internal/correlate`):
   - Full Canonical status mapping. NOT_EXPOSED is produced only for not-affected, DNE, or a valid installed version at or above the fixed version.
@@ -216,19 +216,17 @@ Results on 2026-11-19 (664 packages, kernel 6.8.0-147-generic). Feeds re-downloa
 ## Product rules
 
 - HFAI is read-only: it installs, upgrades or changes nothing on the system. It is a health triage.
-- Verdicts and all output are fully clean: no profanity, not even masked. Only the project name uses "How F#cked Am I?". Use "HFAI" in formal contexts.
+- Verdicts and all output are fully clean: no profanity, not even masked. The project name is "How Fragile Am I?". Use "HFAI" in formal contexts.
 - Feed outages or unresolvable data mean "could not assess", never clean.
 
 ## Design rules
 
 Share card (`internal/share`):
 - Vertical 1080x1350 (4:5), readable on a phone.
-- Soft charcoal background (about `#1E1F24`, subtle gradient allowed), never pure black.
-- Muted level colours: low `#6FCF8A`, moderate `#E3C766`, high `#E39A5C`, critical `#E36B77`. No glow, thin accents, modest number sizes.
-- Header: `hfai_` with terminal icon, and `HOW F#CKED AM I?` over `CVE SECURITY CHECK`.
-- Title: `My score`. Score as `NN / 100` with a level pill, thin progress bar, three tiles (Critical, High, Medium), verdict banner, small meta line (confidence, date, version), footer with the repo URL (plus `Example data` for fixtures).
+- Dark terminal-style window with a gradient `hfai_` brand row and JetBrains Mono NL typography.
+- Large score and level, followed by Critical, High and Medium counts; zero counts are grey.
+- A short verdict, confidence, date, version and repo URL complete the card (plus `Example data` for fixtures).
 - Never shown: OS, distro or release version, hostname, IPs, MACs, users, paths, package names or CVE ids. `Validate` enforces this.
-- Approved and applied: the card uses its own short verdicts without "below", and tiles with a count of 0 are greyed.
 
 Terminal output of `hfai scan` (#9):
 - Simple coloured summary: title, risk score `/100` with a level dot, Critical/High/Medium counts and the verdict, followed by the findings.

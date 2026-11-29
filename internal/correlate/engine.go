@@ -42,9 +42,11 @@ func Correlate(inv inventory.Inventory, feeds FeedSet) Result {
 	if !feeds.OVAL.Available {
 		res.Coverage = append(res.Coverage, CoverageGap{Source: "oval", Reason: reasonOr(feeds.OVAL.Reason, "unavailable, no usable cache")})
 	}
-	// Both primary feeds are required for an assessable result.
+	// Both primary feeds are required for an assessable result. Advisory-only
+	// gaps (e.g. a failed CVE Tracker cross-check) are surfaced but never block:
+	// only a blocking gap leaves the scan unassessable.
 	res.Coverage = append(res.Coverage, feeds.Coverage...)
-	res.Assessable = feeds.OSV.Available && feeds.OVAL.Available && len(res.Coverage) == 0
+	res.Assessable = feeds.OSV.Available && feeds.OVAL.Available && !HasBlockingGap(res.Coverage)
 	for _, p := range inv.Packages {
 		if p.SourcePackage == "" || p.SourceVersion == "" {
 			res.Coverage = append(res.Coverage, CoverageGap{Source: "inventory", Reason: "unresolved source for " + p.BinaryPackage})
@@ -60,10 +62,7 @@ func Correlate(inv inventory.Inventory, feeds FeedSet) Result {
 	// image (handled by the running-kernel component) apart from any other
 	// installed image (handled by the image-driven pass below).
 	runningVariant := kernelVariant(kernelSrc)
-	runningABI, _ := kernelABI(inv.Kernel.Running)
-	if runningABI == "" {
-		runningABI, _ = kernelABI(kernelVer)
-	}
+	runningABI, _ := runningKernelABI(inv)
 
 	// Candidates for the running kernel's own (source, version) are kept raw
 	// and merged once with the OVAL kernel candidates, so no feed evidence
@@ -106,10 +105,12 @@ func Correlate(inv inventory.Inventory, feeds FeedSet) Result {
 		// userspace leftover never produces an ordinary exposure finding:
 		//
 		//   - An installed image of this variant and ABI exists. Kernel CVEs
-		//     attach to that image, which the image-driven pass assesses at its
-		//     own source version; this (possibly userspace) package is skipped
-		//     so it cannot mask the image or report a wrong version. The running
-		//     kernel's own image stays on the running-kernel path below.
+		//     attach to that image; this (possibly userspace) package is skipped
+		//     here. If that image is the running kernel its CVEs are assessed on
+		//     the running-kernel path below; if it is another installed image it
+		//     is not scored at all, only listed informationally by the
+		//     image-driven pass (maintainer decision F7). Either way the
+		//     userspace leftover cannot mask the image or report a wrong version.
 		//   - No such image, same variant as the running kernel: a superseded
 		//     leftover whose CVEs still apply to the running kernel; route them
 		//     into the running-kernel component, assessed against the running
@@ -131,12 +132,12 @@ func Correlate(inv inventory.Inventory, feeds FeedSet) Result {
 				}
 				continue
 			case hasInstalledKernelImageABI(inv, variant, abi):
-				// Other installed images are assessed by the image-driven pass
-				// at the image's own version. The running kernel's own leftover
-				// is skipped here so a fixed userspace version at the same ABI
-				// cannot mask the running image; its alias-keyed advisories are
-				// fed into the running-kernel component below, assessed at the
-				// running image's version.
+				// An installed image backs this ABI, so this (possibly userspace)
+				// package is skipped here. The running kernel's own leftover has
+				// its alias-keyed advisories fed into the running-kernel component
+				// below, assessed at the running image's version; any other image
+				// is handled (informational only) by the image-driven pass. Either
+				// way a fixed userspace version at the same ABI cannot mask it.
 				continue
 			case kernelKnown && variant == runningVariant:
 				byCVE, order := candidatesForPackage(sv.pkg, kernelVer, advisories)
@@ -167,22 +168,28 @@ func Correlate(inv inventory.Inventory, feeds FeedSet) Result {
 		}
 	}
 
-	// Installed kernel images drive their own assessment. A kernel CVE is real
-	// only against a bootable image, and the advisory can be keyed under any of
-	// the variant's source aliases (linux, linux-signed, linux-meta and the
-	// hwe/flavor equivalents), which need not be installed as a userspace
-	// package or share the image's own source name. Each non-running image is
-	// assessed at its own source package and version, so a fixed userspace
-	// package at the same ABI cannot mask a vulnerable image and a signed image
-	// with no matching userspace package is still assessed. The running kernel's
-	// image is fed into the running-kernel component so alias-keyed advisories
-	// are not missed when the only installed package is the signed running image.
+	// Installed kernel images. Only the running kernel image is scored
+	// (maintainer decision F7, docs/scoring.md §Running kernel is the only
+	// scored kernel image): a kernel CVE is real only against a bootable image,
+	// and the advisory can be keyed under any of the variant's source aliases
+	// (linux, linux-signed, linux-meta and the hwe/flavor equivalents), so the
+	// running image's alias-keyed advisories are fed into the running-kernel
+	// component here when they were not already walked in the package loop (e.g.
+	// when the only installed package is the signed running image).
+	//
+	// Every other installed image is recorded as informational only — no
+	// exposure finding, no score weight — so a non-running fallback kernel left
+	// on the host neither inflates the score nor duplicates the running image's
+	// rows. When the running kernel is unresolved (kernelKnown is false) no image
+	// is identified as running, so all images are listed informationally while
+	// the running kernel's own risk stays visible as a separate UNKNOWN finding
+	// (kernelFindings); the fail-closed reading is never dropped.
 	for _, img := range distinctInstalledKernelImages(inv) {
-		advisories := advisoriesForKernelImage(img, inv, feeds)
-		if len(advisories) == 0 {
-			continue
-		}
 		if kernelKnown && img.variant == runningVariant && img.abi == runningABI {
+			advisories := advisoriesForKernelImage(img, inv, feeds)
+			if len(advisories) == 0 {
+				continue
+			}
 			// The running image itself is already walked in the package loop.
 			// Other aliases (e.g. linux-hwe-* when only linux-signed-hwe-* is
 			// installed, or when that alias exists only as skipped userspace)
@@ -207,9 +214,13 @@ func Correlate(inv inventory.Inventory, feeds FeedSet) Result {
 			}
 			continue
 		}
-		byCVE, order := candidatesForPackage(img.source, img.version, advisories)
-		for _, cve := range order {
-			res.Findings = append(res.Findings, mergeCandidates(cve, img.source, img.version, byCVE[cve], feeds))
+		// Non-running installed kernel image: informational only, never scored.
+		for _, bin := range kernelImageBinaries(img, inv) {
+			res.NonRunningKernelImages = append(res.NonRunningKernelImages, NonRunningKernelImage{
+				BinaryPackage: bin,
+				SourcePackage: img.source,
+				SourceVersion: img.version,
+			})
 		}
 	}
 

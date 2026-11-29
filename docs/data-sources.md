@@ -59,7 +59,7 @@ QUESTION** — unresolved.
 
 | Field | Value |
 |---|---|
-| URL | `https://ubuntu.com/security/cves.json` (list, supports `?package=`, `?status=`, `?priority=`, `?limit=`, `?offset=`) and `https://ubuntu.com/security/cves/<CVE-ID>.json` (detail). **Required**: paginate the list endpoint via `?limit=`/`?offset=` until a page returns fewer rows than the limit — a single unpaginated page must not be assumed to be the full candidate set for a package. |
+| URL | `https://ubuntu.com/security/cves.json` (list, supports `?package=`, `?status=`, `?priority=`, `?limit=`, `?offset=`) and `https://ubuntu.com/security/cves/<CVE-ID>.json` (detail). **Required**: paginate the list endpoint via `?limit=`/`?offset=` until a page returns fewer rows than the limit — a single unpaginated page must not be assumed to be the full candidate set for a package. **`?limit=` is capped at 20**: a larger value is rejected with HTTP 422 (`{"errors":"{'query': {'limit': ['Must be greater than or equal to 1 and less than or equal to 20.']}}","message":"Invalid payload"}`), so HFAI pages at `limit=20` (`defaultTrackerLimit`). The cross-check also **excludes kernel source packages** (`linux`, `linux-signed*`, `linux-meta*`, `linux-hwe-*`, cloud/hardware flavours) — thousands of CVEs each, one detail request per CVE, and already covered by OSV/OVAL. A per-package failure (422, other non-2xx, transport error, or unparsable body) is recorded as an advisory-only coverage gap and falls back to OSV/OVAL; it never aborts the scan. |
 | Format | JSON |
 | Size | List: ~7.7 KB for 2 records (`?limit=2`); detail: 2–9 KB per CVE observed |
 | Auth | None |

@@ -225,7 +225,7 @@ func scan(stdout, stderr io.Writer, recent time.Duration, recentLabel string, tr
 		return code
 	}
 	opts := render.Options{Color: useColor(), Width: terminalWidth(), Recent: recent, RecentLabel: recentLabel, Now: now()}
-	if err := render.Summary(stdout, result, res.Findings, opts); err != nil {
+	if err := render.Summary(stdout, result, res.Findings, res.NonRunningKernelImages, opts); err != nil {
 		fmt.Fprintf(stderr, "write summary: %v\n", err)
 		return 4
 	}

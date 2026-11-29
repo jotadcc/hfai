@@ -182,15 +182,25 @@ type FeedFreshness struct {
     Stale     bool
 }
 
-// CoverageGap records a primary feed (OSV/OVAL) that could not be checked
-// for one or more packages, so those packages' exposure is unassessed —
-// not merely a Finding marked UNKNOWN, since no Finding may have been
-// produced at all for CVEs that feed would have surfaced.
+// CoverageGap records a feed that could not be checked for one or more
+// packages. For a primary feed (OSV/OVAL) those packages' exposure is
+// unassessed — not merely a Finding marked UNKNOWN, since no Finding may
+// have been produced at all for CVEs that feed would have surfaced — so the
+// gap is blocking and leaves the scan unavailable. For an advisory-only
+// source (the opt-in CVE Tracker cross-check) the gap is surfaced for
+// transparency but never blocks: Advisory is true.
 type CoverageGap struct {
-    Source string // "osv" | "oval"
-    Reason string // e.g. "unavailable, no usable cache"
+    Source   string // "osv" | "oval" | "cve-tracker" | "inventory"
+    Reason   string // e.g. "unavailable, no usable cache"
+    Advisory bool   // optional-source gap: visible, but never makes the scan unavailable
 }
 ```
+
+A blocking gap (any primary-feed or inventory gap, `Advisory:false`) sets
+`Assessable=false` and renders under **Could not assess**. An advisory-only
+gap (`Advisory:true`, currently only the CVE Tracker cross-check) leaves the
+score intact and renders under **Data quality** instead; duplicate lines are
+collapsed. `HasBlockingGap` is the predicate the engine and scorer share.
 
 ### Issue #7 label mapping (AFFECTED/FIXED/NOT_AFFECTED/UNKNOWN)
 
@@ -241,8 +251,53 @@ advisory, so:
   `needed` resolves to `VULNERABLE_NO_FIX` exactly as before — behaviour is
   unchanged unless the flag is explicitly passed.
 
+When enabled, the cross-check is scoped and fail-soft. It skips kernel
+source packages (`correlate.IsKernelSourcePackage`: `linux`,
+`linux-signed*`, `linux-meta*`, `linux-hwe-*`, the cloud/hardware flavours;
+not `linux-firmware`), which carry thousands of CVEs — one detail request
+each — and whose exposure OSV/OVAL already establish. The `cves.json` list
+endpoint rejects a page larger than 20 (HTTP 422), so `listPackageCVEs`
+paginates at that maximum until a short page. A failure for one package
+(transport error, non-2xx including 422, or an unparsable response) records
+an advisory-only `CoverageGap{Source: "cve-tracker"}` and falls back to
+OSV/OVAL; it never aborts the scan or makes it unavailable.
+
 `ignored` is still never treated as `NOT_EXPOSED`; both `IGNORED_NO_FIX` and
 `VULNERABLE_NO_FIX` are AFFECTED and score identically (§Scoring step 2).
+
+### Running kernel is the only scored kernel image
+
+A kernel CVE is only real against a kernel image that can actually boot, and a
+host typically keeps several installed at once (the running one, a fallback, the
+freshly installed one awaiting a reboot). Scoring every installed image against
+its own version double-counts the host's kernel risk: a fallback image left on
+disk contributes its own no-fix findings (which duplicate the running image's
+rows at a different version) and its own fix-available findings for CVEs the
+running kernel has already moved past. On the F7 beta host (running
+`6.8.0-151-generic-64k`, with a `6.8.0-147-generic` fallback still installed)
+the fallback alone produced thousands of such findings.
+
+So `internal/correlate` scores **only the running kernel image** (maintainer
+decision F7). Its exposure findings are produced on the running-kernel path
+(the package loop plus `advisoriesForKernelImage` for alias-keyed advisories),
+with the existing variant/ABI resolution, source-alias handling
+(`linux`/`linux-signed`/`linux-meta` and the hwe/flavor equivalents) and
+reboot-required logic unchanged. Every other installed kernel image is recorded
+as informational only in `Result.NonRunningKernelImages` (`BinaryPackage`,
+`SourcePackage`, `SourceVersion`) — it produces no `Finding`, carries no
+exposure state and no score weight, and is shown in the terminal output as a
+short "Other installed kernel images (not scored)" line. It is **never** written
+to the share card, which carries no host inventory data at all.
+
+This stays **fail-closed** (§UNKNOWN and error handling): if the running kernel
+cannot be resolved to a scorable image — its source package/version is missing,
+or neither the uname nor that version yields a parseable ABI to identify the
+image among those installed — the running kernel still emits its single
+`UNKNOWN` finding so its risk stays visible, and the installed images (none of
+which can be confirmed as the running one) remain informational rather than
+being scored against a guess. Dropping the non-running images is a transparency
+choice, never a risk reduction: the running kernel's own exposure is always
+either scored or `UNKNOWN`.
 
 ## Offline cache: refresh and staleness
 

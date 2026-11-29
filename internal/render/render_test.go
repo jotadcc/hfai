@@ -58,7 +58,7 @@ func sample() ([]correlate.Finding, score.Result) {
 func render(t *testing.T, res score.Result, fs []correlate.Finding, o Options) string {
 	t.Helper()
 	var b bytes.Buffer
-	if err := Summary(&b, res, fs, o); err != nil {
+	if err := Summary(&b, res, fs, nil, o); err != nil {
 		t.Fatal(err)
 	}
 	return b.String()
@@ -260,6 +260,55 @@ func TestRecentDateSelection(t *testing.T) {
 				t.Fatalf("unexpected list: %s", list)
 			}
 		})
+	}
+}
+
+func renderWithKernels(t *testing.T, res score.Result, fs []correlate.Finding, imgs []correlate.NonRunningKernelImage, o Options) string {
+	t.Helper()
+	var b bytes.Buffer
+	if err := Summary(&b, res, fs, imgs, o); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+// Non-running kernel images are shown as an informational line only: no score,
+// no exposure, and collapsed to a count when there are many.
+func TestOtherInstalledKernelImages(t *testing.T) {
+	fs, res := sample()
+
+	// None: no section at all.
+	if out := renderWithKernels(t, res, fs, nil, Options{Width: 80, Now: now}); strings.Contains(out, "Other installed kernel images") {
+		t.Fatalf("empty list must not print the section:\n%s", out)
+	}
+
+	// A single non-running image is named, under its source package/version.
+	one := []correlate.NonRunningKernelImage{{BinaryPackage: "linux-image-6.8.0-147-generic", SourcePackage: "linux-signed", SourceVersion: "6.8.0-147.147"}}
+	out := renderWithKernels(t, res, fs, one, Options{Width: 80, Now: now})
+	for _, want := range []string{"Other installed kernel images (not scored)", "linux-image-6.8.0-147-generic", "source linux-signed 6.8.0-147.147", "only the running kernel image is scored"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q:\n%s", want, out)
+		}
+	}
+
+	// Many images collapse after a few lines.
+	var many []correlate.NonRunningKernelImage
+	for i := 0; i < 6; i++ {
+		many = append(many, correlate.NonRunningKernelImage{BinaryPackage: fmt.Sprintf("linux-image-6.8.0-%d-generic", 140+i), SourcePackage: "linux-signed", SourceVersion: fmt.Sprintf("6.8.0-%d.%d", 140+i, 140+i)})
+	}
+	out = renderWithKernels(t, res, fs, many, Options{Width: 80, Now: now})
+	if !strings.Contains(out, "... and 3 more") {
+		t.Errorf("many images should collapse to a count:\n%s", out)
+	}
+	// The line is informational: it carries no exposure/score vocabulary.
+	section := out[strings.Index(out, "Other installed kernel images"):]
+	if i := strings.Index(section, "Why this score"); i >= 0 {
+		section = section[:i]
+	}
+	for _, bad := range []string{"VULNERABLE", "/ 100", "pts"} {
+		if strings.Contains(section, bad) {
+			t.Errorf("informational section leaked scoring vocabulary %q:\n%s", bad, section)
+		}
 	}
 }
 

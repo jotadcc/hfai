@@ -102,16 +102,20 @@ func TestOVALUnprojectableTrueDefinitionLeavesGap(t *testing.T) {
 	}
 }
 
-// Another kernel variant that shares the running ABI is not merged into the
-// running kernel component.
+// Another kernel variant that shares the running ABI is neither merged into the
+// running kernel component nor scored on its own: as a non-running installed
+// image it is informational only (maintainer decision F7, docs/scoring.md
+// §Running kernel is the only scored kernel image), while the running kernel's
+// own finding is unaffected.
 func TestKernelVariantSharingABIIsNotMerged(t *testing.T) {
 	const ver = "6.8.0-147.147"
 	pkgs := []dpkg.ResolvedPackage{
 		{BinaryPackage: "linux-image-6.8.0-147-generic", BinaryVersion: ver, SourcePackage: "linux-signed", SourceVersion: ver},
 		{BinaryPackage: "linux-headers-6.8.0-147", BinaryVersion: ver, SourcePackage: "linux", SourceVersion: ver},
 		// A distinct lowlatency kernel image installed alongside the running
-		// generic kernel: it shares the ABI but is a different variant, so it is
-		// assessed on its own and must not merge into the running kernel.
+		// generic kernel: it shares the ABI but is a different variant. It must
+		// not merge into the running kernel, and as a non-running image it is not
+		// scored — only listed informationally.
 		{BinaryPackage: "linux-image-6.8.0-147-lowlatency", BinaryVersion: ver, SourcePackage: "linux-lowlatency", SourceVersion: ver},
 	}
 	inv := inventory.Inventory{Release: system.OSRelease{VersionCodename: "noble"}, Arch: "amd64", Packages: pkgs, Kernel: dpkg.ResolveKernel("6.8.0-147-generic", pkgs)}
@@ -124,8 +128,14 @@ func TestKernelVariantSharingABIIsNotMerged(t *testing.T) {
 	if running.Exposure != VulnerableFixAvailable {
 		t.Errorf("running kernel exposure = %s, want VULNERABLE_FIX_AVAILABLE (lowlatency must not merge in)", running.Exposure)
 	}
-	if ll := findingFor(t, res, "CVE-SYNTHETIC-0202", "linux-lowlatency", ver); ll.Exposure != VulnerableNoFix {
-		t.Errorf("lowlatency exposure = %s, want VULNERABLE_NO_FIX", ll.Exposure)
+	// The lowlatency image is not scored at its own version; it is informational.
+	for _, f := range res.Findings {
+		if f.SourcePackage == "linux-lowlatency" {
+			t.Errorf("non-running lowlatency image must not be scored, got %+v", f)
+		}
+	}
+	if !hasNonRunningImage(res, "linux-image-6.8.0-147-lowlatency", ver) {
+		t.Errorf("non-running lowlatency image must be listed informationally: %+v", res.NonRunningKernelImages)
 	}
 }
 

@@ -102,13 +102,50 @@ type FeedFreshness struct {
 	Stale     bool
 }
 
-// CoverageGap records a primary feed (OSV/OVAL) that could not be checked
-// for one or more packages, so those packages' exposure is unassessed — not
-// merely a Finding marked UNKNOWN, since no Finding may have been produced
-// at all for CVEs that feed would have surfaced.
+// CoverageGap records a feed that could not be checked for one or more
+// packages. For a primary feed (OSV/OVAL) those packages' exposure is
+// unassessed — not merely a Finding marked UNKNOWN, since no Finding may have
+// been produced at all for CVEs that feed would have surfaced — so the gap is
+// blocking and leaves the scan unavailable. For an advisory-only source (see
+// Advisory) the gap is surfaced for transparency but does not block.
 type CoverageGap struct {
-	Source string // "osv" | "oval" | "inventory" | "release"
+	Source string // "osv" | "oval" | "cve-tracker" | "inventory" | "release"
 	Reason string // e.g. "unavailable, no usable cache"
+	// Advisory marks a gap in an optional, non-exposure source — currently the
+	// opt-in CVE Tracker cross-check. Such a source can only ever add status
+	// nuance on top of OSV/OVAL, never establish exposure, so its failure must
+	// stay fail-soft: it is shown as a data-quality note but never makes the
+	// assessment unavailable (exit 3) and never drops the OSV/OVAL score. A
+	// blocking (primary-feed or inventory) gap leaves this false.
+	Advisory bool
+}
+
+// Blocking reports whether a gap makes the assessment unavailable. An
+// advisory-only gap (an optional cross-check source) does not.
+func (g CoverageGap) Blocking() bool { return !g.Advisory }
+
+// HasBlockingGap reports whether any gap in gaps is blocking (i.e. not
+// advisory-only), so an advisory-only cross-check failure never flips a
+// scan to unavailable on its own.
+func HasBlockingGap(gaps []CoverageGap) bool {
+	for _, g := range gaps {
+		if g.Blocking() {
+			return true
+		}
+	}
+	return false
+}
+
+// NonRunningKernelImage is an installed bootable kernel image that is not the
+// running kernel. Per the maintainer decision (docs/scoring.md §Running kernel
+// is the only scored kernel image) only the running kernel image is scored, so
+// these images produce no exposure findings and carry no score weight. They are
+// recorded for transparency only — an informational list, never a Finding — and
+// are never written to the share card, which carries no host inventory data.
+type NonRunningKernelImage struct {
+	BinaryPackage string
+	SourcePackage string
+	SourceVersion string
 }
 
 // Result is the full output of Correlate. A caller can never present it as
@@ -117,6 +154,10 @@ type Result struct {
 	Findings  []Finding
 	Coverage  []CoverageGap
 	Freshness []FeedFreshness
+	// NonRunningKernelImages lists installed kernel images other than the
+	// running one. They are informational only: no exposure, no score weight.
+	// See NonRunningKernelImage and docs/scoring.md.
+	NonRunningKernelImages []NonRunningKernelImage
 	// Assessable is false when no primary feed produced usable data at all
 	// (total outage): the scan "could not assess" and must never read clean.
 	Assessable bool
