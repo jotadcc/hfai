@@ -61,6 +61,10 @@ func TestMergeRunningKernelComponent(t *testing.T) {
 		advisories   map[string][]Advisory
 		wants        []kcWant
 		wantCVECount map[string]int // findings per CVE across the whole result
+		// nonRunningBins lists binary image names that must appear in
+		// Result.NonRunningKernelImages (installed images other than the running
+		// one, informational only — maintainer decision F7).
+		nonRunningBins []string
 	}{
 		{
 			name:    "osv linux and oval linux-signed same CVE merge into one",
@@ -106,7 +110,7 @@ func TestMergeRunningKernelComponent(t *testing.T) {
 			wantCVECount: map[string]int{"CVE-SYNTHETIC-0003": 1},
 		},
 		{
-			name:    "different ABI is not merged into the running kernel",
+			name:    "different ABI is not merged and the non-running image is not scored",
 			running: "6.8.0-147-generic",
 			pkgs: append(kernelPkgs(),
 				// A second kernel image for a newer ABI installed alongside the
@@ -119,25 +123,25 @@ func TestMergeRunningKernelComponent(t *testing.T) {
 			},
 			wants: []kcWant{
 				// The running-ABI "linux" (headers) finding merges into the booted
-				// image's source; the non-running 6.8.0-150 image stays its own
-				// finding, assessed at its own version. That image is assessed
-				// across its variant's aliases, so the "linux-signed" OVAL reading
-				// (clean at 6.8.0-150) is considered too, but the conservative
-				// "linux" OSV reading still wins.
+				// image's source and is scored. The non-running 6.8.0-150 image is
+				// not scored at all (maintainer decision F7, docs/scoring.md
+				// §Running kernel is the only scored kernel image): no finding at its
+				// own version, only an informational listing.
 				{cve: "CVE-SYNTHETIC-0004", pkg: "linux-signed", ver: runningVer, exposure: VulnerableFixAvailable, source: "osv+oval"},
-				{cve: "CVE-SYNTHETIC-0004", pkg: "linux", ver: "6.8.0-150.150", exposure: VulnerableFixAvailable, source: "osv+oval"},
+				{cve: "CVE-SYNTHETIC-0004", pkg: "linux", ver: "6.8.0-150.150", absent: true},
 			},
-			wantCVECount: map[string]int{"CVE-SYNTHETIC-0004": 2},
+			wantCVECount:   map[string]int{"CVE-SYNTHETIC-0004": 1},
+			nonRunningBins: []string{"linux-image-6.8.0-150-generic"},
 		},
 		{
-			name: "unparsable running ABI: running-kernel merge fails closed, image assessed on its own",
+			name: "unparsable running ABI: fail closed to UNKNOWN, image informational",
 			// SYNTHETIC: neither the uname nor the resolved source version carry a
-			// parseable ABI, so the running-kernel component merge must not run
-			// (fail closed). The one genuinely installed image is still assessed
-			// on its own, across its variant's aliases, so the linux (OSV) and
-			// linux-signed (OVAL) readings for that concrete image resolve to a
-			// single finding keyed under the image's source rather than being
-			// merged into a running-kernel identity.
+			// parseable ABI, so the running kernel image cannot be identified among
+			// the installed images. Per AGENTS.md the running kernel fails closed to
+			// a single UNKNOWN finding (never silently clean or scored against a
+			// guess), and the installed image — which cannot be confirmed as the
+			// running one — is listed informationally, not scored. So CVE-SYNTHETIC-0005
+			// produces no scored row.
 			override: &system.KernelInfo{
 				Running:               "nonversion",
 				ResolvedSourcePackage: "linux-signed",
@@ -149,9 +153,12 @@ func TestMergeRunningKernelComponent(t *testing.T) {
 				"linux-signed": {{CVE: "CVE-SYNTHETIC-0005", SourcePackage: "linux-signed", Status: "released", FixedVersion: "6.8.0-149.149", Source: "oval"}},
 			},
 			wants: []kcWant{
-				{cve: "CVE-SYNTHETIC-0005", pkg: "linux-signed", ver: runningVer, exposure: VulnerableFixAvailable, source: "osv+oval"},
+				{cve: "CVE-SYNTHETIC-0005", pkg: "linux-signed", ver: runningVer, absent: true},
+				// The fail-closed UNKNOWN finding for the running kernel (CVE "").
+				{cve: "", pkg: "linux-signed", ver: "nonversion", exposure: Unknown, source: "system"},
 			},
-			wantCVECount: map[string]int{"CVE-SYNTHETIC-0005": 1},
+			wantCVECount:   map[string]int{"CVE-SYNTHETIC-0005": 0},
+			nonRunningBins: []string{"linux-image-6.8.0-147-generic"},
 		},
 		{
 			name:    "linux-base and linux-firmware stay separate components",
@@ -188,6 +195,19 @@ func TestMergeRunningKernelComponent(t *testing.T) {
 				}
 				if got != n {
 					t.Errorf("CVE %s: got %d findings, want %d: %+v", cve, got, n, res.Findings)
+				}
+			}
+
+			for _, bin := range tc.nonRunningBins {
+				found := false
+				for _, img := range res.NonRunningKernelImages {
+					if img.BinaryPackage == bin {
+						found = true
+						break
+					}
+				}
+				if !found {
+					t.Errorf("non-running image %q must be listed informationally: %+v", bin, res.NonRunningKernelImages)
 				}
 			}
 

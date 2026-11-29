@@ -1,6 +1,4 @@
-<p align="center">
-  <img src="assets/banner.png" alt="How F#cked Am I? (hfai): know how exposed you are to known CVEs" width="100%">
-</p>
+<p align="center"><img src="docs/assets/hero.png" alt="hfai: how fragile am i? — CVE exposure score for ubuntu and debian" width="100%"></p>
 
 <p align="center">
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
@@ -13,7 +11,7 @@
 <h3 align="center">One command. One honest number. Zero denial.</h3>
 
 <p align="center">
-  <b>HFAI</b> (<i>How F#cked Am I?</i>) is an open-source CLI that tells you how exposed your Ubuntu machine is to known CVEs, using the vendor's own data instead of guesswork.
+  <b>HFAI</b> (<i>How Fragile Am I?</i>) is an open-source CLI that tells you how exposed your Ubuntu machine is to known CVEs, using the vendor's own data instead of guesswork.
 </p>
 
 > [!IMPORTANT]
@@ -208,6 +206,7 @@ At a high level:
 2. Each finding keeps its **exact state** (`VULNERABLE_FIX_AVAILABLE`, `VULNERABLE_NO_FIX`, `VULNERABLE_DEFERRED`, `IGNORED_NO_FIX`, `PENDING`, `UNKNOWN`, ...). Uncertain states are never turned into "clean".
 3. Every finding gets base points from Canonical's priority (falling back to a CVSS base score when a feed carries one but no priority — see [Data sources and their limits](#data-sources-and-their-limits) for where CVSS does and doesn't come from today), then modifiers: known-exploited (CISA KEV) doubles it, a gated or unverified remediation path adds a little, and the absence of any fix at all discounts it — ease of fixing never discounts risk, only its absence does.
 4. Findings are capped per-finding, then combined across packages with diminishing returns (so one outdated kernel with thousands of CVEs doesn't dominate the score on its own).
+   - Only the **running kernel image** is scored. A host often keeps older fallback kernels installed; scoring those too would double-count kernel risk the machine isn't actually running. Other installed kernel images are listed for information only ("Other installed kernel images (not scored)") and carry no points. If the running kernel can't be resolved, it still shows up as `UNKNOWN` (never silently clean).
 5. A **known-exploited, still-exposed** CVE (CISA KEV) always floors the score at 85+ (`CRITICAL`), regardless of what the rest of the math says.
 6. The result is a **0–100 score** and a level: 0–24 `LOW`, 25–49 `MODERATE`, 50–79 `HIGH`, 80–100 `CRITICAL` — always shown with a **Confidence** (`HIGH`/`MEDIUM`/`LOW`) reflecting how much of the scan resolved to a definite state and how fresh the feed data is.
 
@@ -252,6 +251,16 @@ already reports as `needed`, never as a dependency of the scan.
   and the KEV floor still applies to it — `ignored` is never "clean".
 - **Off (default):** the tracker is never consulted; the same CVE stays
   `VULNERABLE_NO_FIX`, which scores identically.
+- **Scope:** the cross-check skips kernel source packages (`linux`,
+  `linux-signed*`, `linux-meta*`, `linux-hwe-*`, the cloud/hardware
+  flavours) — they carry thousands of CVEs, one detail request each, and
+  the running kernel's exposure is already established by OSV/OVAL.
+- **Fail-soft and visible:** the tracker endpoint rejects a page larger
+  than 20 CVEs, so HFAI paginates at that maximum. If a package's
+  cross-check fails anyway (HTTP error, unparsable response, or network
+  failure), the scan still scores from OSV/OVAL and the skipped
+  cross-check is shown under **Data quality**, never silently dropped. It
+  does not make the assessment unavailable.
 - `hfai share` does not pass this flag: a share-triggered re-scan never
   enables the cross-check.
 
@@ -272,7 +281,7 @@ policy.
   flag is off by default.
 - **The share card is safe to post.** `hfai share` writes a vertical
   1080×1350 PNG, charcoal background, titled "My score", with the header
-  `hfai_` / "HOW F#CKED AM I?" / "CVE SECURITY CHECK". It may only ever
+  `hfai_` / "HOW FRAGILE AM I?" / "CVE SECURITY CHECK". It may only ever
   contain: the numeric score and level, the verdict line, aggregate
   finding counts by severity tier, the HFAI version, a generation
   timestamp, the confidence/freshness flag, and (for example data only) an

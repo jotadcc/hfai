@@ -195,6 +195,34 @@ func (r Request) name() string {
 
 var errCorrupt = errors.New("cached blob failed validation")
 
+// StatusError reports a non-success HTTP status returned by a feed endpoint.
+// It is returned (wrapped) by Fetch so callers can classify an outage by its
+// HTTP status — e.g. the CVE Tracker cross-check turning a 422/500 into a
+// visible, fail-soft coverage gap — without string-matching the message.
+type StatusError struct {
+	Source string
+	Status int
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("cache: %q returned HTTP %d", e.Source, e.Status)
+}
+
+// ValidationError reports that a fetched 200 response did not parse as the
+// expected feed document (the Request.Validate hook failed). It is returned
+// (wrapped) by Fetch so callers can tell an invalid/unparsable response apart
+// from a transport failure or an HTTP-status outage.
+type ValidationError struct {
+	Source string
+	Err    error
+}
+
+func (e *ValidationError) Error() string {
+	return fmt.Sprintf("cache: fetched blob for %q failed validation: %v", e.Source, e.Err)
+}
+
+func (e *ValidationError) Unwrap() error { return e.Err }
+
 // Fetch returns the blob for r, refreshing it over the network when possible
 // and otherwise serving cached data per the corruption/staleness rules in
 // docs/architecture.md §Offline cache.
@@ -226,7 +254,7 @@ func (c *Cache) Fetch(ctx context.Context, r Request) (Result, error) {
 		if verr := validate(r, body); verr != nil {
 			// Fetched a usable-looking response that does not parse; do not
 			// overwrite good cache — fall through to the cache/LKG fallback.
-			err = fmt.Errorf("cache: fetched blob for %q failed validation: %w", r.Source, verr)
+			err = &ValidationError{Source: r.Source, Err: verr}
 			break
 		}
 		// Promote the previous good blob to last-known-good before overwriting.
@@ -362,10 +390,10 @@ func (c *Cache) doRequest(ctx context.Context, r Request, existing *meta) (*http
 		case status == http.StatusNotModified, status == http.StatusOK:
 			return resp, body, status, nil
 		case status >= 500 || status == http.StatusTooManyRequests:
-			lastErr = fmt.Errorf("cache: %q returned HTTP %d", r.Source, status)
+			lastErr = &StatusError{Source: r.Source, Status: status}
 			continue // retryable
 		default:
-			return resp, body, status, fmt.Errorf("cache: %q returned HTTP %d", r.Source, status)
+			return resp, body, status, &StatusError{Source: r.Source, Status: status}
 		}
 	}
 	if lastErr == nil {

@@ -2,6 +2,7 @@ package feeds
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jotadcc/hfai/internal/cache"
@@ -42,8 +43,11 @@ type BuildOptions struct {
 
 // BuildFeedSet fetches the configured feeds and assembles a correlate.FeedSet.
 // Primary-feed outages are recorded as SourceStatus{Available:false} so the
-// engine records a CoverageGap; enrichment and cross-check failures are
-// swallowed (fail-soft) so one flaky source never aborts the scan.
+// engine records a blocking CoverageGap. Enrichment failures (KEV, NVD,
+// Launchpad) are swallowed (fail-soft). A CVE Tracker cross-check failure is
+// fail-soft too — it never aborts the scan — but is recorded as an
+// advisory-only CoverageGap so the skipped cross-check is visible rather than
+// silent.
 func (c *Client) BuildFeedSet(ctx context.Context, opts BuildOptions) correlate.FeedSet {
 	fs := correlate.FeedSet{
 		Advisories:  map[string][]correlate.Advisory{},
@@ -112,12 +116,26 @@ func (c *Client) BuildFeedSet(ctx context.Context, opts BuildOptions) correlate.
 			ovalNeeded = fs.OVALModel.NeededSourcePackages(opts.Inventory)
 		}
 		for _, pkg := range opts.Packages {
+			// Kernel source packages carry thousands of CVEs, each needing its
+			// own detail request, and the running kernel's exposure is already
+			// established by OSV/OVAL. They are out of the cross-check scope.
+			if correlate.IsKernelSourcePackage(pkg) {
+				continue
+			}
 			if !hasNeededAdvisory(fs.Advisories[pkg]) && !ovalNeeded[pkg] {
 				continue
 			}
 			adv, err := c.CrossCheckTracker(ctx, pkg, opts.Codename)
 			if err != nil {
-				continue // fall back to OSV/OVAL; never block
+				// Fail-soft: fall back to OSV/OVAL and never block the scan, but
+				// record a visible (advisory-only) coverage gap so the skipped
+				// cross-check is not swallowed silently.
+				fs.Coverage = append(fs.Coverage, correlate.CoverageGap{
+					Source:   "cve-tracker",
+					Reason:   trackerGapReason(pkg, err),
+					Advisory: true,
+				})
+				continue
 			}
 			if len(adv) > 0 {
 				fs.Advisories[pkg] = append(fs.Advisories[pkg], adv...)
@@ -173,6 +191,25 @@ func hasNeededAdvisory(adv []correlate.Advisory) bool {
 		}
 	}
 	return false
+}
+
+// trackerGapReason builds a concise reason for a failed CVE Tracker
+// cross-check of one source package: the package name plus the HTTP status
+// when the endpoint answered with one (e.g. 422 or 500), the package name
+// plus "invalid response" when a 200 body did not parse, and otherwise
+// "request failed" for a transport error. The Source ("cve-tracker") is added
+// by the renderer, so the reason itself stays short.
+func trackerGapReason(pkg string, err error) string {
+	var se *cache.StatusError
+	var ve *cache.ValidationError
+	switch {
+	case errors.As(err, &se):
+		return fmt.Sprintf("%s: HTTP %d", pkg, se.Status)
+	case errors.As(err, &ve):
+		return fmt.Sprintf("%s: invalid response", pkg)
+	default:
+		return fmt.Sprintf("%s: request failed", pkg)
+	}
 }
 
 func mergeAdvisories(dst, src map[string][]correlate.Advisory) {

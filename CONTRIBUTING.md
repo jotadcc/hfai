@@ -125,7 +125,7 @@ goreleaser release --snapshot --clean --skip=publish
 
 No profanity or insults — censored or not (including softened forms) — in
 verdict lines, score output text, tests, fixtures, or share-card images.
-The product name itself is the only place "F#cked" appears; it is never
-reused as a word inside product output. See `docs/scoring.md` §Verdict
-and output language rule, and add denylist checks when touching scoring
-or rendering output strings.
+The product name is "How Fragile Am I?". No profanity or insults appear
+in the name either, and it is never reused as a word inside product
+output. See `docs/scoring.md` §Verdict and output language rule, and add
+denylist checks when touching scoring or rendering output strings.

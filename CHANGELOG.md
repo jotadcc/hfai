@@ -33,6 +33,13 @@ v0.1.0:
   `linux/amd64` and `linux/arm64`, with SHA-256 checksums for every
   release artifact.
 
+### Changed
+
+- The expanded product name is now "How Fragile Am I?". The `hfai`
+  command, Go module, and repository name are unchanged. The share-card
+  header and README banner use the new wording. Policy docs no longer
+  carve out an exception for the name; output stays fully clean.
+
 ### Documentation
 
 - Rewrote `README.md` to describe the CLI as it actually behaves on

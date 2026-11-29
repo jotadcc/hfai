@@ -165,6 +165,33 @@ CRITICAL is intentionally the narrowest band: reaching it should require
 either several real findings compounding (step 4) or the KEV floor (step
 6), not a single moderate CVE.
 
+## Running kernel is the only scored kernel image
+
+A kernel CVE only matters against a kernel image that can boot, and a host
+usually has several installed (the running one, a fallback, one awaiting a
+reboot). Only the **running kernel image** contributes scored findings
+(maintainer decision F7). Scoring every installed image at its own version
+double-counts kernel risk: a non-running fallback adds no-fix findings that
+merely duplicate the running image's rows at a different version, plus
+fix-available findings for CVEs the running kernel has already moved past. On
+the F7 beta host (running `6.8.0-151-generic-64k`, with a `6.8.0-147-generic`
+fallback still installed) the fallback alone produced thousands of such
+findings, inflating the score with risk the host does not actually run.
+
+So kernel CVE findings — with exposure state and score weight — are produced
+only for the running kernel image, with its variant/ABI resolution, source-alias
+handling and reboot-required logic unchanged (`docs/architecture.md` §Running
+kernel is the only scored kernel image). Other installed kernel images are
+listed as information only (`Result.NonRunningKernelImages`): no exposure, no
+points, shown as a short "Other installed kernel images (not scored)" line in
+the terminal and never on the share card.
+
+This remains fail-closed: if the running kernel cannot be resolved to a scorable
+image (unknown uname/ABI), it still emits its single `UNKNOWN` finding
+(§Uncertainty never means clean) so its risk stays visible — HFAI never silently
+scores nothing — while the other installed images stay informational rather than
+being scored against a guess.
+
 ## Uncertainty never means clean
 
 - `UNKNOWN`, `PENDING`, and `IGNORED_NO_FIX` all contribute real,
@@ -286,7 +313,7 @@ hosts land consistently in HIGH or LOW.
 **No profanity or insults, censored or not, in any verdict line, score
 output, test, fixture, or share-card text** — this includes "softened"
 forms like `f#ck`, `sh*t`, or similar, not just unredacted slurs/profanity.
-The product name (`HFAI` / "How F#cked Am I?") stays as the name; it is
+The product name is `HFAI` / "How Fragile Am I?". It is clean, and it is
 never reused as a word inside a verdict or output string. Humor should be
 dry/witty, never mocking the user or any group. Issues #8, #9, and #10
 must each include a test that checks verdict/output strings against a
