@@ -342,13 +342,12 @@ and never changes the exit code — the scan itself still succeeded.
 | 5 | Amazon Linux 2023 | Planned |
 | 6 | Fedora, Arch Linux | Planned |
 
-Ubuntu 25.10, 26.04 and 26.10 are detected and scored against their OVAL
-feed today, but the OSV loader is still hard-coded to 24.04 — OSV coverage
-for the other releases lands with the OSV loader follow-up (#33), so those
-releases are partially implemented until then. Ubuntu 25.10 is also past
-its standard support window, so its scans carry an unsupported-release
-notice and a MODERATE score floor (`docs/scoring.md` §End-of-life
-releases).
+Ubuntu 25.10, 26.04 and 26.10 are detected and their OVAL feeds are
+fetched, but assessments are unavailable (no score or floor) until OSV
+support for these releases lands with the OSV loader follow-up (#33).
+Ubuntu 25.10 is past its standard support window and carries an
+unsupported-release notice. Once OSV support lands, assessable 25.10 scans
+will have a MODERATE score floor (`docs/scoring.md` §End-of-life releases).
 
 Ubuntu releases Canonical no longer publishes usable vendor data for
 (24.10, 25.04 at the time of writing) are rejected with a clear reason

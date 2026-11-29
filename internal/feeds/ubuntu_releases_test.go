@@ -10,7 +10,10 @@ import (
 
 	"github.com/jotadcc/hfai/internal/correlate"
 	"github.com/jotadcc/hfai/internal/distro"
+	"github.com/jotadcc/hfai/internal/dpkg"
 	"github.com/jotadcc/hfai/internal/inventory"
+	"github.com/jotadcc/hfai/internal/score"
+	"github.com/jotadcc/hfai/internal/system"
 )
 
 // TestOVALFixturesParsePerRelease confirms the real questing/resolute/stonking
@@ -50,13 +53,13 @@ func TestOVALFixturesParsePerRelease(t *testing.T) {
 	}
 }
 
-// TestBuildFeedSetEndOfLifeNotice confirms BuildFeedSet marks a release past
+// TestBuildFeedSetEndOfLifeNoticeOffline confirms BuildFeedSet marks a release past
 // standard support (questing, 25.10) end-of-life and attaches a dated notice,
 // rather than recording a blocking "release" coverage gap: an end-of-life
 // release is scanned normally and stays assessable when its primary feeds are
 // available (maintainer decision 2026-11-29). A release still within standard
 // support (noble) is never marked.
-func TestBuildFeedSetEndOfLifeNotice(t *testing.T) {
+func TestBuildFeedSetEndOfLifeNoticeOffline(t *testing.T) {
 	rel, found := distro.Lookup("ubuntu", "25.10", "questing")
 	if !found || rel.EndOfStandardSupport == "" {
 		t.Fatal("registry drift: questing must carry an end-of-standard-support date for this test to mean anything")
@@ -113,4 +116,47 @@ func eolNotice(notices []string) string {
 		}
 	}
 	return ""
+}
+
+// TestEndOfLifeAssessment uses synthetic advisories and available primary feeds
+// to exercise correlation and scoring independently of release-specific loaders.
+func TestEndOfLifeAssessment(t *testing.T) {
+	for _, exposed := range []bool{false, true} {
+		name := "empty"
+		if exposed {
+			name = "exposed"
+		}
+		t.Run(name, func(t *testing.T) {
+			fs := correlate.FeedSet{
+				OSV: correlate.SourceStatus{Available: true}, OVAL: correlate.SourceStatus{Available: true},
+				EndOfLife: true, Notices: []string{"Unsupported release: security support ended on 2026-07-09"},
+			}
+			inv := inventory.Inventory{Kernel: system.KernelInfo{Running: "6.8.0-45-generic", ResolvedSourcePackage: "linux", ResolvedSourceVersion: "6.8.0-45.45"}}
+			if exposed {
+				inv.Packages = []dpkg.ResolvedPackage{{SourcePackage: "example", SourceVersion: "1.0-1"}}
+				fs.Advisories = map[string][]correlate.Advisory{"example": {{CVE: "CVE-SYNTHETIC-0001", SourcePackage: "example", Status: "released", FixedVersion: "2.0-1", Source: "osv", Priority: "low"}}}
+			}
+			res := correlate.Correlate(inv, fs)
+			if !res.Assessable || len(res.Coverage) != 0 || !res.EndOfLife || eolNotice(res.Notices) == "" {
+				t.Fatalf("end-of-life assessment: %+v", res)
+			}
+			if exposed && (len(res.Findings) != 1 || res.Findings[0].Exposure != correlate.VulnerableFixAvailable) {
+				t.Fatalf("exposed finding not retained: %+v", res.Findings)
+			}
+			if !exposed && len(res.Findings) != 0 {
+				t.Fatalf("unexpected findings: %+v", res.Findings)
+			}
+			baseline := res
+			baseline.EndOfLife = false
+			computed := score.Score(baseline).Score
+			got := score.Score(res)
+			want := computed
+			if want < 25 {
+				want = 25
+			}
+			if got.Unavailable || got.Score != want || got.Explain.EOLFloor == nil || got.Explain.EOLFloor.Floor != 25 || eolNotice(got.Notices) == "" {
+				t.Fatalf("score = %+v; computed %d, want %d with floor and notice", got, computed, want)
+			}
+		})
+	}
 }
