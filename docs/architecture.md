@@ -416,6 +416,42 @@ Implemented in `internal/scanstore` and `cmd/hfai`.
 | Cold cache, first run (full OSV tarball ~60MB + OVAL ~12MB compressed per `docs/data-sources.md`) | under 2 minutes |
 | `hfai share` from an existing persisted `Scan` | under 1s (no network) |
 | Peak memory while parsing OVAL | stream-parse; avoid holding the ~265MB decompressed XML in memory at once |
+| Peak RSS for a full scan on a real host | under 1 GB (was ~1.8 GB), so a 2 GB host does not OOM (Issue #33) |
+
+### OSV advisory filtering (Issue #33)
+
+The OSV bulk export carries an advisory for every source package on the
+release — on noble that is ~750k advisories for ~2,800 source packages, ~13 GB
+of decompressed JSON — but a host installs only a few hundred source packages.
+Retaining the whole set put live heap around 475 MB and pushed peak RSS to
+~1.8 GB, which OOM-killed a scan on a 2 GB arm64 host.
+
+`internal/feeds` therefore scopes the retained OSV advisories to the inventory
+during the streaming parse. `BuildFeedSet` passes a `keep` predicate built from
+`correlate.WantedAdvisoryKeys(inv)` into `FetchOSVReportFiltered` /
+`ParseOSVAllReportFiltered`; the predicate admits exactly the keys `Correlate`
+can look up in `FeedSet.Advisories` — every installed source and binary package,
+plus the kernel source aliases (`linux` / `linux-signed` / `linux-meta` and the
+hwe/flavor equivalents) of each installed kernel image and the running kernel's
+variant. An advisory for any other source package is one the engine would never
+read, so dropping it before it is stored cannot change a finding; a scan's
+findings, counts and score are identical to retaining everything. With no
+inventory supplied (`keep == nil`) every advisory is retained, so tests and
+other callers are unaffected.
+
+**Coverage gaps are unchanged by filtering.** Every record is still decoded and
+run through the full parse, so malformed-record and contradictory-identifier
+`CoverageGap`s are recorded exactly as before — a fail-closed primary-feed gap
+still blocks the scan whether or not its package is installed. The `keep`
+predicate governs only which parsed advisories are *stored*, never which gaps
+are reported.
+
+The validate hook the cache runs on every OSV read is now the cheap,
+early-exiting `osvArchiveUsable` streaming check (one usable advisory is
+sufficient) rather than a second full parse, so the archive is decompressed and
+parsed once per scan instead of twice; OVAL's validate hook (`ovalArchiveUsable`)
+is the same cheap check. On the F7 beta inventory this took peak RSS from
+~1.8 GB to ~0.56 GB (live heap ~475 MB → ~215 MB) with byte-identical findings.
 
 ## Security and privacy
 

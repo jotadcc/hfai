@@ -172,6 +172,32 @@ func TestOVALUsableRejectsEmptyDocument(t *testing.T) {
 	}
 }
 
+// TestOVALStreamUsableMatchesOvalUsable: the cheap streaming Validate hook must
+// make the same usable/not-usable decision as the full-parse ovalUsable, so
+// swapping it in does not change which blobs the cache accepts.
+func TestOVALStreamUsableMatchesOvalUsable(t *testing.T) {
+	cases := []struct {
+		doc    string
+		usable bool
+	}{
+		{`<oval_definitions/>`, false},
+		{`<oval_definitions><definitions><definition id="d" class="inventory"/></definitions></oval_definitions>`, false},
+		{`<oval_definitions><definitions><definition id="d" class="vulnerability"/></definitions></oval_definitions>`, true},
+		{`<oval_definitions><definitions><definition id="i" class="inventory"/><definition id="v" class="vulnerability"/></definitions></oval_definitions>`, true},
+	}
+	for _, tc := range cases {
+		m, err := parseOVAL(strings.NewReader(tc.doc), "noble")
+		if err != nil {
+			t.Fatal(err)
+		}
+		full := ovalUsable(m) == nil
+		stream := ovalStreamUsable(strings.NewReader(tc.doc)) == nil
+		if full != tc.usable || stream != tc.usable {
+			t.Errorf("doc %q: want usable=%v, ovalUsable=%v ovalStreamUsable=%v", tc.doc, tc.usable, full, stream)
+		}
+	}
+}
+
 func osvArchive(t *testing.T, files map[string][]byte) []byte {
 	t.Helper()
 	var buf bytes.Buffer

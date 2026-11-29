@@ -3,6 +3,7 @@ package feeds
 import (
 	"compress/bzip2"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"strconv"
@@ -13,6 +14,42 @@ import (
 
 func ParseOVALBzip2(r io.Reader, codename string) (*correlate.OVALModel, error) {
 	return parseOVAL(bzip2.NewReader(r), codename)
+}
+
+// ovalArchiveUsable is a cheap Validate hook for the OVAL feed: it streams the
+// bzip2 XML and returns nil as soon as it sees one vulnerability definition,
+// without building the full model. Like the OSV hook it exists so a fresh
+// download or cached blob is confirmed usable without a second full parse (the
+// cache runs Validate on every read); ovalUsable requires only one vulnerability
+// definition, so the early return is an equivalent usability signal.
+func ovalArchiveUsable(r io.Reader) error {
+	return ovalStreamUsable(bzip2.NewReader(r))
+}
+
+// ovalStreamUsable scans a decompressed OVAL XML stream for the first
+// vulnerability definition. It is split from ovalArchiveUsable so the scan can
+// be tested without a bzip2 writer (the standard library has none).
+func ovalStreamUsable(r io.Reader) error {
+	dec := xml.NewDecoder(r)
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("feeds: read OVAL: %w", err)
+		}
+		se, ok := tok.(xml.StartElement)
+		if !ok || se.Name.Local != "definition" {
+			continue
+		}
+		for _, a := range se.Attr {
+			if a.Name.Local == "class" && a.Value == "vulnerability" {
+				return nil
+			}
+		}
+	}
+	return errors.New("document has no vulnerability definitions")
 }
 
 type ovalNode struct {
