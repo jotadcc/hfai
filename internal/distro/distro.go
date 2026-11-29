@@ -89,6 +89,29 @@ var releases = []Release{
 		OSVEcosystem: "Ubuntu:26.10",
 		OVALFile:     "com.ubuntu.stonking.cve.oval.xml.bz2",
 	},
+	// Debian rows. The feed family is "debian": the provider selected for these
+	// releases reads the Debian security-tracker JSON and the Debian OSV archive
+	// (internal/feeds), not Canonical's OSV/OVAL. OVALFile is deliberately empty:
+	// Debian OVAL is generated from the same tracker data and carries only DSAs
+	// (no DLAs for bullseye), so it adds no independent evidence and is not used
+	// (design §4). OSVEcosystem is the exact "Debian:<major>" string Debian
+	// publishes; there is no Pro/ESM stream.
+	{
+		ID: "debian", VersionID: "11", Codename: "bullseye", Family: "debian",
+		OSVEcosystem: "Debian:11",
+		// Debian LTS for bullseye ended 2026-08-31 (Debian news 20260831). The
+		// tracker JSON has dropped bullseye entirely, so only OSV Debian:11
+		// records remain; every scan carries the end-of-life coverage gap (§6).
+		EndOfStandardSupport: "2026-08-31",
+	},
+	{
+		ID: "debian", VersionID: "12", Codename: "bookworm", Family: "debian",
+		OSVEcosystem: "Debian:12",
+	},
+	{
+		ID: "debian", VersionID: "13", Codename: "trixie", Family: "debian",
+		OSVEcosystem: "Debian:13",
+	},
 }
 
 // All returns every registry row, supported and rejected alike, in registry

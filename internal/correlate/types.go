@@ -76,6 +76,14 @@ type Finding struct {
 	// copied into FixedVersion, which stays a source package version.
 	FixedKernelABI string
 
+	// Informational marks a Debian "unimportant" finding (design §5.3): Debian
+	// classifies these as ineffective or unexploitable in most configurations.
+	// The finding keeps its real exposure state (it is still shown and never
+	// reads as fixed), but internal/score may give it zero weight under the
+	// guarded conditions there. Never set for an Ubuntu finding, so a 24.04
+	// score is unchanged.
+	Informational bool
+
 	// fixUnverifiable marks a finding whose fix evidence cannot be verified:
 	// some reading for the CVE has fix availability that could not be
 	// determined, or its readings carry fixed versions/ABIs that cannot be
@@ -161,4 +169,10 @@ type Result struct {
 	// Assessable is false when no primary feed produced usable data at all
 	// (total outage): the scan "could not assess" and must never read clean.
 	Assessable bool
+	// PrimarySources names the exposure-establishing feeds for this run, so the
+	// scorer surfaces their freshness by name (e.g. "osv"/"oval" for Ubuntu,
+	// "debian-tracker"/"debian-osv" for Debian) instead of assuming Ubuntu's.
+	// Empty means the Ubuntu default ("osv", "oval"), keeping that behaviour
+	// unchanged.
+	PrimarySources []string
 }
