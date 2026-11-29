@@ -47,7 +47,8 @@ func TestEndOfLifeFloor(t *testing.T) {
 	}{
 		{"zero findings -> MODERATE 25", nil, moderateFloor, LevelModerate, true},
 		{"computed LOW -> MODERATE 25", []correlate.Finding{fnd(1, "pkg-1", "low", correlate.VulnerableFixAvailable, correlate.RemediationAvailableAPT)}, moderateFloor, LevelModerate, true},
-		{"computed exactly MODERATE unchanged", []correlate.Finding{fnd(1, "pkg-1", "high", correlate.VulnerableFixAvailable, correlate.RemediationAvailableAPT)}, 35, LevelModerate, false},
+		{"computed exactly 25 unchanged", many(20, false, "low", correlate.VulnerableFixAvailable, correlate.RemediationAvailableAPT), 25, LevelModerate, false},
+		{"computed MODERATE 35 unchanged", []correlate.Finding{fnd(1, "pkg-1", "high", correlate.VulnerableFixAvailable, correlate.RemediationAvailableAPT)}, 35, LevelModerate, false},
 		{"computed HIGH unchanged", highFindings, 60, LevelHigh, false},
 		{"computed CRITICAL unchanged", criticalFindings, 85, LevelCritical, false},
 	}
