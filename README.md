@@ -4,7 +4,7 @@
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
   <img alt="Status: in development" src="https://img.shields.io/badge/status-in%20development-orange">
   <img alt="Pre-release" src="https://img.shields.io/badge/release-pre--release-lightgrey">
-  <img alt="Platform: Ubuntu 24.04 LTS" src="https://img.shields.io/badge/platform-Ubuntu%2024.04%20LTS-E95420">
+  <img alt="Platform: Ubuntu 24.04+" src="https://img.shields.io/badge/platform-Ubuntu%2024.04%2B-E95420">
   <img alt="Language: Go" src="https://img.shields.io/badge/built%20with-Go-00ADD8">
 </p>
 
@@ -44,8 +44,9 @@
 
 ## What it is
 
-HFAI is a single, read-only Go binary for **Ubuntu 24.04 LTS** (amd64 and
-arm64 — see [Limitations](#limitations)). It reads the packages installed
+HFAI is a single, read-only Go binary for **Ubuntu 24.04 and later**
+(amd64 and arm64 — see [Supported distros and roadmap](#supported-distros-and-roadmap)
+and [Limitations](#limitations)). It reads the packages installed
 on the machine, checks them against what Canonical says about each CVE
 for your release, and gives you:
 
@@ -311,10 +312,11 @@ and never changes the exit code — the scan itself still succeeded.
 
 ## Limitations
 
-- **Ubuntu 24.04 LTS (amd64/arm64) only.** Any other distro or
-  architecture fails system detection (exit code 2). An unsupported
-  distribution is reported with a message that only Ubuntu 24.04 LTS is
-  supported; an unsupported architecture is reported by name. See
+- **Supported Ubuntu releases only (amd64/arm64).** Any other distro, an
+  Ubuntu release outside the registry (including end-of-life releases
+  Canonical no longer publishes usable data for), or an unsupported
+  architecture fails system detection (exit code 2) with a message naming
+  every currently supported release. See
   [Supported distros and roadmap](#supported-distros-and-roadmap).
 - **NVD per-CVE enrichment is not wired into the CLI today** (see [Data
   sources](#data-sources-and-their-limits)): CVSS appears only when a
@@ -333,12 +335,16 @@ and never changes the exit code — the scan itself still succeeded.
 
 | Order | Distro | Status |
 |---|---|---|
-| 1 | **Ubuntu 24.04 LTS** (amd64, arm64) | Supported |
-| 2 | Ubuntu 22.04 LTS and 26.04 | Planned |
-| 3 | Debian 12 and 13 | Planned |
-| 4 | RHEL, Rocky Linux, AlmaLinux | Planned |
-| 5 | Amazon Linux 2023 | Planned |
-| 6 | Fedora, Arch Linux | Planned |
+| 1 | **Ubuntu 24.04, 25.10, 26.04 and 26.10** (amd64, arm64) | Supported |
+| 2 | Debian 11, 12 and 13 | Planned |
+| 3 | RHEL, Rocky Linux, AlmaLinux | Planned |
+| 4 | Amazon Linux 2023 | Planned |
+| 5 | Fedora, Arch Linux | Planned |
+
+Ubuntu releases Canonical no longer publishes usable vendor data for
+(24.10, 25.04 at the time of writing) are rejected with a clear reason
+rather than silently scored empty; `internal/distro` is the source of
+truth for exactly which releases are supported right now.
 
 Distribution: a `.deb` and a tarball in GitHub Releases from v0.1.0
 onward; an APT repository is a later, not-yet-decided possibility.

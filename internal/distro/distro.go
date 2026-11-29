@@ -76,8 +76,8 @@ var releases = []Release{
 	{
 		ID: "ubuntu", VersionID: "25.10", Codename: "questing", Family: "ubuntu",
 		OSVEcosystem: "Ubuntu:25.10", OSVProEcosystem: "Ubuntu:Pro:25.10",
-		OVALFile:              "com.ubuntu.questing.cve.oval.xml.bz2",
-		EndOfStandardSupport:  "2026-07-09",
+		OVALFile:             "com.ubuntu.questing.cve.oval.xml.bz2",
+		EndOfStandardSupport: "2026-07-09",
 	},
 	{
 		ID: "ubuntu", VersionID: "26.04", Codename: "resolute", Family: "ubuntu",

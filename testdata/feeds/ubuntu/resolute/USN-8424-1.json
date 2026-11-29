@@ -1,0 +1,58 @@
+{
+  "affected": [
+    {
+      "database_specific": {
+        "cves_map": {
+          "cves": [],
+          "ecosystem": "Ubuntu:26.04:LTS"
+        }
+      },
+      "ecosystem_specific": {
+        "availability": "No subscription required",
+        "binaries": [
+          {
+            "binary_name": "ubuntu-kylin-software-center",
+            "binary_version": "4.5.77.1ubuntu0.1"
+          }
+        ]
+      },
+      "package": {
+        "ecosystem": "Ubuntu:26.04:LTS",
+        "name": "ubuntu-kylin-software-center",
+        "purl": "pkg:deb/ubuntu/ubuntu-kylin-software-center@4.5.77.1ubuntu0.1?arch=source&distro=resolute"
+      },
+      "ranges": [
+        {
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "4.5.77.1ubuntu0.1"
+            }
+          ],
+          "type": "ECOSYSTEM"
+        }
+      ]
+    }
+  ],
+  "aliases": [],
+  "details": "It was discovered that Ubuntu Kylin Software Center incorrectly\nhandled user-supplied input in its D-Bus service. A local attacker\ncould possibly use this issue to gain administrative privileges.",
+  "id": "USN-8424-1",
+  "modified": "2026-11-24T09:38:43Z",
+  "published": "2026-06-11T15:20:07Z",
+  "references": [
+    {
+      "type": "ADVISORY",
+      "url": "https://ubuntu.com/security/notices/USN-8424-1"
+    },
+    {
+      "type": "REPORT",
+      "url": "https://launchpad.net/bugs/2154543"
+    }
+  ],
+  "related": [],
+  "schema_version": "1.9.2",
+  "summary": "ubuntu-kylin-software-center vulnerability",
+  "upstream": []
+}
