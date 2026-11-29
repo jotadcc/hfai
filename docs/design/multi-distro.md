@@ -368,7 +368,7 @@ registry ID and codename is rejected by the privacy check.
 
 ## 9. Test coverage
 
-- `internal/distro`: table tests for every registry row (supported, EOL with
+- `internal/distro`: table tests for every registry row (supported, EOL flagged for the MODERATE floor and notice with no coverage
   gap, rejected), mismatched codename/version, derivatives (`ID=linuxmint`,
   `ID_LIKE=ubuntu`), Debian testing/sid without `VERSION_ID`, missing or
   malformed fields, duplicate keys, quoted values. os-release identifies the
