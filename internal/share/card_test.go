@@ -141,7 +141,7 @@ func TestValidationAndPrivacy(t *testing.T) {
 			t.Fatal("accepted invalid card")
 		}
 	}
-	fields := []string{"Score", "Level", "Verdict", "Confidence", "Unavailable", "Example", "Counts", "HFAIVersion", "CreatedAt"}
+	fields := []string{"Score", "Level", "Verdict", "Confidence", "Unavailable", "Example", "EndOfLife", "Counts", "HFAIVersion", "CreatedAt"}
 	typ := reflect.TypeOf(c)
 	if _, ok := typ.FieldByName("Release"); ok {
 		t.Fatal("card must not contain Release")
@@ -233,6 +233,39 @@ func TestFixtureTextsHaveNoSensitiveData(t *testing.T) {
 			if sensitive.MatchString(s) {
 				t.Errorf("fixture %q text %q looks sensitive", c.Level, s)
 			}
+		}
+	}
+}
+
+// TestEndOfLifeCardMarker checks that an end-of-life card shows the generic
+// "unsupported release" marker, carries no release name/version/codename/date,
+// renders, and validates (docs/md-design §6).
+func TestEndOfLifeCardMarker(t *testing.T) {
+	c := cards()[1] // MODERATE
+	c.EndOfLife = true
+	texts := c.Texts()
+	found := false
+	for _, s := range texts {
+		if s == markerEndOfLife {
+			found = true
+		}
+		if privacyPattern.MatchString(s) && s != "/ 100" && s != "github.com/jotadcc/hfai" {
+			t.Errorf("end-of-life card leaks release data in %q", s)
+		}
+	}
+	if !found {
+		t.Fatalf("end-of-life card is missing the %q marker: %v", markerEndOfLife, texts)
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("end-of-life card did not validate: %v", err)
+	}
+	if _, err := Render(c); err != nil {
+		t.Fatalf("end-of-life card did not render: %v", err)
+	}
+	// A non-end-of-life card never carries the marker.
+	for _, s := range cards()[1].Texts() {
+		if s == markerEndOfLife {
+			t.Fatal("supported-release card must not carry the end-of-life marker")
 		}
 	}
 }

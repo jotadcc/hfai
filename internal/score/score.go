@@ -59,6 +59,7 @@ const (
 	tailCapPts    = 15 // step 4: tail cap
 	kevFloor      = 85 // step 6
 	noFixPercent  = 25 // step 2: no fix exists yet
+	moderateFloor = 25 // step 7: lowest MODERATE score, and the end-of-life floor
 )
 
 // rankWeights are the step 4 weights for ranks 1-5, in percent.
@@ -79,6 +80,15 @@ type Result struct {
 	Gaps []string `json:"gaps,omitempty"`
 	// Notes carry freshness and confidence flags; staleness is never silent.
 	Notes []string `json:"notes,omitempty"`
+	// Notices carry release-level advisories that are not coverage gaps —
+	// currently only the end-of-life notice — copied unchanged from the
+	// correlation result. Printed in the terminal summary and JSON output.
+	Notices []string `json:"notices,omitempty"`
+	// EndOfLife marks a scan of a release past its security-support window. It
+	// drives the MODERATE score floor (Explain.EOLFloor) and the generic
+	// "unsupported release" marker on the share card. Supported releases leave
+	// it false.
+	EndOfLife bool `json:"end_of_life,omitempty"`
 	// Resolved and Checked count every correlation finding checked; Resolved
 	// excludes UNKNOWN. Checked is 0 when there was nothing to check.
 	Resolved int `json:"resolved"`
@@ -116,6 +126,10 @@ type Explain struct {
 	// KEVFloor is set when a known-exploited, confirmed-exposed CVE lifted
 	// the score to the floor.
 	KEVFloor *KEVFloor `json:"kev_floor,omitempty"`
+	// EOLFloor is set when an end-of-life release lifted the score to the
+	// MODERATE floor. It is applied after the KEV floor, so a score already at
+	// or above the floor (including one the KEV floor raised) is unchanged.
+	EOLFloor *EOLFloor `json:"eol_floor,omitempty"`
 	// Final is the score, or NoScore when Partial.
 	Final int `json:"final"`
 	// Partial marks an unavailable assessment: the contributions are what
@@ -139,6 +153,12 @@ type KEVFloor struct {
 	// Exposure is the confirmed-exposed reading that triggered it.
 	Exposure string `json:"exposure"`
 	Floor    int    `json:"floor"`
+}
+
+// EOLFloor records that an end-of-life release raised the score to the
+// MODERATE floor (docs/scoring.md §End-of-life releases).
+type EOLFloor struct {
+	Floor int `json:"floor"`
 }
 
 // Contribution explains one (CVE, component) pair (steps 1-4).
@@ -219,7 +239,7 @@ func LevelFor(score int) string {
 		return LevelCritical
 	case score >= 50:
 		return LevelHigh
-	case score >= 25:
+	case score >= moderateFloor:
 		return LevelModerate
 	default:
 		return LevelLow
@@ -346,7 +366,7 @@ func Score(res correlate.Result) Result {
 		}
 	}
 
-	out.Explain = explain(live, floor)
+	out.Explain = explain(live, floor, res.EndOfLife)
 	out.Components = sortedComponents(comps)
 	// Every remediation path correlation reported is kept, not only the one
 	// on the reading that won the points.
@@ -378,9 +398,16 @@ func Score(res correlate.Result) Result {
 	out.Unavailable = !res.Assessable || correlate.HasBlockingGap(res.Coverage)
 	out.Confidence, out.Notes = confidence(res, out.Resolved, out.Checked)
 	out.Notes = append(out.Notes, advisoryNotes...)
+	// Release-level notices and the end-of-life flag ride through unchanged: the
+	// notice is shown and the card marker is driven even when the scan turns out
+	// unavailable, but the floor below never invents a score where there is none.
+	out.EndOfLife = res.EndOfLife
+	if len(res.Notices) > 0 {
+		out.Notices = append([]string(nil), res.Notices...)
+	}
 	if out.Unavailable {
 		out.Score, out.Level, out.Confidence = NoScore, "", ConfidenceLow
-		out.Explain.Partial, out.Explain.Final, out.Explain.KEVFloor = true, NoScore, nil
+		out.Explain.Partial, out.Explain.Final, out.Explain.KEVFloor, out.Explain.EOLFloor = true, NoScore, nil, nil
 	} else {
 		out.Score, out.Level = out.Explain.Final, LevelFor(out.Explain.Final)
 	}
@@ -390,7 +417,7 @@ func Score(res correlate.Result) Result {
 
 // explain keeps one contribution per package (its highest), ranks those and
 // applies steps 4-6. Every contribution is listed.
-func explain(live []scored, floor *KEVFloor) Explain {
+func explain(live []scored, floor *KEVFloor, eol bool) Explain {
 	sort.SliceStable(live, func(i, j int) bool {
 		if live[i].micro != live[j].micro {
 			return live[i].micro > live[j].micro
@@ -452,6 +479,13 @@ func explain(live []scored, floor *KEVFloor) Explain {
 	if floor != nil && e.Final < floor.Floor {
 		e.KEVFloor = floor
 		e.Final = floor.Floor
+	}
+	// Step 6b: end-of-life floor, applied after the KEV floor. A score already
+	// at or above the MODERATE floor (computed, or raised by the KEV floor) is
+	// left exactly as it is; it only lifts a LOW score up to MODERATE.
+	if eol && e.Final < moderateFloor {
+		e.EOLFloor = &EOLFloor{Floor: moderateFloor}
+		e.Final = moderateFloor
 	}
 	return e
 }

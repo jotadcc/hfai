@@ -58,9 +58,9 @@ func TestLookupSupportedReleases(t *testing.T) {
 
 // TestLookupEndOfLifeCoverageGapFlag confirms exactly the releases past
 // standard support (25.10 questing and 11 bullseye) are marked, so
-// internal/feeds can key each one's always-on CoverageGap off this single
-// field without a second "which releases are EOL-but-supported" list to keep
-// in sync.
+// internal/feeds and internal/score can key
+// the end-of-life notice and MODERATE score floor off this single field
+// without a second "which releases are EOL-but-supported" list to keep in sync.
 func TestLookupEndOfLifeCoverageGapFlag(t *testing.T) {
 	withGap := map[string]bool{}
 	for _, r := range All() {

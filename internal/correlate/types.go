@@ -175,4 +175,16 @@ type Result struct {
 	// Empty means the Ubuntu default ("osv", "oval"), keeping that behaviour
 	// unchanged.
 	PrimarySources []string
+	// EndOfLife marks a scan of a release past its security-support window
+	// (distro.Release.EndOfStandardSupport). The release is scanned normally —
+	// this is never a coverage gap and never makes the scan unavailable — but
+	// internal/score raises the final score to the MODERATE floor and the share
+	// card shows a generic marker. Supported releases, including every 24.04
+	// scan, leave it false.
+	EndOfLife bool
+	// Notices are release-level advisories that are not coverage gaps: the scan
+	// stays assessable, but something about the release qualifies the result.
+	// Currently only the end-of-life notice. They are shown in the terminal
+	// summary and JSON output, never on the share card.
+	Notices []string
 }
