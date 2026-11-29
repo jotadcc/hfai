@@ -54,16 +54,16 @@ have been verified and a fixture test exists.
 | ubuntu | 24.04 | noble | Canonical | LTS, standard support to 2029 | OSV `Ubuntu:24.04:LTS` 562,919 package entries + `Ubuntu:Pro:24.04:LTS` 5,352; OVAL updated 2026-11-26 | supported (today) |
 | ubuntu | 24.10 | oracular | Canonical | EOL 2025-07-10 | OSV pruned to 207 entries; OVAL frozen 2026-04-22 | **rejected: end of life, no usable data** |
 | ubuntu | 25.04 | plucky | Canonical | EOL 2026-01 | OSV pruned to 295 entries; OVAL frozen 2025-11-27 | **rejected: end of life, no usable data** |
-| ubuntu | 25.10 | questing | Canonical | EOL 2026-07-09 | OSV `Ubuntu:25.10` 40,623 entries; OVAL still regenerated (2026-11-26) | supported **with end-of-life coverage gap** |
+| ubuntu | 25.10 | questing | Canonical | EOL 2026-07-09 | OSV `Ubuntu:25.10` 40,623 entries; OVAL still regenerated (2026-11-26) | supported, **end-of-life: MODERATE floor + notice** |
 | ubuntu | 26.04 | resolute | Canonical | LTS, released 2026-04-23 | OSV `Ubuntu:26.04:LTS` 114,299 + `Ubuntu:Pro:26.04:LTS` 2,022; OVAL 2026-11-26 | supported |
 | ubuntu | 26.10 | stonking | Canonical | released 2026-10-15, EOL 2027-07 | OSV `Ubuntu:26.10` 23,937; OVAL 2026-11-26 | supported |
-| debian | 11 | bullseye | Debian | LTS ended 2026-08-31 (Debian news 20260831); Freexian ELTS to 2031 | Tracker JSON: **no bullseye rows**; OSV `Debian:11` 3,132 entries (886 DLA, 706 DSA, 1,372 DEBIAN-CVE; last DLA 2026-08-31); OVAL 4,567 defs, DSA only, no DLA | supported **with end-of-life coverage gap** (see §6) |
+| debian | 11 | bullseye | Debian | LTS ended 2026-08-31 (Debian news 20260831); Freexian ELTS to 2031 | Tracker JSON: **no bullseye rows**; OSV `Debian:11` 3,132 entries (886 DLA, 706 DSA, 1,372 DEBIAN-CVE; last DLA 2026-08-31); OVAL 4,567 defs, DSA only, no DLA | supported, **end-of-life: MODERATE floor + notice** (see §6) |
 | debian | 12 | bookworm | Debian | oldstable, LTS to 2028-06-30 | Tracker JSON rows 74,271; OSV `Debian:12` 64,963; OVAL 64,229 defs | supported |
 | debian | 13 | trixie | Debian | stable | Tracker JSON rows 70,260; OSV `Debian:13` 64,347; OVAL 63,841 defs | supported |
 
 Each entry carries: ID, VERSION_ID, codename, feed family, the exact OSV
 ecosystem strings, the OVAL URL, the end-of-standard-support date (or none)
-and a flag for the "end of life" coverage gap. Adding a future release
+and the end-of-life flag that triggers §6. Adding a future release
 (e.g. 27.04) is a registry row plus a fixture, reviewed like any other change.
 
 Ecosystem strings are matched **exactly** per release. Observed oddities that
@@ -111,7 +111,7 @@ scan not assessable. That rule is generalized, not bypassed:
   by the provider. Ubuntu fills `osv` and `oval` exactly as today (the existing
   fields stay as the Ubuntu view, so Ubuntu behaviour is identical).
 - Debian 12/13 fill `debian-tracker` and `debian-osv`. Debian 11 fills only
-  `debian-osv`; its end-of-life state adds the interim coverage gap in §6.
+  `debian-osv`; its end-of-life state is handled by §6 (score floor and notice), not as a coverage gap.
 - The existing rule is kept verbatim and generalized: today
   `Assessable = OSV.Available && OVAL.Available && len(Coverage) == 0`
   (`internal/correlate/engine.go`). It becomes "every listed primary is
@@ -277,7 +277,7 @@ current Ubuntu build (host APT evidence not wired), Debian findings get
 until host evidence (`apt-cache policy`, read-only) is wired for both
 families. `AVAILABLE_APT` is only set from host evidence. Backports and
 mixed suites are not used as fix evidence. Debian 11 after 2026-08-31:
-`NO_VERIFIED_PATH` for open CVEs, with the end-of-life gap.
+`NO_VERIFIED_PATH` for open CVEs, with the end-of-life notice (§6).
 
 ## 6. End-of-life releases
 
@@ -285,28 +285,34 @@ mixed suites are not used as fix evidence. Debian 11 after 2026-08-31:
   pruned their OSV data (207 and 295 entries left), so a scan would be
   silently empty.
 - Ubuntu 25.10 and Debian 11 still have data, but no longer receive fixes.
-  Until the maintainer decides otherwise, each scan adds an end-of-life
-  `CoverageGap` with the support end date. Under §3 this makes `Assessable =
-  false`, even when every listed primary is available. Findings remain visible,
-  but the terminal summary and JSON report the gap and not-assessable state;
-  no score or score level is presented. The share card shows a generic
-  "partial data" marker without a release name or score. An empty scan must
-  never be presented as clean. Tests cover both empty and non-empty EOL scans,
-  with available primary feeds, asserting the gap, `Assessable = false`,
-  retained findings, and terminal, JSON, score and card output.
-- **Open maintainer decision (blocks the EOL part of both PRs):** whether to
-  retain the interim coverage gap and no score, keep a score with a minimum
-  level (e.g. MODERATE), or keep a score and rely on a notice only.
-  Recommendation: a minimum level. Until decided, the coverage-gap behavior
-  above is the fail-closed choice.
+  **Maintainer decision (2026-11-29): MODERATE floor.** These releases are
+  scanned normally and every finding is shown. They are **not** a coverage
+  gap, so `Assessable` follows §3 unchanged (a real feed outage is still a
+  gap). The result gets:
+  - a `Result.Notices` entry, printed in the terminal summary and JSON:
+    "Unsupported release: security support ended on <date>; newer CVEs are
+    not assessed";
+  - a score floor in `internal/score`: when the release is end-of-life, the
+    final score is `max(computed, 25)`, 25 being the lowest MODERATE score in
+    `LevelFor`. A computed score already at or above 25 (MODERATE, HIGH or
+    CRITICAL) is left exactly as computed. The floor is applied after the KEV
+    floor and is recorded in `Explain` (`eol_floor`), like `kev_floor`;
+  - the share card shows the level as computed with the floor and a generic
+    "unsupported release" marker, without the release name, version or date.
+  The floor is keyed only on the registry's end-of-life flag, so supported
+  releases (including every 24.04 scan) are unaffected.
+  Tests: an EOL scan with zero or LOW findings comes out MODERATE (score 25)
+  with the notice; an EOL scan that computes HIGH or CRITICAL keeps the same
+  score and level; an EOL scan that computes exactly MODERATE is unchanged;
+  a supported release with a LOW score stays LOW; terminal, JSON and card
+  assertions for the notice and marker; the card contains no release data.
 - Debian 11 specifically: Debian's tracker JSON has dropped bullseye, so the
   only Debian-published data are the OSV `Debian:11` records (DSA, DLA up to
   `2026-08-31`, DEBIAN-CVE). Statuses for bullseye come from those ranges
   only. Freexian's ELTS tracker (`https://deb.freexian.com/extended-lts/tracker/data/json`,
   VERIFIED reachable, 142 MB, has bullseye rows) is a third-party source
-  whose fixes need a paid subscription. **Open question for the maintainer**:
-  whether HFAI may read it (opt-in flag, remediation `REQUIRES_ELTS`).
-  Default in this design: not used.
+  whose fixes need a paid subscription. **Maintainer decision (2026-11-29):
+  not used in v0.1.0.** Bullseye findings never claim an ELTS fix path.
 
 ## 7. Kernel handling
 
@@ -384,7 +390,7 @@ registry ID and codename is rejected by the privacy check.
   and not listed = zero weight; KEV listed; KEV unavailable = negligible;
   `UNKNOWN` keeps the floor).
 - Memory: `/usr/bin/time -v` peak RSS of a Debian 12 scan, cold and warm cache, under 512 MB.
-- Outage tests per family: each primary unavailable, malformed, missing the release, and all unavailable (`Assessable = false`); EOL scans with and without findings must satisfy the gap and output assertions in §6.
+- Outage tests per family: each primary unavailable, malformed, missing the release, and all unavailable (`Assessable = false`); EOL scans must satisfy the MODERATE-floor and notice assertions in §6 (LOW raised to MODERATE, HIGH and CRITICAL unchanged).
 - Reconciliation tests: tracker vs OSV conflicts, multi-interval and open-ended OSV ranges, malformed events, a non-Debian installed version against a `not-affected` row.
 - Real-host validation: rootfs images per release (linuxcontainers.org
   images or `debootstrap`) scanned in a chroot on the build box; results
