@@ -89,6 +89,62 @@ func pageForOffset(offset string) string {
 	return "1"
 }
 
+// These tracker responses are synthetic and exercise incomplete list pages.
+func TestTrackerIncompleteListIsVisibleGap(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		body      func(*testing.T) []byte
+		wantCalls int
+	}{
+		{"repeated full page", func(t *testing.T) []byte {
+			return fixture(t, "feeds/cve-tracker/synthetic/cves-synthetic-page0.json")
+		}, 2},
+		{"missing id", func(t *testing.T) []byte {
+			return []byte(`{"cves":[{}],"offset":0,"limit":20,"total_results":1}`)
+		}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			osv := osvArchiveOf(t, []byte(osvF4Record))
+			oval := fixture(t, "feeds/oval/synthetic-f4-mozjs-needed.xml.bz2")
+			calls := 0
+			c := client(t, func(r *http.Request) (*http.Response, error) {
+				switch {
+				case strings.Contains(r.URL.Path, "/security/cves.json"):
+					calls++
+					if calls > tc.wantCalls {
+						t.Fatal("unexpected extra tracker list request")
+					}
+					return response(tc.body(t)), nil
+				case strings.Contains(r.URL.Path, "oval"):
+					return response(oval), nil
+				case strings.Contains(r.URL.Path, "osv"):
+					return response(osv), nil
+				default:
+					return nil, fmt.Errorf("unexpected request: %s", r.URL.Path)
+				}
+			})
+			c.OSVURL = "https://synthetic.invalid/osv"
+			c.OVALBaseURL = "https://synthetic.invalid"
+			c.TrackerBaseURL = "https://synthetic.invalid"
+			fs := c.BuildFeedSet(context.Background(), BuildOptions{
+				Codename: "noble", EnableTrackerCrossCheck: true, Packages: []string{"mozjs115"},
+			})
+			if calls != tc.wantCalls {
+				t.Fatalf("list calls = %d, want %d", calls, tc.wantCalls)
+			}
+			for _, gap := range fs.Coverage {
+				if gap.Source == "cve-tracker" {
+					if !gap.Advisory || gap.Reason != "mozjs115: invalid response" {
+						t.Fatalf("unexpected tracker gap: %+v", gap)
+					}
+					return
+				}
+			}
+			t.Fatalf("no tracker gap: %+v", fs.Coverage)
+		})
+	}
+}
+
 // TestTrackerCrossCheckFailureIsVisibleGap drives the real BuildFeedSet →
 // Correlate → Score path with the cross-check enabled and the CVE Tracker list
 // endpoint returning the verbatim HTTP 422 F10 diagnosed. The cross-check must

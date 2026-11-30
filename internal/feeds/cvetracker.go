@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strconv"
 
+	"github.com/jotadcc/hfai/internal/cache"
 	"github.com/jotadcc/hfai/internal/correlate"
 )
 
@@ -62,6 +63,11 @@ func parseTrackerList(r io.Reader) (trackerList, error) {
 	}
 	if l.CVEs == nil || l.Limit <= 0 {
 		return trackerList{}, fmt.Errorf("feeds: unrecognized CVE Tracker list")
+	}
+	for _, cve := range l.CVEs {
+		if cve.ID == "" {
+			return trackerList{}, fmt.Errorf("feeds: CVE Tracker list row missing id")
+		}
 	}
 	return l, nil
 }
@@ -141,20 +147,20 @@ func (c *Client) listPackageCVEs(ctx context.Context, sourcePackage string, limi
 		}
 		fresh := 0
 		for _, cve := range page.CVEs {
-			if cve.ID == "" || seen[cve.ID] {
+			if seen[cve.ID] {
 				continue
 			}
 			seen[cve.ID] = true
 			ids = append(ids, cve.ID)
 			fresh++
 		}
-		// Stop once a page returns fewer rows than the limit — the documented
-		// end-of-listing signal. Also guard against a server that ignores
-		// ?offset= and returns the same full page forever: once a full page adds
-		// no new IDs there is no further progress to be made, so stop rather than
-		// loop (and re-fetch) without end.
-		if len(page.CVEs) < limit || fresh == 0 {
+		// A short page ends the listing. A full page with no new IDs cannot
+		// establish completeness, even though stopping avoids an infinite loop.
+		if len(page.CVEs) < limit {
 			break
+		}
+		if fresh == 0 {
+			return nil, &cache.ValidationError{Source: "cve-tracker", Err: fmt.Errorf("incomplete list for %q: full page at offset %d contains no new IDs", sourcePackage, offset)}
 		}
 	}
 	return ids, nil
