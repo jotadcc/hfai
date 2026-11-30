@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/assets/hero.png" alt="hfai: how fragile am i? — CVE exposure score for ubuntu and debian" width="100%"></p>
+<p align="center"><img src="docs/assets/hero.png" alt="hfai: how fragile am i? — CVE exposure score for Ubuntu" width="100%"></p>
 
 <p align="center">
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
@@ -154,7 +154,9 @@ Flags:
 |---|---|
 | `hfai` | Equivalent to `hfai scan`: assesses the host and prints the score, level and verdict |
 | `hfai scan` | Runs the assessment explicitly |
-| `hfai scan --recent 7d` | Narrows the *displayed* findings to those disclosed in the last 7 days — the score itself is unchanged |
+| `hfai scan --no-nvd` | Skips NVD CVSS severity enrichment for this scan. Scan-only — `hfai share --no-nvd` is rejected with a usage error (exit 1) |
+| `hfai scan --json` | Writes a single JSON object to stdout instead of the terminal summary, with two top-level keys: `result` (the score — see `internal/score.Result`) and `findings` (the correlation findings — see `internal/correlate.Finding`). `--recent` only narrows the *terminal* summary; `--json` always includes every finding regardless of `--recent`. Scan-only — `hfai share --json` is rejected with a usage error (exit 1) |
+| `hfai scan --recent 7d` | Narrows the *displayed* findings in the terminal summary to those disclosed in the last 7 days — the score itself is unchanged |
 | `hfai scan --tracker-cross-check` | Opt in to the Ubuntu CVE Tracker cross-check (see [below](#the---tracker-cross-check-flag)); off unless passed |
 | `hfai share` | Reuses the last scan (or runs a new one) and writes a shareable PNG card |
 | `hfai share --rescan` | Forces a fresh scan instead of reusing the saved one |
@@ -273,9 +275,13 @@ policy.
 
 - **The scan is local.** HFAI reads your installed dpkg packages on your
   own machine. Outbound HTTP calls go only to the public feed endpoints in
-  `docs/data-sources.md`. By default that is the OSV and OVAL bulk feeds
-  and the CISA KEV catalog — the local package list, hostname, and other
-  host-identifying data are not sent. If you pass
+  `docs/data-sources.md`. By default that is the Ubuntu OSV and OVAL bulk
+  feeds, the CISA KEV catalog, and the NVD JSON 2.0 yearly feeds
+  (`https://nvd.nist.gov/feeds/json/cve/2.0/` — no API key; HFAI downloads
+  whole yearly files, not a query, so no package names, versions,
+  hostname, or inventory are sent) — the local package list, hostname,
+  and other host-identifying data are not sent. `--no-nvd` skips only the
+  NVD fetch; the OSV, OVAL and KEV feeds are still fetched. If you pass
   `--tracker-cross-check`, HFAI also queries the Ubuntu CVE Tracker with
   the *source package names* that a primary feed already reported as
   `needed` (as the `package` query parameter). It still does not send
@@ -291,12 +297,16 @@ policy.
   username, file path, kernel version, OS/distribution/release version, or
   any installed package name or version.
 - **Default output** is `./hfai-card.png` (change it with `-o`/`--output`).
-- **The last scan is saved locally** at `$XDG_STATE_HOME/hfai` (or
-  `~/.local/state/hfai` if that variable isn't set) so `hfai share` can
+- **The last scan is saved locally** at
+  `$XDG_STATE_HOME/hfai/scan.json` (or `~/.local/state/hfai/scan.json` if
+  that variable isn't set), in a 0700 directory holding a single 0600
+  file, written atomically (temp file + rename), so `hfai share` can
   reuse it without a full re-scan. That file holds the score, level,
   verdict, counts and confidence needed to render the card — it does not
-  store your package inventory. For findings enriched by NVD, it stores the
-  CVE ID, source package, installed version and CVSS provenance.
+  store your full package inventory. For findings enriched by NVD, it
+  does store the CVE ID, source package, installed version and CVSS
+  provenance; that data stays in this local file only — it never appears
+  on the share card, whose allow-list (above) is unchanged.
 - You decide what to share; HFAI does not post anything for you.
 
 ## Exit codes
@@ -324,6 +334,16 @@ and never changes the exit code — the scan itself still succeeded.
   *actually* selectable on your machine right now; it reports "fix path
   not verified" instead of guessing.
 - **FIRST EPSS (exploitation probability) is not used in v0.1.0.**
+- **A first scan with no NVD cache can download a meaningful amount of
+  data.** NVD feeds are fetched only for the years that contain a finding
+  with no vendor priority or CVSS (about 25 MB compressed / 300 MB
+  uncompressed per year; sizes vary; no API key). In one measured cold
+  fetch of 17 such yearly feeds (NVD cache empty), that took 2:21 and left
+  about 250 MB of NVD feeds on disk; which years are needed — and so the
+  size and time — depends on which finding years need a CVSS fallback. A
+  warm scan reuses the validated cache and compact per-year index and
+  does not re-download unchanged years. Use `--no-nvd` to skip NVD
+  entirely. See `docs/data-sources.md` §NVD JSON 2.0 yearly feeds.
 - A low score is a score band, not a guarantee: it can still include real,
   unresolved findings (e.g. several `UNKNOWN` states). It says nothing
   about non-dpkg software (snaps, containers, manually built binaries) or
@@ -334,8 +354,8 @@ and never changes the exit code — the scan itself still succeeded.
 | Order | Distro | Status |
 |---|---|---|
 | 1 | **Ubuntu 24.04 LTS** (amd64, arm64) | Supported |
-| 2 | Ubuntu 22.04 LTS and 26.04 | Planned |
-| 3 | Debian 12 and 13 | Planned |
+| 2 | Ubuntu releases from 24.04 onwards | Planned |
+| 3 | Debian 11, 12 and 13 | Planned |
 | 4 | RHEL, Rocky Linux, AlmaLinux | Planned |
 | 5 | Amazon Linux 2023 | Planned |
 | 6 | Fedora, Arch Linux | Planned |
