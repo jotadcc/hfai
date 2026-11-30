@@ -46,13 +46,14 @@ var buildFeeds = func(ctx context.Context, inv inventory.Inventory, trackerCross
 	// rel is looked up again rather than threaded through Inventory (a frozen
 	// shared type, docs/architecture.md): inv.Release already passed
 	// system.CheckSupported inside inventory.Collect, so this always finds a
-	// non-rejected row.
+	// non-rejected row. Inventory is always supplied so BuildFeedSet scopes the
+	// retained OSV advisories to this host (the primary scan-memory lever); it
+	// additionally scopes the tracker cross-check when that is enabled.
 	rel, _ := distro.Lookup(inv.Release.ID, inv.Release.VersionID, inv.Release.VersionCodename)
-	opts := feeds.BuildOptions{Codename: inv.Release.VersionCodename, Release: rel, EnableKEV: true}
+	opts := feeds.BuildOptions{Codename: inv.Release.VersionCodename, Release: rel, EnableKEV: true, Inventory: inv}
 	if trackerCrossCheck {
 		opts.EnableTrackerCrossCheck = true
 		opts.Packages = distinctSourcePackages(inv)
-		opts.Inventory = inv
 	}
 	return feeds.NewClient(c).BuildFeedSet(ctx, opts), nil
 }
