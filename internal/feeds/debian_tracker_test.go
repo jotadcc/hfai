@@ -51,25 +51,30 @@ func TestParseDebianTrackerFixture(t *testing.T) {
 		priority      string
 		informational bool
 		wantAnnots    []string
+		// wantPublication is the §5.5 publication note; "" means none. A
+		// not-affected (fixed "0") or open row must never carry one.
+		wantPublication string
 	}{
 		// resolved + fixed_version "0" → not-affected, release-level verdict;
-		// unimportant → informational + "debian: unimportant".
+		// unimportant → informational + "debian: unimportant". fixed "0" is a
+		// not-affected verdict, never a published fix (§5.5), so no note.
 		{"CVE-2012-0833", "not-affected", "", "", true, []string{
 			"release-level verdict (Debian tracker)", "debian: unimportant",
-			"fix published in bookworm 2.3.1+dfsg1-1+deb12u1",
-		}},
-		// resolved + fixed_version V → released V; "not yet assigned" → no priority.
-		{"CVE-2012-4450", "released", "1.2.11.15-1", "", false, nil},
-		// open + nodsa_reason postponed → deferred.
-		{"CVE-2026-125742", "deferred", "", "", false, nil},
+		}, ""},
+		// resolved + fixed_version V → released V; "not yet assigned" → no
+		// priority. bookworm publishes 2.3.1... ≥ the fixed version, so a note.
+		{"CVE-2012-4450", "released", "1.2.11.15-1", "", false, nil, "fix published in bookworm 2.3.1+dfsg1-1+deb12u1"},
+		// open + nodsa_reason postponed → deferred. An open row has no published
+		// fix even though the repositories map lists suite versions (§5.5).
+		{"CVE-2026-125742", "deferred", "", "", false, nil, ""},
 		// open + nodsa_reason ignored → ignored.
-		{"CVE-2026-130067", "ignored", "", "", false, nil},
+		{"CVE-2026-130067", "ignored", "", "", false, nil, ""},
 		// undetermined → needs-triage (classifies to UNKNOWN).
-		{"CVE-2026-110875", "needs-triage", "", "", false, nil},
+		{"CVE-2026-110875", "needs-triage", "", "", false, nil, ""},
 		// open + urgency end-of-life → ignored, plus the out-of-support annotation.
-		{"CVE-2023-44487", "ignored", "", "", false, []string{"debian: package out of security support"}},
+		{"CVE-2023-44487", "ignored", "", "", false, []string{"debian: package out of security support"}, ""},
 		// resolved + fixed_version "0" → not-affected (second unimportant row).
-		{"CVE-2012-5582", "not-affected", "", "", true, []string{"release-level verdict (Debian tracker)"}},
+		{"CVE-2012-5582", "not-affected", "", "", true, []string{"release-level verdict (Debian tracker)"}, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.cve, func(t *testing.T) {
@@ -87,6 +92,16 @@ func TestParseDebianTrackerFixture(t *testing.T) {
 			for _, want := range tc.wantAnnots {
 				if !hasAnnotation(a, want) {
 					t.Errorf("%s missing annotation %q; have %v", tc.cve, want, a.Annotations)
+				}
+			}
+			if a.PublicationNote != tc.wantPublication {
+				t.Errorf("%s publication note = %q, want %q", tc.cve, a.PublicationNote, tc.wantPublication)
+			}
+			// The publication detail lives in PublicationNote, never as a free
+			// annotation (review item 5).
+			for _, ann := range a.Annotations {
+				if strings.HasPrefix(ann, "fix published in ") {
+					t.Errorf("%s: publication must not be an annotation: %q", tc.cve, ann)
 				}
 			}
 		})
@@ -134,6 +149,49 @@ func TestParseDebianTrackerSyntheticRows(t *testing.T) {
 	if a := adv["CVE-2030-0005"]; a.Status != "needs-triage" || !hasAnnotation(a, "no tracker row for bookworm") {
 		t.Errorf("missing-codename = {%q %v}, want needs-triage with no-row annotation", a.Status, a.Annotations)
 	}
+}
+
+// TestDebianTrackerPublicationEvidence pins the §5.5 / review-item-5 restriction
+// that a publication note is only emitted for a resolved row, only from the host
+// suite or <codename>-security, and only when the published version is at or
+// above the valid fixed version — never for an open row, a wrong suite, a
+// not-affected ("0") row, or a published version below the fix.
+func TestDebianTrackerPublicationEvidence(t *testing.T) {
+	// SYNTHETIC tracker document, codename bookworm.
+	const doc = `{
+	  "ok-security": {"CVE-3000-0001": {"releases": {"bookworm": {"status": "resolved", "fixed_version": "1.0-1", "urgency": "medium",
+	    "repositories": {"bookworm": "1.0-1", "bookworm-security": "1.0-1+deb12u1"}}}}},
+	  "ok-suite": {"CVE-3000-0002": {"releases": {"bookworm": {"status": "resolved", "fixed_version": "2.0-1", "urgency": "low",
+	    "repositories": {"bookworm": "2.0-1"}}}}},
+	  "open-row": {"CVE-3000-0003": {"releases": {"bookworm": {"status": "open", "urgency": "high",
+	    "repositories": {"bookworm-security": "9.9-9"}}}}},
+	  "wrong-suite": {"CVE-3000-0004": {"releases": {"bookworm": {"status": "resolved", "fixed_version": "3.0-1", "urgency": "low",
+	    "repositories": {"bookworm-backports": "3.0-1~bpo12+1", "trixie": "3.0-1"}}}}},
+	  "below-fix": {"CVE-3000-0005": {"releases": {"bookworm": {"status": "resolved", "fixed_version": "5.0-1", "urgency": "low",
+	    "repositories": {"bookworm": "4.0-1"}}}}}
+	}`
+	adv := flattenTracker(t, mustParseTracker(t, doc, "bookworm"))
+
+	for _, tc := range []struct{ cve, want string }{
+		{"CVE-3000-0001", "fix published in bookworm-security 1.0-1+deb12u1"}, // -security preferred
+		{"CVE-3000-0002", "fix published in bookworm 2.0-1"},                  // host suite only
+		{"CVE-3000-0003", ""}, // open row, never published
+		{"CVE-3000-0004", ""}, // backports / other release ignored
+		{"CVE-3000-0005", ""}, // published below the fix
+	} {
+		if got := adv[tc.cve].PublicationNote; got != tc.want {
+			t.Errorf("%s publication note = %q, want %q", tc.cve, got, tc.want)
+		}
+	}
+}
+
+func mustParseTracker(t *testing.T, doc, codename string) map[string][]correlate.Advisory {
+	t.Helper()
+	byPkg, err := ParseDebianTracker(strings.NewReader(doc), codename, nil)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	return byPkg
 }
 
 // TestParseDebianTrackerWantedFilter confirms the memory-budget filter (§4):
