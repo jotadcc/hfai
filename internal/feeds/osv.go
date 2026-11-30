@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/jotadcc/hfai/internal/correlate"
+	"github.com/jotadcc/hfai/internal/distro"
 	"github.com/ulikunitz/xz"
 
 	version "github.com/knqyf263/go-deb-version"
@@ -57,6 +59,34 @@ type osvAffected struct {
 
 var osvPackageObject = regexp.MustCompile(`"package"\s*:\s*(\{[^{}]*\})`)
 
+// osvEcosystems returns the exact OSV ecosystem strings (main archive, then
+// Pro/ESM if observed) a record must carry to be matched against codename, or
+// nil when codename is not in the registry or names a rejected release.
+// distro.OSVEcosystems alone is not enough here: it still names the ecosystem
+// a rejected release (e.g. "oracular") used to publish under — useful for an
+// error message, but not grounds for this loader to go looking for a feed
+// Canonical no longer publishes.
+func osvEcosystems(codename string) []string {
+	for _, r := range distro.All() {
+		if r.Codename == codename {
+			if r.Rejected {
+				return nil
+			}
+			return distro.OSVEcosystems(codename)
+		}
+	}
+	return nil
+}
+
+// osvFullParseHook, when non-nil, is called once at the start of every full
+// OSV archive parse (ParseOSVAllReportFiltered). It is a test-only
+// observability seam so a test can assert the archive is parsed once per scan:
+// the cache Validate hook parses the whole stream once (to reject a download
+// corrupt anywhere, not just before its first advisory) and the fetch reuses
+// that result rather than parsing a second time. It is nil in production and
+// adds only a nil check there.
+var osvFullParseHook func()
+
 // OSVParseReport records entries that could not be used and coverage gaps.
 type OSVParseReport struct {
 	Skipped   map[string]int
@@ -65,10 +95,34 @@ type OSVParseReport struct {
 }
 
 // ParseOSVAllReport parses the archive and returns its advisories alongside
-// skipped-entry and coverage-gap reporting.
+// skipped-entry and coverage-gap reporting. It retains every advisory; see
+// ParseOSVAllReportFiltered to scope the retained set to an inventory.
 func ParseOSVAllReport(r io.Reader, codename string) (map[string][]correlate.Advisory, OSVParseReport, error) {
+	return ParseOSVAllReportFiltered(r, codename, nil)
+}
+
+// ParseOSVAllReportFiltered is ParseOSVAllReport with an optional keep
+// predicate: when keep is non-nil, only advisories whose (source-package) key
+// satisfies keep are retained in the returned map. Dropping the rest is where
+// almost all of the OSV archive's memory goes — a real host installs a few
+// hundred source packages, while the Ubuntu export carries advisories for every
+// one on the release.
+//
+// Filtering never changes coverage-gap or skipped-entry reporting: every record
+// is still decoded and still run through advisoriesFromOSVReport, so malformed
+// records and contradictory-identifier gaps are recorded exactly as with keep
+// == nil, whether or not their package is kept. keep governs only which parsed
+// advisories are stored, and the engine reads the map by the very keys
+// correlate.WantedAdvisoryKeys builds keep from (installed source and binary
+// packages, plus kernel aliases), so a kept-key advisory is never dropped and a
+// dropped-key advisory is one the engine would never have looked up.
+func ParseOSVAllReportFiltered(r io.Reader, codename string, keep func(string) bool) (map[string][]correlate.Advisory, OSVParseReport, error) {
+	if osvFullParseHook != nil {
+		osvFullParseHook()
+	}
 	report := OSVParseReport{Skipped: make(map[string]int)}
-	if codename != "noble" {
+	ecosystems := osvEcosystems(codename)
+	if ecosystems == nil {
 		return nil, report, fmt.Errorf("feeds: unsupported OSV target release %q", codename)
 	}
 	xr, err := xz.NewReader(r)
@@ -77,6 +131,13 @@ func ParseOSVAllReport(r io.Reader, codename string) (map[string][]correlate.Adv
 	}
 	tr := tar.NewReader(xr)
 	out := make(map[string][]correlate.Advisory)
+	// One reusable buffer for every record's bytes. json.Unmarshal and the
+	// malformed-record regex both copy what they keep, and each record is fully
+	// processed (advisories appended, which copy their strings) before the next
+	// overwrites it, so reuse is safe — it just turns a per-record allocation of
+	// the whole ~13 GB of decompressed JSON into one growing buffer, which is
+	// most of the parse's allocation churn and GC pressure.
+	var buf bytes.Buffer
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -88,10 +149,11 @@ func ParseOSVAllReport(r io.Reader, codename string) (map[string][]correlate.Adv
 		if hdr.Typeflag != tar.TypeReg || !strings.HasSuffix(hdr.Name, ".json") {
 			continue
 		}
-		data, err := io.ReadAll(tr)
-		if err != nil {
+		buf.Reset()
+		if _, err := io.Copy(&buf, tr); err != nil {
 			return nil, report, fmt.Errorf("feeds: read OSV record %q: %w", hdr.Name, err)
 		}
+		data := buf.Bytes()
 		var rec osvRecord
 		if err := json.Unmarshal(data, &rec); err != nil {
 			report.Malformed++
@@ -106,7 +168,7 @@ func ParseOSVAllReport(r io.Reader, codename string) (map[string][]correlate.Adv
 				if json.Unmarshal(match[bytes.IndexByte(match, '{'):], &fields) == nil {
 					_ = json.Unmarshal(fields["ecosystem"], &pkg.Ecosystem)
 					_ = json.Unmarshal(fields["name"], &pkg.Name)
-					if (pkg.Ecosystem == "Ubuntu:24.04:LTS" || pkg.Ecosystem == "Ubuntu:Pro:24.04:LTS") && pkg.Name != "" {
+					if slices.Contains(ecosystems, pkg.Ecosystem) && pkg.Name != "" {
 						reason += " package " + pkg.Name
 					}
 				}
@@ -119,6 +181,9 @@ func ParseOSVAllReport(r io.Reader, codename string) (map[string][]correlate.Adv
 			return nil, report, err
 		}
 		for _, adv := range advs {
+			if keep != nil && !keep(adv.SourcePackage) {
+				continue
+			}
 			out[adv.SourcePackage] = append(out[adv.SourcePackage], adv)
 		}
 	}
@@ -161,7 +226,8 @@ func advisoriesFromOSVReport(rec osvRecord, codename string, report *OSVParseRep
 	// ParseOSVRecord succeed for a codename HFAI does not support. Validating up
 	// front keeps the unsupported-codename behaviour identical whether or not the
 	// record is withdrawn.
-	if codename != "noble" {
+	ecosystems := osvEcosystems(codename)
+	if ecosystems == nil {
 		return nil, fmt.Errorf("feeds: unsupported OSV target release %q", codename)
 	}
 	// A withdrawn record (OSV schema top-level "withdrawn" timestamp) has been
@@ -195,7 +261,7 @@ func advisoriesFromOSVReport(rec osvRecord, codename string, report *OSVParseRep
 	for _, aff := range rec.Affected {
 		distro, hasDistro := purlDistro(aff.Package.Purl)
 		eco := aff.Package.Ecosystem
-		ecoMatch := eco == "Ubuntu:24.04:LTS" || eco == "Ubuntu:Pro:24.04:LTS"
+		ecoMatch := slices.Contains(ecosystems, eco)
 		if !ecoMatch {
 			reason := "non-ubuntu ecosystem"
 			if strings.HasPrefix(eco, "Ubuntu:") {

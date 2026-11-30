@@ -19,8 +19,9 @@ type BuildOptions struct {
 	Codename string
 	// Release is the matching registry entry (internal/distro), used only
 	// for release-level facts Codename alone doesn't carry (currently: the
-	// end-of-standard-support coverage gap below). Zero value disables that
-	// check, equivalent to a release still in standard support.
+	// end-of-standard-support notice and score-floor flag below, which is not
+	// a coverage gap). Zero value disables that check, equivalent to a release
+	// still in standard support.
 	Release distro.Release
 	// Packages are the source packages to run the fail-soft CVE Tracker
 	// cross-check and the Launchpad remediation check against.
@@ -33,11 +34,17 @@ type BuildOptions struct {
 	EnableLaunchpad         bool
 	// NVDCVEs, if set, are enriched one request at a time via the NVD API.
 	NVDCVEs []string
-	// Inventory scopes the tracker cross-check: it is read only when
-	// EnableTrackerCrossCheck is on, to find source packages OVAL reports as
-	// `needed` (OVAL is normalized to advisories only at correlation time, so
-	// those readings are not yet in FeedSet.Advisories here). Fail-soft: a nil
-	// OVAL model simply contributes no OVAL-derived `needed` packages.
+	// Inventory, when it carries packages, scopes the retained OSV advisories:
+	// the streaming parse keeps only advisories the engine can look up for this
+	// inventory (correlate.WantedAdvisoryKeys — installed source and binary
+	// packages plus kernel aliases), dropping the rest before they are stored.
+	// This is the primary memory lever for a scan; an empty Inventory retains
+	// every advisory, so non-inventory callers are unaffected. It additionally
+	// scopes the tracker cross-check when EnableTrackerCrossCheck is on, to find
+	// source packages OVAL reports as `needed` (OVAL is normalized to advisories
+	// only at correlation time, so those readings are not yet in
+	// FeedSet.Advisories here). Fail-soft: a nil OVAL model simply contributes
+	// no OVAL-derived `needed` packages.
 	Inventory inventory.Inventory
 }
 
@@ -68,11 +75,23 @@ func (c *Client) buildUbuntu(ctx context.Context, opts BuildOptions) correlate.F
 		fs.Notices = append(fs.Notices, fmt.Sprintf("Unsupported release: security support ended on %s; newer CVEs are not assessed", opts.Release.EndOfStandardSupport))
 	}
 
+	// Scope the retained OSV advisories to this inventory when one is supplied.
+	// The OSV export carries advisories for every source package on the release
+	// (hundreds of thousands); keeping only those the engine can look up for the
+	// host's packages and kernel is what keeps a scan's memory in budget. With
+	// no inventory (nil keep) every advisory is retained, so other callers and
+	// tests are unaffected.
+	var keep func(string) bool
+	if len(opts.Inventory.Packages) > 0 {
+		wanted := correlate.WantedAdvisoryKeys(opts.Inventory)
+		keep = func(pkg string) bool { return wanted[pkg] }
+	}
+
 	// Primary feed: OSV. Availability is decided by fr.Available, not by
 	// whether the refresh itself errored: within the staleness window,
 	// FetchOSVReport returns valid cached/LKG data alongside a non-nil
 	// refresh error, and that data must still be used.
-	if adv, report, fr, err := c.FetchOSVReport(ctx, opts.Codename); fr.Available {
+	if adv, report, fr, err := c.FetchOSVReportFiltered(ctx, opts.Codename, keep); fr.Available {
 		mergeAdvisories(fs.Advisories, adv)
 		fs.Coverage = append(fs.Coverage, report.Coverage...)
 		fs.OSV = correlate.SourceStatus{Available: true}
