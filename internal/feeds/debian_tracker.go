@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/jotadcc/hfai/internal/correlate"
+
+	version "github.com/knqyf263/go-deb-version"
 )
 
 // The Debian security-tracker JSON (design §4) is the status-of-record primary
@@ -197,38 +199,51 @@ func debianTrackerAdvisory(pkg, cve, codename string, c debianTrackerCVE) (corre
 	}
 
 	// §5.5: the repositories map proves only that Debian published a fixed
-	// version in a suite, never that the host can install it. Surface it as a
-	// note; remediation stays UNKNOWN until host apt evidence is wired.
-	if note := publishedNote(row.Repositories); note != "" {
-		adv.Annotations = append(adv.Annotations, note)
-	}
+	// version in a suite, never that the host can install it. Carry it as the
+	// verified publication note; remediation stays UNKNOWN until host apt
+	// evidence is wired, and the note becomes that UNKNOWN remediation's detail.
+	adv.PublicationNote = publishedRemediationNote(codename, row)
 
 	sort.Strings(adv.Annotations)
 	return adv, true
 }
 
-// publishedNote renders the security/updates suite publication from the
-// repositories map as a short note, e.g. "fix published in bookworm-security
-// 1.2-3". The -security suite is preferred; otherwise the lexically-first suite
-// is used, so the note is deterministic.
-func publishedNote(repos map[string]string) string {
-	if len(repos) == 0 {
+// publishedRemediationNote renders the Debian tracker's publication evidence for
+// one release row as "fix published in <suite> <version>", restricted per design
+// §5.5 / review item 5 so it can never claim an unpublished fix:
+//
+//   - only a resolved row (an open/undetermined row is not a published fix);
+//   - only the host suite (<codename>) and <codename>-security, never backports
+//     or another release's suite;
+//   - only when the row carries a valid fixed version (not "" or "0") and the
+//     suite's published version is at or above it (Debian EVR comparison).
+//
+// The -security suite is preferred so the note is deterministic. An empty string
+// means there is no publication evidence for this row.
+func publishedRemediationNote(codename string, row debianTrackerRelease) string {
+	if row.Status != "resolved" {
 		return ""
 	}
-	suites := make([]string, 0, len(repos))
-	for s := range repos {
-		suites = append(suites, s)
+	fixed := row.FixedVersion
+	if fixed == "" || fixed == "0" {
+		return ""
 	}
-	sort.Strings(suites)
-	pick := ""
-	for _, s := range suites {
-		if strings.HasSuffix(s, "-security") {
-			pick = s
-			break
+	fv, err := version.NewVersion(fixed)
+	if err != nil {
+		return ""
+	}
+	for _, suite := range []string{codename + "-security", codename} {
+		published, ok := row.Repositories[suite]
+		if !ok {
+			continue
+		}
+		pv, err := version.NewVersion(published)
+		if err != nil {
+			continue // an unparsable published version is not usable evidence
+		}
+		if pv.Compare(fv) >= 0 {
+			return fmt.Sprintf("fix published in %s %s", suite, published)
 		}
 	}
-	if pick == "" {
-		pick = suites[0]
-	}
-	return fmt.Sprintf("fix published in %s %s", pick, repos[pick])
+	return ""
 }

@@ -49,6 +49,14 @@ type Advisory struct {
 	// finding keeps its real exposure state but may be scored at zero weight
 	// under the guarded conditions in internal/score. Never set for Ubuntu.
 	Informational bool
+	// PublicationNote is the Debian tracker's verified publication evidence for
+	// this reading (design §5.5): "fix published in <suite> <version>", set only
+	// for a resolved row when the host suite or <codename>-security carries a
+	// version at or above the row's valid fixed version. It proves only that
+	// Debian published a fix, never that the host can install it, so it surfaces
+	// as the detail of an UNKNOWN remediation and never as AVAILABLE_APT. Empty
+	// for every other reading and for Ubuntu.
+	PublicationNote string
 }
 
 // PrimarySource is one feed a family treats as establishing exposure. The

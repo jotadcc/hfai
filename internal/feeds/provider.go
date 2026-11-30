@@ -2,11 +2,12 @@ package feeds
 
 import (
 	"archive/zip"
-	"bytes"
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/jotadcc/hfai/internal/cache"
 	"github.com/jotadcc/hfai/internal/correlate"
@@ -121,7 +122,7 @@ func (c *Client) addDebianOSV(ctx context.Context, fs *correlate.FeedSet, rel di
 		Name:          "debian-osv-all.zip",
 		URL:           c.DebianOSVURL,
 		SchemaVersion: schemaDebianOSV,
-		Validate:      validateDebianOSVZip,
+		ValidateFile:  debianOSVZipValidator(rel.OSVEcosystem),
 	})
 	fs.Freshness = append(fs.Freshness, freshnessToShared(fr))
 	if !fr.Available {
@@ -152,7 +153,7 @@ func (c *Client) addDebianTracker(ctx context.Context, fs *correlate.FeedSet, re
 		Name:          "tracker.json",
 		URL:           c.DebianTrackerURL,
 		SchemaVersion: schemaDebianTracker,
-		Validate:      debianTrackerValidator(rel.Codename),
+		ValidateFile:  debianTrackerValidator(rel.Codename),
 	})
 	fs.Freshness = append(fs.Freshness, freshnessToShared(fr))
 	if !fr.Available {
@@ -198,30 +199,98 @@ func (c *Client) enrichShared(ctx context.Context, fs *correlate.FeedSet, opts B
 	}
 }
 
-// validateDebianOSVZip confirms a freshly fetched Debian OSV blob is a readable
-// zip with at least one JSON record, so a truncated or wrong-content download is
-// treated as corrupt by the cache and re-fetched rather than mis-parsed.
-func validateDebianOSVZip(b []byte) error {
-	zr, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
-	if err != nil {
-		return fmt.Errorf("feeds: debian OSV: open zip: %w", err)
-	}
-	for _, f := range zr.File {
-		if !f.FileInfo().IsDir() && endsWithJSON(f.Name) {
-			return nil
+// debianOSVZipValidator returns a file-backed cache validator that accepts a
+// freshly fetched Debian OSV archive only when it is a readable zip that
+// actually carries at least one record with an affected entry for the host
+// ecosystem (e.g. "Debian:12"). A truncated zip fails zip.NewReader (which reads
+// the trailing central directory), and an archive with no host-ecosystem record
+// cannot establish this release's exposure, so either is treated as an
+// unavailable primary (§3) rather than mis-parsed as "no CVEs". The archive is
+// read through an io.ReaderAt and each record is streamed, so the blob is never
+// loaded whole into memory (design §4 memory budget).
+func debianOSVZipValidator(ecosystem string) func(string) error {
+	return func(path string) error {
+		f, err := os.Open(path)
+		if err != nil {
+			return fmt.Errorf("feeds: debian OSV: open cache file: %w", err)
 		}
+		defer f.Close()
+		fi, err := f.Stat()
+		if err != nil {
+			return fmt.Errorf("feeds: debian OSV: stat cache file: %w", err)
+		}
+		zr, err := zip.NewReader(f, fi.Size())
+		if err != nil {
+			return fmt.Errorf("feeds: debian OSV: open zip: %w", err)
+		}
+		for _, ze := range zr.File {
+			if ze.FileInfo().IsDir() || !strings.HasSuffix(ze.Name, ".json") {
+				continue
+			}
+			has, err := debianOSVEntryHasEcosystem(ze, ecosystem)
+			if err != nil {
+				return err
+			}
+			if has {
+				return nil
+			}
+		}
+		return fmt.Errorf("feeds: debian OSV: archive has no records for ecosystem %q", ecosystem)
 	}
-	return fmt.Errorf("feeds: debian OSV: archive has no JSON records")
 }
 
-// debianTrackerValidator returns a cache validator that accepts the tracker
-// JSON only when it is a JSON object that actually carries the host codename.
-// A document without the codename cannot establish exposure for this release, so
-// it must be treated as an unavailable primary (§3), never as "no CVEs".
-func debianTrackerValidator(codename string) func([]byte) error {
-	key := []byte(`"` + codename + `"`)
-	return func(b []byte) error {
-		dec := json.NewDecoder(bytes.NewReader(b))
+// debianOSVEntryHasEcosystem reports whether one zip entry is an OSV record with
+// an affected entry in ecosystem, decoding only the affected package ecosystems
+// from the streamed entry. A single malformed record is not a match (and not an
+// error): the scan's parser records it as a coverage gap, but one bad record
+// must not fail validation of an otherwise usable archive.
+func debianOSVEntryHasEcosystem(ze *zip.File, ecosystem string) (bool, error) {
+	rc, err := ze.Open()
+	if err != nil {
+		return false, fmt.Errorf("feeds: debian OSV: open %q: %w", ze.Name, err)
+	}
+	defer rc.Close()
+	var rec struct {
+		Affected []struct {
+			Package struct {
+				Ecosystem string `json:"ecosystem"`
+			} `json:"package"`
+		} `json:"affected"`
+	}
+	if err := json.NewDecoder(rc).Decode(&rec); err != nil {
+		return false, nil
+	}
+	for _, a := range rec.Affected {
+		if a.Package.Ecosystem == ecosystem {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// trackerValidateCVE projects a tracker CVE to just its release codenames: the
+// values are decoded into struct{}, so the host-codename check runs without
+// materializing each release object (design §4 memory budget).
+type trackerValidateCVE struct {
+	Releases map[string]struct{} `json:"releases"`
+}
+
+// debianTrackerValidator returns a file-backed cache validator that accepts the
+// tracker JSON only when it both (a) decodes completely — every top-level value
+// and the closing object delimiter, so a truncated document fails — and (b)
+// carries at least one real release row for the host codename (a codename key in
+// some CVE's releases map, not a substring match anywhere in the bytes). A
+// document missing the host codename cannot establish this release's exposure,
+// so it is treated as an unavailable primary (§3), never as "no CVEs". The file
+// is streamed through a json.Decoder and never loaded whole into memory.
+func debianTrackerValidator(codename string) func(string) error {
+	return func(path string) error {
+		f, err := os.Open(path)
+		if err != nil {
+			return fmt.Errorf("feeds: debian tracker: open cache file: %w", err)
+		}
+		defer f.Close()
+		dec := json.NewDecoder(bufio.NewReaderSize(f, 1<<20))
 		tok, err := dec.Token()
 		if err != nil {
 			return fmt.Errorf("feeds: debian tracker: read opening token: %w", err)
@@ -229,16 +298,34 @@ func debianTrackerValidator(codename string) func([]byte) error {
 		if d, ok := tok.(json.Delim); !ok || d != '{' {
 			return fmt.Errorf("feeds: debian tracker: expected a JSON object")
 		}
-		if !bytes.Contains(b, key) {
-			return fmt.Errorf("feeds: debian tracker: no rows for %q", codename)
+		found := false
+		for dec.More() {
+			if _, err := dec.Token(); err != nil { // source-package key
+				return fmt.Errorf("feeds: debian tracker: read source package key: %w", err)
+			}
+			var cves map[string]trackerValidateCVE
+			if err := dec.Decode(&cves); err != nil {
+				return fmt.Errorf("feeds: debian tracker: decode value: %w", err)
+			}
+			for _, cv := range cves {
+				if _, ok := cv.Releases[codename]; ok {
+					found = true
+				}
+			}
+		}
+		// Consume the closing delimiter: a document truncated before it fails here.
+		closing, err := dec.Token()
+		if err != nil {
+			return fmt.Errorf("feeds: debian tracker: read closing token: %w", err)
+		}
+		if d, ok := closing.(json.Delim); !ok || d != '}' {
+			return fmt.Errorf("feeds: debian tracker: object not terminated")
+		}
+		if !found {
+			return fmt.Errorf("feeds: debian tracker: no release rows for %q", codename)
 		}
 		return nil
 	}
-}
-
-func endsWithJSON(name string) bool {
-	const suffix = ".json"
-	return len(name) >= len(suffix) && name[len(name)-len(suffix):] == suffix
 }
 
 // sourcePackageSet turns a source-package slice into a membership set. A nil or

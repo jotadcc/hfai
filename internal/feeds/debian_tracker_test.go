@@ -146,7 +146,7 @@ func TestParseDebianTrackerWantedFilter(t *testing.T) {
 		t.Fatalf("parse: %v", err)
 	}
 	if len(only) != 1 || len(only["dnsdist"]) == 0 {
-		t.Fatalf("wanted filter kept %v, want only dnsdist", keysOf(only))
+		t.Fatalf("wanted filter kept %v, want only dnsdist", trackerKeysOf(only))
 	}
 	all, err := ParseDebianTracker(bytes.NewReader(raw), "bookworm", nil)
 	if err != nil {
@@ -157,7 +157,7 @@ func TestParseDebianTrackerWantedFilter(t *testing.T) {
 	}
 }
 
-func keysOf(m map[string][]correlate.Advisory) []string {
+func trackerKeysOf(m map[string][]correlate.Advisory) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {
 		out = append(out, k)

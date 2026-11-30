@@ -95,12 +95,29 @@ type Result struct {
 	Checked  int `json:"checked"`
 	// Counts are unique non-clean CVEs by severity tier, for the share card.
 	Counts Counts `json:"counts"`
+	// Informational lists Debian "unimportant" findings scored at zero weight
+	// (§5.3). They keep their real exposure state and are reported separately so
+	// they stay visible — never folded into the score, never read as clean. The
+	// count is len(Informational).
+	Informational []InformationalFinding `json:"informational,omitempty"`
 	// Explain shows how every point of the score was obtained.
 	Explain Explain `json:"explain"`
 	// Components summarize the findings per package (the kernel is one).
 	Components []Component `json:"components,omitempty"`
 	// Actions group remediation per component and fix target.
 	Actions []Action `json:"actions,omitempty"`
+}
+
+// InformationalFinding is one zero-weight Debian "unimportant" finding (§5.3),
+// reported so it stays visible with its real exposure state even though it adds
+// nothing to the score.
+type InformationalFinding struct {
+	CVE       string `json:"cve,omitempty"`
+	Component string `json:"component"`
+	// Exposure is the real exposure state (never NOT_EXPOSED here), so the
+	// finding never reads as fixed.
+	Exposure string `json:"exposure"`
+	Priority string `json:"priority,omitempty"`
 }
 
 // Counts of unique non-clean CVEs by severity tier.
@@ -335,7 +352,16 @@ func Score(res correlate.Result) Result {
 			continue // contributes 0 and is not listed
 		}
 		if s.informationalZero {
-			continue // zero weight: no rank slot, no tail, not listed (§5.3)
+			// Zero weight: no rank slot, no tail, not in the scored findings
+			// (§5.3). It is still surfaced separately with its real exposure
+			// state so it stays visible and never reads as clean.
+			out.Informational = append(out.Informational, InformationalFinding{
+				CVE:       s.f.CVE,
+				Component: s.comp,
+				Exposure:  string(s.f.Exposure),
+				Priority:  s.f.Priority,
+			})
+			continue
 		}
 		live = append(live, s)
 		c := comps[s.comp]

@@ -38,6 +38,47 @@ func TestUnimportantZeroWeight(t *testing.T) {
 	}
 }
 
+// TestUnimportantStaysVisible: a zero-weight unimportant finding is excluded
+// from the score but still reported in Result.Informational, with its real
+// exposure state, so it never disappears or reads as clean (review item 3).
+func TestUnimportantStaysVisible(t *testing.T) {
+	base := fnd(7, "pkg-7", "medium", correlate.VulnerableNoFix, correlate.RemediationNoVerifiedPath)
+	scored := informational(base)
+	scored.KnownExploited = bp(false) // KEV checked, not listed: zero weight
+	r := run(scored)
+	if r.Score != 0 {
+		t.Fatalf("precondition: zero-weight unimportant scored %d, want 0", r.Score)
+	}
+	if len(r.Informational) != 1 {
+		t.Fatalf("informational list = %+v, want exactly one entry", r.Informational)
+	}
+	inf := r.Informational[0]
+	if inf.CVE != base.CVE || inf.Component != "pkg-7" {
+		t.Errorf("informational entry = %+v, want CVE %s component pkg-7", inf, base.CVE)
+	}
+	if inf.Exposure != string(correlate.VulnerableNoFix) {
+		t.Errorf("informational exposure = %q, want %s (real state, never clean)", inf.Exposure, correlate.VulnerableNoFix)
+	}
+	if inf.Priority != "medium" {
+		t.Errorf("informational priority = %q, want medium", inf.Priority)
+	}
+	// It must not also appear as a scored contribution.
+	for _, c := range r.Explain.Contributions {
+		if c.CVE == base.CVE {
+			t.Errorf("zero-weight finding must not be a scored contribution: %+v", c)
+		}
+	}
+}
+
+// A scored finding (not informational, or informational but not zero-weighted)
+// must not leak into the informational list.
+func TestNonZeroWeightNotInformational(t *testing.T) {
+	r := run(fnd(8, "pkg-8", "high", correlate.VulnerableNoFix, correlate.RemediationNoVerifiedPath))
+	if len(r.Informational) != 0 {
+		t.Fatalf("scored finding leaked into informational list: %+v", r.Informational)
+	}
+}
+
 // TestUnimportantKEVListedNeverDiscounted: a KEV-listed unimportant finding is
 // scored exactly like a normal KEV finding — the KEV floor applies and the
 // informational flag changes nothing.
