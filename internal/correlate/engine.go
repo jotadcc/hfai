@@ -89,9 +89,27 @@ func Correlate(inv inventory.Inventory, feeds FeedSet) Result {
 
 	for _, sv := range distinctSourceVersions(inv.Packages) {
 		advisories := append([]Advisory(nil), feeds.Advisories[sv.pkg]...)
+		// The running kernel's own (source, version) group is routed into the
+		// running-kernel component below. Within it, only the running image
+		// binary's advisories may be scored: a sibling image flavor built from the
+		// same source version (e.g. linux-image-...-generic next to the running
+		// ...-generic-64k) is a different, non-running image, so an advisory keyed
+		// to that sibling binary must not become a running-kernel finding — it is
+		// listed informationally only (docs/scoring.md §Running kernel is the only
+		// scored kernel image). Non-image companions (headers/tools/modules) and
+		// the running binary itself keep today's behaviour. When the running
+		// binary is unresolved (runningBinary == "") we cannot tell the siblings
+		// apart, so we fail closed and keep collecting every binary-keyed advisory
+		// that could apply to the running kernel.
+		runningKernelGroup := kernelKnown && sv.pkg == kernelSrc && sv.ver == kernelVer
 		for _, p := range inv.Packages {
 			if p.SourcePackage != sv.pkg || p.SourceVersion != sv.ver {
 				continue
+			}
+			if runningKernelGroup && runningBinary != "" && isKernelImageBinary(p.BinaryPackage) {
+				if name, _, _ := strings.Cut(p.BinaryPackage, ":"); name != runningBinary {
+					continue // sibling (non-running) image binary: never scored
+				}
 			}
 			for _, a := range feeds.Advisories[p.BinaryPackage] {
 				if a.BinaryPackage == p.BinaryPackage {

@@ -462,6 +462,77 @@ func TestBetaSiblingFlavorAtRunningVersionIsInformational(t *testing.T) {
 	}
 }
 
+// Regression for the review follow-up: an advisory keyed specifically to a
+// sibling (non-running) kernel image binary must not become a running-kernel
+// finding. The running image is linux-image-6.8.0-151-generic-64k and a generic
+// sibling of the same source version is installed; both share the running
+// source (source-keyed advisories legitimately apply to the running kernel), so
+// the package loop collects binary-keyed advisories for every image binary in
+// the group. An advisory keyed to the sibling binary (not the source, not the
+// running binary) must be dropped — it neither produces a finding nor changes
+// the score (identical finding set) — while an advisory keyed to the running
+// binary still produces its finding. Since the score is a pure function of the
+// findings, an unchanged finding set is an unchanged score. CVE IDs are
+// SYNTHETIC.
+func TestSiblingBinaryKeyedAdvisoryIsNotScored(t *testing.T) {
+	running := dpkg.ResolvedPackage{BinaryPackage: "linux-image-6.8.0-151-generic-64k", BinaryVersion: "6.8.0-151.151", SourcePackage: "linux-signed", SourceVersion: "6.8.0-151.151"}
+	sibling := dpkg.ResolvedPackage{BinaryPackage: "linux-image-6.8.0-151-generic", BinaryVersion: "6.8.0-151.151", SourcePackage: "linux-signed", SourceVersion: "6.8.0-151.151"}
+	userspace := dpkg.ResolvedPackage{BinaryPackage: "linux-headers-6.8.0-151-generic-64k", BinaryVersion: "6.8.0-151.151", SourcePackage: "linux", SourceVersion: "6.8.0-151.151"}
+	pkgs := []dpkg.ResolvedPackage{running, sibling, userspace}
+	inv := inventory.Inventory{
+		Arch:     "amd64",
+		Release:  system.OSRelease{VersionCodename: "noble"},
+		Packages: pkgs,
+		Kernel:   dpkg.ResolveKernel("6.8.0-151-generic-64k", pkgs),
+	}
+
+	// A source-keyed advisory that legitimately applies to the running kernel is
+	// the baseline the binary-keyed advisories must be measured against.
+	feeds := func(extra map[string][]Advisory) FeedSet {
+		osv, oval := primaryUp()
+		adv := map[string][]Advisory{
+			"linux-signed": {{CVE: "CVE-SYNTHETIC-7400", SourcePackage: "linux-signed", Status: "needed", Source: "oval", Priority: "high"}},
+		}
+		for k, v := range extra {
+			adv[k] = append(adv[k], v...)
+		}
+		return FeedSet{OSV: osv, OVAL: oval, Advisories: adv}
+	}
+
+	baseline := Correlate(inv, feeds(nil))
+
+	// An advisory keyed to the sibling (non-running) image binary: it must not
+	// produce a finding, and must leave the finding set (and thus the score)
+	// byte-for-byte unchanged.
+	siblingKeyed := Correlate(inv, feeds(map[string][]Advisory{
+		"linux-image-6.8.0-151-generic": {{CVE: "CVE-SYNTHETIC-7401", BinaryPackage: "linux-image-6.8.0-151-generic", Status: "needed", Source: "oval", Priority: "critical"}},
+	}))
+	for _, f := range siblingKeyed.Findings {
+		if f.CVE == "CVE-SYNTHETIC-7401" {
+			t.Errorf("sibling-binary-keyed advisory must not produce a running-kernel finding: %+v", f)
+		}
+	}
+	if len(baseline.Findings) != len(siblingKeyed.Findings) {
+		t.Fatalf("sibling-binary-keyed advisory changed the finding count: baseline %+v vs %+v", baseline.Findings, siblingKeyed.Findings)
+	}
+	for i := range baseline.Findings {
+		b, s := baseline.Findings[i], siblingKeyed.Findings[i]
+		if b.CVE != s.CVE || b.SourcePackage != s.SourcePackage || b.InstalledVersion != s.InstalledVersion || b.Exposure != s.Exposure {
+			t.Errorf("finding %d changed with the sibling-keyed advisory: %+v vs %+v", i, b, s)
+		}
+	}
+
+	// An advisory keyed to the running image binary still produces its finding,
+	// assessed at the running kernel's own (source, version).
+	runningKeyed := Correlate(inv, feeds(map[string][]Advisory{
+		"linux-image-6.8.0-151-generic-64k": {{CVE: "CVE-SYNTHETIC-7402", BinaryPackage: "linux-image-6.8.0-151-generic-64k", Status: "needed", Source: "oval", Priority: "high"}},
+	}))
+	f := findingFor(t, runningKeyed, "CVE-SYNTHETIC-7402", "linux-signed", "6.8.0-151.151")
+	if f.Exposure != VulnerableNoFix {
+		t.Errorf("running-binary-keyed advisory exposure = %q, want VULNERABLE_NO_FIX", f.Exposure)
+	}
+}
+
 // A userspace package at the running kernel's ABI is already above the fix,
 // while the running image is still below it. The advisory must be assessed
 // against the running image's version, not the userspace version.
