@@ -84,6 +84,125 @@ func (tr testTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return rec.Result(), nil
 }
 
+// TestFetchFileFileBacked exercises the file-backed FetchFile path end to end:
+// a fresh download is streamed to a cache file whose on-disk bytes match, a
+// conditional 304 serves the same file, a corrupt blob falls back to the
+// last-known-good file, and a download that fails ValidateFile never overwrites
+// a good cache. ValidateFile is given the path, never the bytes.
+func TestFetchFileFileBacked(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	status := http.StatusOK
+	body := "first"
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", "tag")
+		w.WriteHeader(status)
+		if status == http.StatusOK {
+			_, _ = w.Write([]byte(body))
+		}
+	})
+	c, err := New(Config{Root: t.TempDir(), HTTPClient: &http.Client{Transport: testTransport{handler}}, Clock: func() time.Time { return now }, MaxRetries: 1, Sleep: func(time.Duration) {}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// ValidateFile accepts any non-empty file read from its path.
+	validate := func(path string) error {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if len(b) == 0 {
+			return errors.New("empty file")
+		}
+		return nil
+	}
+	req := Request{Source: "filebacked", URL: "https://synthetic.invalid/feed", SchemaVersion: 1, ValidateFile: validate}
+
+	path, fr, err := c.FetchFile(context.Background(), req)
+	if err != nil || !fr.Available {
+		t.Fatalf("first: %v %+v", err, fr)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "first" {
+		t.Fatalf("cache file = %q, want first", got)
+	}
+
+	// 304 keeps the same file.
+	now = now.Add(time.Hour)
+	status = http.StatusNotModified
+	path2, _, err := c.FetchFile(context.Background(), req)
+	if err != nil || path2 != path {
+		t.Fatalf("304: path %q (want %q) err %v", path2, path, err)
+	}
+	if got, _ := os.ReadFile(path2); string(got) != "first" {
+		t.Fatalf("304 cache file = %q, want first", got)
+	}
+
+	// A second good download promotes "first" to last-known-good.
+	status = http.StatusOK
+	body = "second"
+	if _, _, err := c.FetchFile(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	// Corrupt the live blob, then an outage falls back to the LKG file ("first").
+	if err := os.WriteFile(c.blobPath(req), []byte("corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	status = http.StatusServiceUnavailable
+	lkgPath, fr, err := c.FetchFile(context.Background(), req)
+	if err == nil || !fr.Available || !fr.Stale {
+		t.Fatalf("LKG fallback: path %q fr %+v err %v", lkgPath, fr, err)
+	}
+	if got, _ := os.ReadFile(lkgPath); string(got) != "first" {
+		t.Fatalf("LKG file = %q, want first", got)
+	}
+}
+
+// TestFetchFileRejectsInvalidDownload confirms a 200 download that fails
+// ValidateFile is dropped and the previous good cache is served instead, so a
+// truncated or host-less document never overwrites usable data.
+func TestFetchFileRejectsInvalidDownload(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	body := "good"
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(body))
+	})
+	c, err := New(Config{Root: t.TempDir(), HTTPClient: &http.Client{Transport: testTransport{handler}}, Clock: func() time.Time { return now }, MaxRetries: 0, Sleep: func(time.Duration) {}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Reject anything containing "bad".
+	validate := func(path string) error {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if string(b) == "bad" {
+			return errors.New("invalid document")
+		}
+		return nil
+	}
+	req := Request{Source: "reject", URL: "https://synthetic.invalid/feed", SchemaVersion: 1, ValidateFile: validate}
+
+	path, _, err := c.FetchFile(context.Background(), req)
+	if err != nil {
+		t.Fatalf("prime: %v", err)
+	}
+	// Next refresh returns an invalid body: the good cache must survive.
+	body = "bad"
+	served, fr, err := c.FetchFile(context.Background(), req)
+	if err == nil {
+		t.Fatalf("an invalid download must surface an error, got path %q", served)
+	}
+	if !fr.Available {
+		t.Fatalf("the previous good cache must still be served: %+v", fr)
+	}
+	if got, _ := os.ReadFile(served); string(got) != "good" {
+		t.Fatalf("served %q, want the retained good body", got)
+	}
+	if served != path {
+		t.Fatalf("served path %q, want the cached blob %q", served, path)
+	}
+}
+
 // TestValidateCalledOncePerFetch pins the parse-once invariant the offline
 // cache relies on for its memory budget: on every path that serves data,
 // Request.Validate (a full parse) runs exactly once. In particular a refresh

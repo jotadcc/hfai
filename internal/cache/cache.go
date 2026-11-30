@@ -83,6 +83,12 @@ type Request struct {
 	// fails Validate is treated as corrupt (deleted and re-fetched). It may be
 	// nil when a checksum match is sufficient.
 	Validate func([]byte) error
+	// ValidateFile is the file-backed counterpart of Validate, used only by
+	// FetchFile: it validates the blob by its on-disk path so a large feed (the
+	// Debian OSV zip, the tracker JSON) is parsed straight from the file through
+	// an io.ReaderAt / streaming decoder and never loaded whole into memory
+	// (design §4 memory budget). A blob that fails it is treated as corrupt.
+	ValidateFile func(path string) error
 }
 
 // Result is the outcome of a Fetch.
@@ -326,25 +332,278 @@ func (c *Cache) Fetch(ctx context.Context, r Request) (Result, error) {
 	return Result{Freshness: Freshness{Source: r.Source, Available: false}}, fmt.Errorf("cache: %q unavailable and no usable cache: %w", r.Source, wrapFetchErr(err))
 }
 
-// FetchFile is Fetch, but returns the on-disk path of the validated blob
-// instead of its bytes. It exists for feeds too large to hold in memory as a
-// single []byte — the Debian OSV zip (read through zip.NewReader on an
-// io.ReaderAt) and the Debian security-tracker JSON (parsed with a streaming
-// json.Decoder) — which open the cache file directly and keep only the wanted
-// records (docs/architecture.md §Offline cache; design §4 memory budget). All
-// refresh, validation, corruption-recovery and staleness behaviour is Fetch's;
-// only the return shape differs. The path is valid until the next refresh of
-// the same request.
+// FetchFile is Fetch's file-backed counterpart: it returns the on-disk path of
+// the validated blob instead of its bytes, and — unlike Fetch — never holds the
+// whole blob in memory. The download is streamed to a temp file in the cache
+// dir while its checksum is computed on the fly, the cached blob's checksum is
+// read by streaming the file, and validation runs through Request.ValidateFile
+// on the file path (the Debian OSV zip through zip.NewReader on an io.ReaderAt,
+// the tracker JSON through a streaming json.Decoder). No os.ReadFile/io.ReadAll
+// of the whole blob happens on any path (design §4 memory budget).
+//
+// It otherwise mirrors Fetch's control flow exactly: conditional GET, the 304
+// fast path, parse-on-serve validation, the last-known-good fallback, and the
+// staleness window all behave identically. Ubuntu's Fetch is untouched. The
+// returned path is valid until the next refresh of the same request.
 func (c *Cache) FetchFile(ctx context.Context, r Request) (string, Freshness, error) {
-	res, err := c.Fetch(ctx, r)
-	if !res.Freshness.Available {
-		return "", res.Freshness, err
+	if err := os.MkdirAll(filepath.Join(c.cfg.Root, r.Source), 0o755); err != nil {
+		return "", Freshness{Source: r.Source}, fmt.Errorf("cache: create source dir for %q: %w", r.Source, err)
 	}
-	path := c.blobPath(r)
-	if res.UsedLKG {
-		path = c.lkgBlobPath(r)
+	blobPath, metaPath := c.blobPath(r), c.metaPath(r)
+
+	// Cheap integrity checks only (meta, schema, streamed checksum); the full
+	// ValidateFile parse is deferred until the data is about to be served, so a
+	// refresh that replaces the blob never parses the old archive.
+	existing, existErr := c.loadCheckedFile(r, blobPath, metaPath)
+	if existErr != nil && !errors.Is(existErr, os.ErrNotExist) {
+		_ = os.Remove(blobPath)
+		_ = os.Remove(metaPath)
+		existing = nil
 	}
-	return path, res.Freshness, err
+
+	resp, tmpPath, sum, status, err := c.doRequestFile(ctx, r, existing)
+	switch {
+	case err == nil && status == http.StatusNotModified && existing != nil:
+		// 304: we serve the cached blob, so validate it (a full parse) first.
+		if verr := validateFile(r, blobPath); verr != nil {
+			_ = os.Remove(blobPath)
+			_ = os.Remove(metaPath)
+			existing = nil
+			err = &ValidationError{Source: r.Source, Err: verr}
+			break
+		}
+		existing.FetchedAt = c.now()
+		if werr := writeMeta(metaPath, existing); werr != nil {
+			return "", Freshness{Source: r.Source}, werr
+		}
+		return blobPath, c.freshness(r.Source, existing.FetchedAt), nil
+
+	case err == nil && status == http.StatusOK:
+		if verr := validateFile(r, tmpPath); verr != nil {
+			// A usable-looking download that does not parse: drop it and keep the
+			// good cache (fall through to the cache/LKG fallback).
+			_ = os.Remove(tmpPath)
+			err = &ValidationError{Source: r.Source, Err: verr}
+			break
+		}
+		// Promote the previous good blob to last-known-good before overwriting.
+		if existing != nil {
+			_ = c.promoteLKGFile(r, existing)
+		}
+		m := &meta{
+			Source:        r.Source,
+			URL:           r.URL,
+			FetchedAt:     c.now(),
+			ETag:          resp.Header.Get("ETag"),
+			LastModified:  resp.Header.Get("Last-Modified"),
+			SchemaVersion: r.SchemaVersion,
+			Checksum:      sum,
+		}
+		if werr := os.Rename(tmpPath, blobPath); werr != nil {
+			_ = os.Remove(tmpPath)
+			return "", Freshness{Source: r.Source}, fmt.Errorf("cache: install blob for %q: %w", r.Source, werr)
+		}
+		if werr := writeMeta(metaPath, m); werr != nil {
+			return "", Freshness{Source: r.Source}, werr
+		}
+		return blobPath, c.freshness(r.Source, m.FetchedAt), nil
+	}
+
+	// Network failed, an unusable status, the download did not validate, or the
+	// 304 blob was corrupt. Serve whatever cache we still trust, validating it
+	// first; a blob that fails here is corrupt (fail closed).
+	if existing != nil {
+		if verr := validateFile(r, blobPath); verr == nil {
+			return blobPath, c.freshness(r.Source, existing.FetchedAt), wrapFetchErr(err)
+		}
+		_ = os.Remove(blobPath)
+		_ = os.Remove(metaPath)
+	}
+
+	// Fall back to the last-known-good blob, flagged stale.
+	if lkgMeta, lerr := c.loadValidFile(r, c.lkgBlobPath(r), c.lkgMetaPath(r)); lerr == nil {
+		fr := c.freshness(r.Source, lkgMeta.FetchedAt)
+		fr.Stale = true
+		return c.lkgBlobPath(r), fr, wrapFetchErr(err)
+	}
+
+	return "", Freshness{Source: r.Source, Available: false}, fmt.Errorf("cache: %q unavailable and no usable cache: %w", r.Source, wrapFetchErr(err))
+}
+
+// loadCheckedFile is loadChecked for FetchFile: it runs the same cheap integrity
+// checks (meta readability, source/URL identity, schema version, checksum) but
+// reads the blob's checksum by streaming the file rather than loading it, so the
+// large Debian blobs are never held in memory. It returns os.ErrNotExist when
+// the blob or meta is absent and errCorrupt when a check fails.
+func (c *Cache) loadCheckedFile(r Request, blobPath, metaPath string) (*meta, error) {
+	m, err := readMeta(metaPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, os.ErrNotExist
+		}
+		return nil, fmt.Errorf("%w: meta unreadable: %v", errCorrupt, err)
+	}
+	if m.Source != r.Source || m.URL != r.URL {
+		return nil, fmt.Errorf("%w: source or URL mismatch", errCorrupt)
+	}
+	if m.SchemaVersion != r.SchemaVersion {
+		return nil, fmt.Errorf("%w: schema version %d != %d", errCorrupt, m.SchemaVersion, r.SchemaVersion)
+	}
+	sum, err := fileChecksum(blobPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, os.ErrNotExist
+		}
+		return nil, fmt.Errorf("%w: blob unreadable: %v", errCorrupt, err)
+	}
+	if sum != m.Checksum {
+		return nil, fmt.Errorf("%w: checksum mismatch", errCorrupt)
+	}
+	return m, nil
+}
+
+// loadValidFile is loadCheckedFile followed by Request.ValidateFile (a full
+// parse from the file), used for the last-known-good blob at the moment it is
+// about to be served.
+func (c *Cache) loadValidFile(r Request, blobPath, metaPath string) (*meta, error) {
+	m, err := c.loadCheckedFile(r, blobPath, metaPath)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateFile(r, blobPath); err != nil {
+		return nil, fmt.Errorf("%w: %v", errCorrupt, err)
+	}
+	return m, nil
+}
+
+func validateFile(r Request, path string) error {
+	if r.ValidateFile == nil {
+		return nil
+	}
+	return r.ValidateFile(path)
+}
+
+// fileChecksum streams a file through sha256 so a large blob's checksum is
+// computed without holding the file in memory.
+func fileChecksum(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// promoteLKGFile moves the current blob to the last-known-good slot (a cheap
+// rename rather than a re-read) and copies its meta, before a fresh download
+// overwrites it.
+func (c *Cache) promoteLKGFile(r Request, m *meta) error {
+	if err := os.Rename(c.blobPath(r), c.lkgBlobPath(r)); err != nil {
+		return err
+	}
+	return writeMeta(c.lkgMetaPath(r), m)
+}
+
+// doRequestFile mirrors doRequest but, on a 200, streams the body to a temp file
+// in the source dir while computing its checksum, returning the temp path and
+// checksum instead of a body slice. Caller owns the temp file (rename it into
+// place or remove it). A 304 or other status returns no temp file.
+func (c *Cache) doRequestFile(ctx context.Context, r Request, existing *meta) (*http.Response, string, string, int, error) {
+	if r.URL == "" {
+		return nil, "", "", 0, errors.New("cache: request URL is empty")
+	}
+
+	reqCtx := ctx
+	var cancel context.CancelFunc
+	if c.cfg.SourceBudget > 0 {
+		reqCtx, cancel = context.WithTimeout(ctx, c.cfg.SourceBudget)
+		defer cancel()
+	}
+
+	var lastErr error
+	attempts := c.cfg.MaxRetries + 1
+	for attempt := 0; attempt < attempts; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-reqCtx.Done():
+				return nil, "", "", 0, fmt.Errorf("cache: source budget exceeded for %q: %w", r.Source, reqCtx.Err())
+			default:
+			}
+			c.cfg.Sleep(c.cfg.Backoff(attempt))
+		}
+
+		resp, tmpPath, sum, status, err := c.attemptFile(reqCtx, r, existing)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		switch {
+		case status == http.StatusNotModified, status == http.StatusOK:
+			return resp, tmpPath, sum, status, nil
+		case status >= 500 || status == http.StatusTooManyRequests:
+			lastErr = &StatusError{Source: r.Source, Status: status}
+			continue // retryable
+		default:
+			return resp, tmpPath, sum, status, &StatusError{Source: r.Source, Status: status}
+		}
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("cache: %q exhausted %d attempts", r.Source, attempts)
+	}
+	return nil, "", "", 0, lastErr
+}
+
+func (c *Cache) attemptFile(ctx context.Context, r Request, existing *meta) (*http.Response, string, string, int, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, c.cfg.RequestTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, r.URL, nil)
+	if err != nil {
+		return nil, "", "", 0, fmt.Errorf("cache: build request for %q: %w", r.Source, err)
+	}
+	for k, v := range r.Header {
+		req.Header.Set(k, v)
+	}
+	if existing != nil {
+		if existing.ETag != "" {
+			req.Header.Set("If-None-Match", existing.ETag)
+		}
+		if existing.LastModified != "" {
+			req.Header.Set("If-Modified-Since", existing.LastModified)
+		}
+	}
+
+	resp, err := c.cfg.HTTPClient.Do(req)
+	if err != nil {
+		return nil, "", "", 0, fmt.Errorf("cache: request %q: %w", r.Source, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusNotModified || resp.StatusCode != http.StatusOK {
+		return resp, "", "", resp.StatusCode, nil
+	}
+
+	// Stream the 200 body straight to a temp file, checksumming as it goes, so
+	// the blob is never held in memory.
+	tmp, err := os.CreateTemp(filepath.Join(c.cfg.Root, r.Source), ".tmp-dl-*")
+	if err != nil {
+		return nil, "", "", 0, fmt.Errorf("cache: create temp for %q: %w", r.Source, err)
+	}
+	h := sha256.New()
+	if _, err := io.Copy(tmp, io.TeeReader(resp.Body, h)); err != nil {
+		tmp.Close()
+		os.Remove(tmp.Name())
+		return nil, "", "", 0, fmt.Errorf("cache: stream body for %q: %w", r.Source, err)
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmp.Name())
+		return nil, "", "", 0, fmt.Errorf("cache: finalize temp for %q: %w", r.Source, err)
+	}
+	return resp, tmp.Name(), hex.EncodeToString(h.Sum(nil)), resp.StatusCode, nil
 }
 
 func wrapFetchErr(err error) error {

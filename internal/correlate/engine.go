@@ -448,7 +448,7 @@ func mergeCandidates(cve, pkg, installed string, cands []candidate, feeds FeedSe
 		Priority:         pickPriority(cands),
 		Source:           joinSources(cands),
 		DisclosureDate:   pickDisclosure(cands),
-		Informational:    anyInformational(cands),
+		Informational:    conservativeInformational(cands),
 
 		fixUnverifiable: anyKernelFixUnresolved(cands) || !fixedComparable(best, cands),
 	}
@@ -651,16 +651,27 @@ func pickPriority(cands []candidate) string {
 	return ""
 }
 
-// anyInformational reports whether any reading flagged the CVE as a Debian
-// "unimportant" finding (design §5.3). The scorer applies the guarded
-// zero-weight rule; here it is just carried onto the Finding.
-func anyInformational(cands []candidate) bool {
+// conservativeInformational reports whether a merged (CVE, source package)
+// finding may be treated as a Debian "unimportant" informational reading.
+// Design §5.3 requires this to be decided conservatively across sources: the
+// zero-weight treatment is only safe when *every* reading for the pair agrees
+// it is unimportant. A single reading that is not flagged unimportant — a
+// tracker row or OSV range with a real urgency, or any other non-unimportant
+// reading — outweighs an unimportant one, so the finding keeps normal weight
+// and never has a higher-severity reading silently zeroed. With no
+// informational reading at all (every Ubuntu finding, any Debian finding with a
+// real urgency) it is false, so no such finding is ever discounted. The scorer
+// applies the remaining §5.3 guards (known affected state, KEV checked).
+func conservativeInformational(cands []candidate) bool {
+	if len(cands) == 0 {
+		return false
+	}
 	for _, c := range cands {
-		if c.adv.Informational {
-			return true
+		if !c.adv.Informational {
+			return false
 		}
 	}
-	return false
+	return true
 }
 
 // mergedAnnotations collects every provider annotation across the candidates,
