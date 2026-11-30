@@ -295,7 +295,8 @@ policy.
   `~/.local/state/hfai` if that variable isn't set) so `hfai share` can
   reuse it without a full re-scan. That file holds the score, level,
   verdict, counts and confidence needed to render the card — it does not
-  store your package inventory, nor package names or CVE IDs.
+  store your package inventory. For findings enriched by NVD, it stores the
+  CVE ID, source package, installed version and CVSS provenance.
 - You decide what to share; HFAI does not post anything for you.
 
 ## Exit codes
