@@ -116,35 +116,84 @@ func (c *Client) FetchOSVReport(ctx context.Context, codename string) (map[strin
 // avoids materialising advisories for the thousands of packages it does not
 // install. Coverage reporting is unaffected (see ParseOSVAllReportFiltered).
 //
-// The cache Validate hook is the cheap osvArchiveUsable streaming check rather
-// than a full parse, so the archive is decompressed and parsed once per scan
-// (here) instead of twice (validate + use).
+// The cache Validate hook fully parses the whole stream (parseOSVForValidation)
+// before the cache promotes a download, so a tarball corrupt or truncated
+// anywhere — not only before its first advisory — is rejected and never
+// overwrites a good cache. To keep the archive parsed only once per scan, the
+// validated result is captured in parsed* and reused here when the bytes the
+// cache returned are the ones that were just validated (the common 304, fresh
+// download and cache/LKG fallback paths all satisfy this); the defensive
+// re-parse below only runs if that identity does not hold.
 func (c *Client) FetchOSVReportFiltered(ctx context.Context, codename string, keep func(string) bool) (map[string][]correlate.Advisory, OSVParseReport, cache.Freshness, error) {
+	var (
+		parsedData   []byte
+		parsedAdv    map[string][]correlate.Advisory
+		parsedReport OSVParseReport
+	)
 	res, err := c.fetch(ctx, fetchSpec{source: "osv", name: "osv-all.tar.xz", url: c.OSVURL, schema: schemaOSV, validate: func(b []byte) error {
-		return osvArchiveUsable(bytes.NewReader(b), codename)
+		adv, report, verr := parseOSVForValidation(b, codename, keep)
+		if verr != nil {
+			return verr
+		}
+		parsedData, parsedAdv, parsedReport = b, adv, report
+		return nil
 	}})
 	if err != nil && !res.Freshness.Available {
 		return nil, OSVParseReport{}, res.Freshness, fmt.Errorf("feeds: OSV: %w", err)
 	}
 	refreshErr := err
-	adv, report, err := ParseOSVAllReportFiltered(bytes.NewReader(res.Data), codename, keep)
-	if err == nil && keep == nil {
-		// osvUsable rejects an archive with no advisory for the release. It is
-		// only meaningful on the unfiltered path: with a keep predicate an empty
-		// result means the host installs nothing the archive carries an advisory
-		// for (a clean, assessed outcome), not an unusable feed — and the archive
-		// itself was already confirmed usable by the osvArchiveUsable validate
-		// hook before res.Data was returned.
-		err = osvUsable(adv)
-	}
-	if err != nil {
-		// Data that cannot be parsed or carries no records for the release
-		// is not a usable primary feed: report it unavailable so the engine
-		// records a coverage gap instead of an empty, "complete" feed.
-		res.Freshness.Available = false
-		return nil, report, res.Freshness, fmt.Errorf("feeds: OSV: %w", err)
+	adv, report := parsedAdv, parsedReport
+	if !sameSlice(parsedData, res.Data) {
+		// The returned bytes were not the ones last validated (should not happen
+		// for a data-bearing result; see cache.Fetch). Parse them so the result
+		// always matches res.Data and corruption is still caught.
+		var perr error
+		adv, report, perr = parseOSVForValidation(res.Data, codename, keep)
+		if perr != nil {
+			// Data that cannot be parsed or carries no records for the release
+			// is not a usable primary feed: report it unavailable so the engine
+			// records a coverage gap instead of an empty, "complete" feed.
+			res.Freshness.Available = false
+			return nil, report, res.Freshness, fmt.Errorf("feeds: OSV: %w", perr)
+		}
 	}
 	return adv, report, res.Freshness, refreshErr
+}
+
+// parseOSVForValidation fully parses an OSV archive and rejects it unless it is
+// both well-formed end to end and usable. It is the single gate used for cache
+// promotion (the Validate hook) and for the defensive re-parse, so a download
+// corrupt or truncated anywhere in the stream is rejected before it can
+// overwrite a good cache — the previous streaming check returned after the
+// first usable record and so stored tails that only the full parse rejects.
+//
+// Memory stays bounded by threading keep through the parse: only advisories for
+// installed packages are retained. Usability is judged on whether the archive
+// carried ANY advisory for the release, independent of keep: with a keep
+// predicate an empty retained map is a clean assessed outcome (the host installs
+// nothing the archive covers) rather than an unusable feed, so emptiness alone
+// must not reject it — but a genuinely empty or wrong-release archive still must.
+func parseOSVForValidation(b []byte, codename string, keep func(string) bool) (map[string][]correlate.Advisory, OSVParseReport, error) {
+	sawAny := false
+	effKeep := keep
+	if keep != nil {
+		effKeep = func(pkg string) bool {
+			sawAny = true
+			return keep(pkg)
+		}
+	}
+	adv, report, err := ParseOSVAllReportFiltered(bytes.NewReader(b), codename, effKeep)
+	if err != nil {
+		return nil, report, err
+	}
+	if keep == nil {
+		if err := osvUsable(adv); err != nil {
+			return nil, report, err
+		}
+	} else if !sawAny {
+		return nil, report, errors.New("archive has no advisories for the target release")
+	}
+	return adv, report, nil
 }
 
 // osvUsable rejects an OSV archive that parsed but holds no advisory for the
@@ -175,28 +224,65 @@ func ovalUsable(m *correlate.OVALModel) error {
 // codename into advisories keyed by source package.
 func (c *Client) FetchOVAL(ctx context.Context, codename string) (*correlate.OVALModel, cache.Freshness, error) {
 	u := fmt.Sprintf("%s/com.ubuntu.%s.cve.oval.xml.bz2", strings.TrimRight(c.OVALBaseURL, "/"), codename)
+	var (
+		parsedData  []byte
+		parsedModel *correlate.OVALModel
+	)
 	res, err := c.fetch(ctx, fetchSpec{
 		source: "oval",
 		name:   fmt.Sprintf("com.ubuntu.%s.cve.oval.xml.bz2", codename),
 		url:    u,
 		schema: schemaOVAL,
+		// Validate the whole decompressed stream before the cache promotes a
+		// download: a bzip2 blob truncated or corrupt after its first definition
+		// must be rejected rather than stored over a good cache. The model is
+		// captured and reused below so the feed is parsed only once per scan.
 		validate: func(b []byte) error {
-			return ovalArchiveUsable(bytes.NewReader(b))
+			m, verr := parseOVALForValidation(b, codename)
+			if verr != nil {
+				return verr
+			}
+			parsedData, parsedModel = b, m
+			return nil
 		},
 	})
 	if err != nil && !res.Freshness.Available {
 		return nil, res.Freshness, fmt.Errorf("feeds: OVAL: %w", err)
 	}
 	refreshErr := err
-	adv, err := ParseOVALBzip2(bytes.NewReader(res.Data), codename)
-	if err == nil {
-		err = ovalUsable(adv)
-	}
-	if err != nil {
-		res.Freshness.Available = false // see FetchOSVReport
-		return nil, res.Freshness, fmt.Errorf("feeds: OVAL: %w", err)
+	adv := parsedModel
+	if !sameSlice(parsedData, res.Data) {
+		var perr error
+		adv, perr = parseOVALForValidation(res.Data, codename)
+		if perr != nil {
+			res.Freshness.Available = false // see FetchOSVReport
+			return nil, res.Freshness, fmt.Errorf("feeds: OVAL: %w", perr)
+		}
 	}
 	return adv, res.Freshness, refreshErr
+}
+
+// parseOVALForValidation fully parses an OVAL bzip2 blob and rejects it unless
+// it parses end to end and carries a vulnerability definition. Like
+// parseOSVForValidation it is the single gate for cache promotion and the
+// defensive re-parse, so a blob corrupt anywhere in the stream is rejected
+// before it can overwrite a good cache.
+func parseOVALForValidation(b []byte, codename string) (*correlate.OVALModel, error) {
+	m, err := ParseOVALBzip2(bytes.NewReader(b), codename)
+	if err != nil {
+		return nil, err
+	}
+	if err := ovalUsable(m); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// sameSlice reports whether b is the very slice a was captured from (same
+// backing array and length), so a parse result captured during validation can
+// be reused for exactly the bytes the cache returned without re-parsing.
+func sameSlice(a, b []byte) bool {
+	return len(a) > 0 && len(a) == len(b) && &a[0] == &b[0]
 }
 
 // FetchKEV fetches and parses the CISA KEV catalog into a known-exploited set.

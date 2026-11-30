@@ -446,12 +446,25 @@ still blocks the scan whether or not its package is installed. The `keep`
 predicate governs only which parsed advisories are *stored*, never which gaps
 are reported.
 
-The validate hook the cache runs on every OSV read is now the cheap,
-early-exiting `osvArchiveUsable` streaming check (one usable advisory is
-sufficient) rather than a second full parse, so the archive is decompressed and
-parsed once per scan instead of twice; OVAL's validate hook (`ovalArchiveUsable`)
-is the same cheap check. On the F7 beta inventory this took peak RSS from
-~1.8 GB to ~0.56 GB (live heap ~475 MB → ~215 MB) with byte-identical findings.
+The validate hook the cache runs on every OSV read fully parses the whole
+stream (`parseOSVForValidation`) so a download corrupt or truncated *anywhere* —
+not only before its first advisory — is rejected before the cache promotes it
+over a good blob. To keep the archive parsed only once per scan, that validated
+result is captured and reused by the fetch whenever the bytes the cache returns
+are the ones just validated (the 304, fresh-download and cache/last-known-good
+fallback paths all qualify); only a mismatch triggers a defensive re-parse.
+Memory still stays bounded because the validate parse threads the same `keep`
+predicate, retaining only advisories for installed packages while judging
+usability on whether the archive carried any advisory at all. OVAL's validate
+hook (`parseOVALForValidation`) works the same way. On the F7 beta inventory the
+filtered parse took peak RSS from ~1.8 GB to ~0.56 GB (live heap ~475 MB →
+~215 MB) with byte-identical findings.
+
+An earlier revision used a cheap streaming check that returned after the first
+usable record; because it stopped early it accepted downloads whose tails were
+corrupt, letting the cache store them over a good blob (and, on repeated corrupt
+downloads, displace the last-known-good copy) — the whole-stream validation
+above closes that gap.
 
 ## Security and privacy
 

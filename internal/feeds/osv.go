@@ -4,7 +4,6 @@ import (
 	"archive/tar"
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"regexp"
@@ -61,8 +60,9 @@ var osvPackageObject = regexp.MustCompile(`"package"\s*:\s*(\{[^{}]*\})`)
 // osvFullParseHook, when non-nil, is called once at the start of every full
 // OSV archive parse (ParseOSVAllReportFiltered). It is a test-only
 // observability seam so a test can assert the archive is parsed once per scan:
-// the cache Validate hook now uses the cheap, early-exiting osvArchiveUsable
-// streaming check instead of a second full parse. It is nil in production and
+// the cache Validate hook parses the whole stream once (to reject a download
+// corrupt anywhere, not just before its first advisory) and the fetch reuses
+// that result rather than parsing a second time. It is nil in production and
 // adds only a nil check there.
 var osvFullParseHook func()
 
@@ -166,52 +166,6 @@ func ParseOSVAllReportFiltered(r io.Reader, codename string, keep func(string) b
 		}
 	}
 	return out, report, nil
-}
-
-// osvArchiveUsable is a cheap Validate hook for the OSV feed: it streams the
-// tar.xz and returns nil as soon as one record yields an advisory for codename,
-// without building the full advisory map. The cache calls Validate on every
-// read (fresh download and cached blob), so using the full ParseOSVAllReport
-// here — as the loader once did — decoded and materialised the whole ~13 GB of
-// JSON a second time per scan just to confirm the blob was usable. One usable
-// advisory is a sufficient usability signal (osvUsable accepts any archive with
-// at least one), so the early return keeps validation to a few records.
-func osvArchiveUsable(r io.Reader, codename string) error {
-	if codename != "noble" {
-		return fmt.Errorf("feeds: unsupported OSV target release %q", codename)
-	}
-	xr, err := xz.NewReader(r)
-	if err != nil {
-		return fmt.Errorf("feeds: open OSV xz stream: %w", err)
-	}
-	tr := tar.NewReader(xr)
-	discard := OSVParseReport{Skipped: map[string]int{}}
-	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return fmt.Errorf("feeds: read OSV tar: %w", err)
-		}
-		if hdr.Typeflag != tar.TypeReg || !strings.HasSuffix(hdr.Name, ".json") {
-			continue
-		}
-		var rec osvRecord
-		if err := json.NewDecoder(tr).Decode(&rec); err != nil {
-			// A single malformed record does not make the archive unusable; the
-			// full parse records it as a coverage gap at scan time.
-			continue
-		}
-		advs, err := advisoriesFromOSVReport(rec, codename, &discard)
-		if err != nil {
-			return err
-		}
-		if len(advs) > 0 {
-			return nil
-		}
-	}
-	return errors.New("archive has no advisories for the target release")
 }
 
 // ParseOSVRecord parses a single OSV JSON document (one record, not the
