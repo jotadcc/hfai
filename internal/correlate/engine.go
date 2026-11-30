@@ -478,7 +478,62 @@ func mergeCandidates(cve, pkg, installed string, cands []candidate, feeds FeedSe
 	}
 
 	f.Remediation = remediationFor(f.Exposure, f.fixTarget(), cands, feeds.Remediation[pkg])
+	// Debian end-of-life (bullseye past its security-support window, §5.5/§6):
+	// an exposed Debian finding with no fix path has no verified remediation and,
+	// with Freexian ELTS deliberately not used (maintainer decision 2026-11-29),
+	// never will through standard channels — so it is NO_VERIFIED_PATH rather
+	// than the generic UNKNOWN. Scoped to Debian readings on an end-of-life
+	// release, so Ubuntu (including 25.10 EOL, whose Launchpad remediation is
+	// wired) is unaffected.
+	if feeds.EndOfLife && anyDebianReading(cands) && openNoFixState(f.Exposure) && f.Remediation.Status == RemediationUnknown {
+		f.Remediation = Remediation{Status: RemediationNoVerifiedPath, Detail: "release is end of life; no verified fix path (ELTS not used)"}
+	}
+	// Debian tracker publication evidence (design §5.5): the repositories map
+	// proves only that Debian published a fix, never that the host can install
+	// it, so host apt evidence (unwired) is still required for AVAILABLE_APT.
+	// Surface it as the detail of the UNKNOWN remediation an exposed Debian
+	// finding carries, without changing the status. It never overrides a
+	// NO_VERIFIED_PATH (e.g. bullseye end of life) or a non-UNKNOWN status.
+	if f.Exposure != NotExposed && f.Remediation.Status == RemediationUnknown {
+		if note := debianPublicationNote(cands); note != "" {
+			f.Remediation.Detail = note
+		}
+	}
 	return f
+}
+
+// anyDebianReading reports whether any candidate came from a Debian primary
+// (debian-osv / debian-tracker), used to scope Debian-only remediation rules so
+// Ubuntu findings are never affected.
+func anyDebianReading(cands []candidate) bool {
+	for _, c := range cands {
+		if strings.HasPrefix(c.adv.Source, "debian") {
+			return true
+		}
+	}
+	return false
+}
+
+// openNoFixState reports the exposed states with no fix available (the Debian
+// "open" CVEs of §5.5): still vulnerable, no released fix to move to.
+func openNoFixState(s ExposureState) bool {
+	switch s {
+	case VulnerableNoFix, VulnerableDeferred, IgnoredNoFix, Pending:
+		return true
+	}
+	return false
+}
+
+// debianPublicationNote returns the first Debian tracker publication note across
+// the candidates (design §5.5). Only a tracker reading of a resolved row with a
+// valid published fix carries one, so at most one candidate sets it.
+func debianPublicationNote(cands []candidate) string {
+	for _, c := range cands {
+		if c.adv.PublicationNote != "" {
+			return c.adv.PublicationNote
+		}
+	}
+	return ""
 }
 
 // unresolvedKernelFinding fails closed to UNKNOWN for a kernel-family package
