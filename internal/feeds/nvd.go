@@ -37,60 +37,72 @@ type nvdVulnerability struct {
 // CVEs. A nil wanted set selects all CVEs. Each vulnerability is decoded
 // independently, so memory does not grow with the size of the feed.
 func ParseNVDSelected(r io.Reader, wanted map[string]bool) (map[string]NVDSeverity, error) {
+	out := make(map[string]NVDSeverity)
+	err := parseNVDEach(r, func(id string, score NVDSeverity) error {
+		if wanted == nil || wanted[id] {
+			out[id] = score
+		}
+		return nil
+	})
+	return out, err
+}
+
+func parseNVDEach(r io.Reader, emit func(string, NVDSeverity) error) error {
 	d := json.NewDecoder(r)
 	tok, err := d.Token()
 	if err != nil || tok != json.Delim('{') {
-		return nil, fmt.Errorf("feeds: invalid NVD object: %v", err)
+		return fmt.Errorf("feeds: invalid NVD object: %v", err)
 	}
-	out := make(map[string]NVDSeverity)
 	found := false
 	for d.More() {
 		key, err := d.Token()
 		if err != nil {
-			return nil, fmt.Errorf("feeds: decode NVD key: %w", err)
+			return fmt.Errorf("feeds: decode NVD key: %w", err)
 		}
 		if key != "vulnerabilities" {
 			var discard json.RawMessage
 			if err := d.Decode(&discard); err != nil {
-				return nil, fmt.Errorf("feeds: decode NVD field: %w", err)
+				return fmt.Errorf("feeds: decode NVD field: %w", err)
 			}
 			continue
 		}
 		if found {
-			return nil, fmt.Errorf("feeds: duplicate NVD vulnerabilities")
+			return fmt.Errorf("feeds: duplicate NVD vulnerabilities")
 		}
 		found = true
 		tok, err = d.Token()
 		if err != nil || tok != json.Delim('[') {
-			return nil, fmt.Errorf("feeds: invalid NVD vulnerabilities array: %v", err)
+			return fmt.Errorf("feeds: invalid NVD vulnerabilities array: %v", err)
 		}
 		for d.More() {
 			var v nvdVulnerability
 			if err := d.Decode(&v); err != nil {
-				return nil, fmt.Errorf("feeds: decode NVD vulnerability: %w", err)
+				return fmt.Errorf("feeds: decode NVD vulnerability: %w", err)
 			}
-			if v.CVE.ID == "" || v.CVE.Status == "Rejected" || (wanted != nil && !wanted[v.CVE.ID]) {
+			if v.CVE.ID == "" || v.CVE.Status == "Rejected" {
 				continue
 			}
 			m := v.CVE.Metrics
 			if score, ok := bestCVSS(m.V31, m.V30, m.V40, m.V2); ok {
-				out[v.CVE.ID] = score
+				if err := emit(v.CVE.ID, score); err != nil {
+					return err
+				}
 			}
 		}
 		if _, err := d.Token(); err != nil {
-			return nil, fmt.Errorf("feeds: close NVD array: %w", err)
+			return fmt.Errorf("feeds: close NVD array: %w", err)
 		}
 	}
 	if _, err := d.Token(); err != nil {
-		return nil, fmt.Errorf("feeds: close NVD object: %w", err)
+		return fmt.Errorf("feeds: close NVD object: %w", err)
 	}
 	if !found {
-		return nil, fmt.Errorf("feeds: missing NVD vulnerabilities")
+		return fmt.Errorf("feeds: missing NVD vulnerabilities")
 	}
 	if _, err := d.Token(); err != io.EOF {
-		return nil, fmt.Errorf("feeds: trailing NVD data")
+		return fmt.Errorf("feeds: trailing NVD data")
 	}
-	return out, nil
+	return nil
 }
 
 // ParseNVD preserves the score-only interface used by the per-CVE API.

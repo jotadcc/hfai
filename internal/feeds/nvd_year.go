@@ -71,20 +71,58 @@ func (c *Client) FetchNVDYear(ctx context.Context, year string, wanted map[strin
 	name := "nvdcve-2.0-" + year
 	url := strings.TrimRight(c.NVDFeedURL, "/") + "/" + name
 	validateCached := func(b []byte) error { _, err := parseNVDGzip(b, map[string]bool{}, nil); return err }
-	res, err := c.cache.FetchValidatedVersion(ctx, cache.Request{Source: "nvd", Name: name + ".json.gz", URL: url + ".json.gz", SchemaVersion: 1, Validate: validateCached}, url+".meta", func(b []byte) (string, error) { m, e := parseNVDMeta(b); return m.hash, e }, func(meta, body []byte) error {
+	var scores map[string]NVDSeverity
+	indexName := name + ".index.jsonl"
+	useIndex := func(descriptor, body []byte, tag string) error {
+		scores = nil
+		if f, e := c.cache.ReadDerived("nvd", indexName); e == nil {
+			var readErr error
+			scores, readErr = readNVDIndex(f, tag, descriptor, len(body), wanted)
+			f.Close()
+			if readErr == nil {
+				return nil
+			}
+		}
+		writeErr := c.cache.WriteDerived("nvd", indexName, func(w io.Writer) error {
+			var e error
+			scores, e = writeNVDIndex(w, body, descriptor, tag, wanted)
+			return e
+		})
+		if writeErr != nil {
+			var m *nvdMeta
+			if descriptor != nil {
+				parsed, e := parseNVDMeta(descriptor)
+				if e != nil {
+					return e
+				}
+				m = &parsed
+			}
+			var e error
+			scores, e = parseNVDGzip(body, wanted, m)
+			return e
+		}
+		return nil
+	}
+	res, err := c.cache.FetchValidatedVersionIndexed(ctx, cache.Request{Source: "nvd", Name: name + ".json.gz", URL: url + ".json.gz", SchemaVersion: 1, Validate: validateCached}, url+".meta", func(b []byte) (string, error) { m, e := parseNVDMeta(b); return m.hash, e }, func(meta, body []byte) error {
 		m, e := parseNVDMeta(meta)
 		if e != nil {
 			return e
 		}
 		_, e = parseNVDGzip(body, map[string]bool{}, &m)
 		return e
-	})
+	}, useIndex)
 	if !res.Freshness.Available {
 		return nil, res.Freshness, err
 	}
-	scores, perr := parseNVDGzip(res.Data, wanted, nil)
-	if perr != nil {
-		return nil, res.Freshness, perr
+	if scores == nil {
+		// A newly downloaded feed was already fully validated.
+		e := useIndex(nil, res.Data, res.ContentHash)
+		if e != nil {
+			scores, e = parseNVDGzip(res.Data, wanted, nil)
+			if e != nil {
+				return nil, res.Freshness, e
+			}
+		}
 	}
 	return scores, res.Freshness, err
 }

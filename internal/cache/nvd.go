@@ -11,6 +11,11 @@ import (
 // cached blob. validate must check both the descriptor and the complete blob.
 // A failed refresh leaves the previous validated blob available as fallback.
 func (c *Cache) FetchValidatedVersion(ctx context.Context, r Request, descriptorURL string, version func([]byte) (string, error), validate func([]byte, []byte) error) (Result, error) {
+	return c.FetchValidatedVersionIndexed(ctx, r, descriptorURL, version, validate, nil)
+}
+
+// FetchValidatedVersionIndexed permits a derived, version-bound cache to validate cached blobs.
+func (c *Cache) FetchValidatedVersionIndexed(ctx context.Context, r Request, descriptorURL string, version func([]byte) (string, error), validate func([]byte, []byte) error, cached func([]byte, []byte, string) error) (Result, error) {
 	if err := ensureSourceDir(c, r); err != nil {
 		return Result{}, err
 	}
@@ -21,12 +26,16 @@ func (c *Cache) FetchValidatedVersion(ctx context.Context, r Request, descriptor
 		v, err = version(descriptor)
 	}
 	if err == nil && old != nil && old.ContentHash == v {
-		if err = validate(descriptor, data); err == nil {
+		check := validate
+		if cached != nil {
+			check = func(d, b []byte) error { return cached(d, b, old.ContentHash) }
+		}
+		if err = check(descriptor, data); err == nil {
 			old.FetchedAt = c.now()
 			if e := writeMeta(c.metaPath(r), old); e != nil {
 				return Result{}, e
 			}
-			return Result{Data: data, NotModified: true, Freshness: c.freshness(r.Source, old.FetchedAt)}, nil
+			return Result{Data: data, ContentHash: old.ContentHash, NotModified: true, Freshness: c.freshness(r.Source, old.FetchedAt)}, nil
 		}
 	}
 	if err == nil {
@@ -43,18 +52,27 @@ func (c *Cache) FetchValidatedVersion(ctx context.Context, r Request, descriptor
 			if e := c.store(r, body, m); e != nil {
 				return Result{}, e
 			}
-			return Result{Data: body, Freshness: c.freshness(r.Source, m.FetchedAt)}, nil
+			return Result{Data: body, ContentHash: v, Freshness: c.freshness(r.Source, m.FetchedAt)}, nil
 		}
 	}
 	// Cached bytes carry their own checksum and were fully validated at write.
 	// Reparse on serving to detect any independently malformed cached content.
 	fallback := func(m *meta, b []byte) (Result, bool) {
-		if m == nil || r.Validate != nil && r.Validate(b) != nil {
+		if m == nil {
+			return Result{}, false
+		}
+		var validationErr error
+		if cached != nil {
+			validationErr = cached(nil, b, m.ContentHash)
+		} else if r.Validate != nil {
+			validationErr = r.Validate(b)
+		}
+		if validationErr != nil {
 			return Result{}, false
 		}
 		fr := c.freshness(r.Source, m.FetchedAt)
 		fr.Stale = true
-		return Result{Data: b, Freshness: fr, UsedLKG: true}, fr.Available
+		return Result{Data: b, ContentHash: m.ContentHash, Freshness: fr, UsedLKG: true}, fr.Available
 	}
 	if result, ok := fallback(old, data); ok {
 		return result, err
