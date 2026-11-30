@@ -314,8 +314,8 @@ either scored or `UNKNOWN`.
   deferred until the blob is actually served — on a `304`, or when the
   refresh fails and the cache is served as-is — so a successful refresh
   (`200`) never parses the superseded blob. A feed is parsed once per scan
-  on the normal paths; a rejected download adds a second, sequential parse
-  of the blob served instead.
+  on the normal paths; otherwise each candidate (new download, cached blob,
+  last-known-good blob) is validated in turn, one at a time, until one passes.
 - **Timeouts**: per-request timeouts must be generous — `docs/data-sources.md`
   observed individual CVE Tracker requests taking 20–60s. Proposed
   target (not measured): 90s per request, 3 retries with backoff, an
@@ -464,8 +464,9 @@ good blob. On the normal paths the cache runs that hook once per `Fetch`: it loa
 existing blob with the cheap checks only (meta, schema, checksum) and defers the
 parse until a blob is actually served, so a successful refresh (`200`) parses
 only the new body and a `304` or a network-failure fallback parses only the
-blob it returns; a download that fails validation is parsed, discarded, and
-then the cached or last-known-good blob served instead is parsed. That single validated result is captured and reused by the fetch
+blob it returns; when a candidate fails validation (a rejected download, or a
+cached blob that passes its checksum but not the parse) it is discarded and the
+next one (cached, then last-known-good) is parsed, one at a time. That single validated result is captured and reused by the fetch
 whenever the bytes the cache returns are the ones just validated (the 304,
 fresh-download and cache/last-known-good fallback paths all qualify); only a
 mismatch triggers a defensive re-parse, and the validate hook drops any
