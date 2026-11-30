@@ -1,0 +1,113 @@
+{
+  "389-ds-base": {
+    "CVE-2012-0833": {
+      "description": "The acllas__handle_group_entry function in servers/plugins/acl/acllas.c in 389 Directory Server before 1.2.10 does not properly handled access control instructions (ACIs) that use certificate groups, which allows remote authenticated LDAP users with a certificate group to cause a denial of service (infinite loop and CPU consumption) by binding to the server.",
+      "scope": "local",
+      "releases": {
+        "bookworm": {
+          "status": "resolved",
+          "repositories": {
+            "bookworm": "2.3.1+dfsg1-1+deb12u1"
+          },
+          "fixed_version": "0",
+          "urgency": "unimportant"
+        }
+      }
+    },
+    "CVE-2012-4450": {
+      "description": "389 Directory Server 1.2.10 does not properly update the ACL when a DN entry is moved by a modrdn operation, which allows remote authenticated users with certain permissions to bypass ACL restrictions and access the DN entry.",
+      "scope": "local",
+      "debianbug": 688942,
+      "releases": {
+        "bookworm": {
+          "status": "resolved",
+          "repositories": {
+            "bookworm": "2.3.1+dfsg1-1+deb12u1"
+          },
+          "fixed_version": "1.2.11.15-1",
+          "urgency": "not yet assigned"
+        }
+      }
+    }
+  },
+  "7zip": {
+    "CVE-2026-125742": {
+      "description": "7-Zip before 26.06 contains a heap out-of-bounds write vulnerability in the LZX decoder that lets attackers corrupt memory when a continuation CAB volume declares a smaller window. Attackers can entice victims to extract crafted multi-volume CAB archives, where a stale _pos value bypasses bounds checks, enabling arbitrary code execution.",
+      "scope": "local",
+      "releases": {
+        "bookworm": {
+          "status": "open",
+          "repositories": {
+            "bookworm": "22.01+really26.01+dfsg-0+deb12u1",
+            "bookworm-security": "22.01+really26.02+dfsg-0+deb12u1"
+          },
+          "urgency": "not yet assigned",
+          "nodsa": "Minor issue, revisit when spu is ready",
+          "nodsa_reason": "postponed"
+        }
+      }
+    },
+    "CVE-2026-130067": {
+      "description": "7-Zip File Manager before 26.03 fails to detect archive entry names padded with Unicode space characters, allowing attackers to bypass the deceptive file name warning in CPanel::IsVirus_Message. Attackers can craft archive entries like a PDF name followed by ideographic spaces and .hta to hide the real extension, executing script content via ShellExecuteExW when opened.",
+      "scope": "local",
+      "releases": {
+        "bookworm": {
+          "status": "open",
+          "repositories": {
+            "bookworm": "22.01+really26.01+dfsg-0+deb12u1",
+            "bookworm-security": "22.01+really26.02+dfsg-0+deb12u1"
+          },
+          "urgency": "not yet assigned",
+          "nodsa": "Issue in the Windows GUI; Unix build is CLI-only",
+          "nodsa_reason": "ignored"
+        }
+      }
+    }
+  },
+  "adplug": {
+    "CVE-2026-110875": {
+      "description": "AdPlug through 2.4 contains a heap-based buffer overflow in CksmPlayer::update() in src/ksm.cpp that writes past the fixed databuf[2048] array without bounds checking. Attackers can supply a crafted .ksm module whose notes share one time slot to overflow the heap player object, causing memory corruption and denial of service.",
+      "scope": "local",
+      "releases": {
+        "bookworm": {
+          "status": "undetermined",
+          "repositories": {
+            "bookworm": "2.3.3+dfsg-2"
+          },
+          "urgency": "not yet assigned"
+        }
+      }
+    }
+  },
+  "dnsdist": {
+    "CVE-2023-44487": {
+      "description": "The HTTP/2 protocol allows a denial of service (server resource consumption) because request cancellation can reset many streams quickly, as exploited in the wild in August through October 2023.",
+      "scope": "local",
+      "releases": {
+        "bookworm": {
+          "status": "open",
+          "repositories": {
+            "bookworm": "1.7.3-2"
+          },
+          "urgency": "end-of-life"
+        }
+      }
+    }
+  },
+  "opendnssec": {
+    "CVE-2012-5582": {
+      "description": "opendnssec misuses libcurl API",
+      "scope": "local",
+      "releases": {
+        "bookworm": {
+          "status": "resolved",
+          "repositories": {
+            "bookworm": "1:2.1.12-2"
+          },
+          "fixed_version": "0",
+          "urgency": "unimportant"
+        }
+      }
+    }
+  }
+}
