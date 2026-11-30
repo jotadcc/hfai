@@ -13,8 +13,7 @@ v0.1.0:
 - `hfai scan` / bare `hfai`: system and dpkg inventory collection,
   correlation against Ubuntu's own CVE data (OSV feed and OVAL as primary
   sources, CVE Tracker as an opt-in cross-check via `--tracker-cross-check`,
-  and CISA KEV enrichment — NVD per-CVE enrichment exists in
-  `internal/feeds` but `cmd/hfai` does not wire it in yet), and an
+  and CISA KEV enrichment), and an
   explainable 0–100 score with a LOW/MODERATE/HIGH/CRITICAL level and
   verdict.
 - `hfai --recent DURATION`: view filter that narrows the terminal summary
@@ -29,6 +28,11 @@ v0.1.0:
 - Offline feed cache (`internal/cache`) under the XDG cache directory, with
   freshness metadata, conditional requests, and corruption recovery so a
   scan always proceeds using whatever cache is available.
+- NVD JSON 2.0 yearly-feed CVSS fallback (`internal/feeds`) for findings
+  with no Canonical priority or CVSS, with validated per-year caching
+  (gzip size, uncompressed size and SHA-256 checked before replacing the
+  cache), a compact per-year severity index, per-finding provenance in
+  `--json` output and the saved scan, and a `--no-nvd` flag to skip it.
 - `.goreleaser.yaml` and `nfpm` packaging producing `.deb` packages for
   `linux/amd64` and `linux/arm64`, with SHA-256 checksums for every
   release artifact.
@@ -70,6 +74,21 @@ v0.1.0:
   and a share-card PNG marked "Example data") plus `hack/gen-examples`,
   the generator that produces them from the same fixture
   `internal/render`'s golden tests use.
+- Closed several README/CONTRIBUTING gaps against `main`: documented
+  `--no-nvd` and `--json` in the Usage table, added NVD to the default
+  outbound feed list and the local scan-persistence details in Privacy
+  and the share card, noted the first-scan NVD download cost, corrected
+  the hero image alt text and the supported-distros roadmap wording, and
+  removed the stale "optional NVD API key" example from
+  `CONTRIBUTING.md`.
+- Corrected the README privacy bullet on saved scan data: the NVD
+  provenance stored in `scan.json` is not limited to that file, since
+  `hfai scan --json` and the terminal summary can also surface finding
+  details; the share card is unaffected. Also documented that the
+  `~/.local/state/hfai/scan.json` fallback applies both when
+  `XDG_STATE_HOME` is unset and when it is set to a relative path, and
+  fixed the roadmap table so Ubuntu 24.04 LTS is listed only as
+  Supported, not also as Planned.
 - None of this makes the repository public or tags a release; see
   `docs/backlog.md` #13 for what's still owner-gated.
 
