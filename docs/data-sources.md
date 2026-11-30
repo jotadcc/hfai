@@ -130,18 +130,9 @@ QUESTION** — unresolved.
 | Installed-state filter | **Required**: treat only `dpkg-query` rows where `${Status}` is exactly `install ok installed` as "present". dpkg retains entries for removal-pending, config-files-remaining, half-installed, and other transitional states; counting those as installed can produce false-positive vulnerability reports for software that isn't actually on the host. Also retain every distinct installed `${source:Version}` per source package rather than collapsing to one — e.g. multiple installed kernel versions must each be checked (see `feasibility.md`). |
 | Reliability | VERIFIED discrepancy found live, at one observed moment: `packages.ubuntu.com/noble-updates/needrestart` showed `3.6-7ubuntu4.5` while Launchpad's API simultaneously showed `3.6-7ubuntu4.6` as `Published` (dated 2026-11-17T23:09Z) — `packages.ubuntu.com` is a cached view that can be stale; Launchpad is authoritative for "what's live right now". |
 
-### NVD API 2.0
+### NVD JSON 2.0 yearly feeds
 
-| Field | Value |
-|---|---|
-| URL | `https://services.nvd.nist.gov/rest/json/cves/2.0?cveId=<CVE-ID>` |
-| Format | JSON |
-| Size | 13 KB for one CVE (varies with description/reference/CPE count) |
-| Auth | Optional API key (free, self-service request) |
-| Rate limits | 5 requests per rolling 30s window without a key; 50 requests per rolling 30s window with a free key (10x). These exact figures were not re-derivable from NVD's own docs pages during this session because `nvd.nist.gov/developers/*` render via client-side JS and returned no usable static content to `curl`/fetch; the numbers above are corroborated by multiple independent secondary sources (vendor integration docs, rate-limit trackers) and match this assessor's general knowledge of NVD policy. **Label: VERIFIED (secondary-source corroborated), NOT independently confirmed against NIST's own page text this session.** |
-| Relevant fields | `vulnerabilities[].cve.{id,descriptions,metrics,references}` — no Ubuntu/dpkg-specific fields; any package correlation is via free-text CPE matching, which is NOT reliable for this use case |
-| Licensing | U.S. government work — public domain in the US (NVD's own terms state data may be used freely with attribution) |
-| Reliability | High for severity/CVSS enrichment; not usable at all for Ubuntu-specific affected/fixed status |
+HFAI fetches `https://nvd.nist.gov/feeds/json/cve/2.0/nvdcve-2.0-<YEAR>.json.gz` and its matching `.meta` only for years containing findings without vendor priority or CVSS. The feeds are approximately 25 MB compressed and 300 MB uncompressed per year; sizes vary. No API key is needed. Before replacing a cached feed, HFAI validates the gzip size, uncompressed size and SHA-256 against metadata and parses the complete JSON stream. Unchanged metadata avoids a gzip download; a failed refresh uses a usable cached copy. Records marked Rejected are ignored. NVD supplies severity only, never exposure or remediation.
 
 ### CISA KEV
 
@@ -186,3 +177,5 @@ correctness concern. Plan to add a unit test cross-checking a sample of real
 fixed-version/installed-version pairs (from this assessment's fixtures) against
 `dpkg --compare-versions` output to catch any edge-case divergence before relying on
 it.
+
+The `nvd/` cache also holds a compact `nvdcve-2.0-<YEAR>.index.jsonl` for each processed year. Its schema, source hash, sizes and checksum are checked before use; a missing or damaged index is rebuilt from the validated cached feed.

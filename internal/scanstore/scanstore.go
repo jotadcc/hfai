@@ -6,10 +6,9 @@
 // to ~/.local/state/hfai): a 0700 directory holding a single 0600 JSON file,
 // written atomically via a temp file and rename.
 //
-// The stored record is deliberately card-sized. It carries only the score
-// Result (never the host Inventory), and Save strips the three Result fields
-// that hold package names and CVE ids — Explain, Components and Actions — before
-// anything reaches disk. What remains is what the share card needs: Score,
+// The stored record carries the score Result and NVD provenance, never the
+// host Inventory. Save strips Explain, Components and Actions. The score
+// fields retained for the share card include Score,
 // Level, Verdict, Confidence, Unavailable, Gaps, Notes, Resolved, Checked and
 // the aggregate Counts.
 //
@@ -52,13 +51,23 @@ var ErrCorrupt = errors.New("scanstore: saved scan is corrupt")
 
 // Scan is the persisted record. It stores the scoring Result and the metadata
 // needed to render a share card, but no host Inventory. Save writes a
-// card-sized Result: Explain, Components and Actions (which hold package names
-// and CVE ids) are zeroed before the record is persisted.
+// Result with Explain, Components and Actions removed, plus NVD provenance.
+type NVDProvenance struct {
+	CVE              string  `json:"cve"`
+	SourcePackage    string  `json:"source_package"`
+	InstalledVersion string  `json:"installed_version"`
+	CVSSBaseScore    float64 `json:"cvss_base_score"`
+	CVSSSource       string  `json:"cvss_source"`
+	CVSSVersion      string  `json:"cvss_version"`
+	CVSSMetricType   string  `json:"cvss_metric_type,omitempty"`
+}
+
 type Scan struct {
-	SchemaVersion int          `json:"schema_version"`
-	RunAt         string       `json:"run_at"` // RFC3339, UTC
-	HFAIVersion   string       `json:"hfai_version"`
-	Result        score.Result `json:"result"`
+	SchemaVersion int             `json:"schema_version"`
+	RunAt         string          `json:"run_at"` // RFC3339, UTC
+	HFAIVersion   string          `json:"hfai_version"`
+	Result        score.Result    `json:"result"`
+	Findings      []NVDProvenance `json:"findings,omitempty"`
 }
 
 // Dir resolves the state directory: $XDG_STATE_HOME/hfai when XDG_STATE_HOME is
@@ -91,15 +100,12 @@ func Path() (string, error) { return path() }
 // is written 0600 and atomically (temp file + rename), so a concurrent crash
 // leaves the previous valid file untouched. Save stamps s.SchemaVersion.
 //
-// Save persists a card-sized record: Explain, Components and Actions (which
-// carry package names and CVE ids) are zeroed first, leaving only the fields
-// the share card needs. It never follows a symlink in place of the state
+// Save removes Explain, Components and Actions from the score result. It never follows a symlink in place of the state
 // directory, tightens a too-wide directory back to 0700, and enforces the same
 // 8 MiB cap as Load before replacing the previous file.
 func Save(s Scan) error {
 	s.SchemaVersion = SchemaVersion
-	// Drop the per-CVE detail: it holds package names and CVE ids the card
-	// never shows and must not reach disk.
+	// Drop scoring detail; NVD provenance is stored separately.
 	s.Result.Explain = score.Explain{}
 	s.Result.Components = nil
 	s.Result.Actions = nil

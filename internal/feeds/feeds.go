@@ -63,6 +63,7 @@ type Client struct {
 	LaunchpadBaseURL string
 	KEVURL           string
 	NVDBaseURL       string
+	NVDFeedURL       string
 
 	// NVDAPIKey is sent as the apiKey header when non-empty. Read from the
 	// NVD_API_KEY environment variable by NewClient; never committed.
@@ -79,6 +80,7 @@ func NewClient(c *cache.Cache) *Client {
 		LaunchpadBaseURL: DefaultLaunchpadURL,
 		KEVURL:           DefaultKEVURL,
 		NVDBaseURL:       DefaultNVDBaseURL,
+		NVDFeedURL:       DefaultNVDFeedURL,
 		NVDAPIKey:        os.Getenv("NVD_API_KEY"),
 	}
 }

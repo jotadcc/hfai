@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -50,7 +52,10 @@ var buildFeeds = func(ctx context.Context, inv inventory.Inventory, trackerCross
 		opts.EnableTrackerCrossCheck = true
 		opts.Packages = distinctSourcePackages(inv)
 	}
-	return feeds.NewClient(c).BuildFeedSet(ctx, opts), nil
+	client := feeds.NewClient(c)
+	fs := client.BuildFeedSet(ctx, opts)
+	fs.EnrichSeverity = client.EnrichNVD
+	return fs, nil
 }
 
 // distinctSourcePackages lists each installed source package once, in
@@ -72,7 +77,7 @@ var now = time.Now
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 func usage(w io.Writer) {
-	fmt.Fprintln(w, "Usage: hfai [scan|share] [flags]\n\nCommands:\n  scan       assess this host (default)\n  share      create a share card\n\nFlags:\n  --recent DURATION      (scan) filter by a positive number of days or hours (e.g. 7d)\n  --tracker-cross-check  (scan) opt into the Ubuntu CVE Tracker cross-check (off by\n                         default; Canonical states that API is a work in progress,\n                         not intended for production/automated use — HFAI uses it\n                         only as a fail-soft cross-check)\n  --rescan               (share) ignore the saved scan and assess again\n  -o, --output PATH      (share) write the card to PATH (default ./hfai-card.png)\n  --version, -version    print version information\n  --help, -h             show this help")
+	fmt.Fprintln(w, "Usage: hfai [scan|share] [flags]\n\nCommands:\n  scan       assess this host (default)\n  share      create a share card\n\nFlags:\n  --no-nvd               (scan) skip NVD severity enrichment\n  --json                 (scan) output JSON\n  --recent DURATION      (scan) filter by a positive number of days or hours (e.g. 7d)\n  --tracker-cross-check  (scan) opt into the Ubuntu CVE Tracker cross-check (off by\n                         default; Canonical states that API is a work in progress,\n                         not intended for production/automated use — HFAI uses it\n                         only as a fail-soft cross-check)\n  --rescan               (share) ignore the saved scan and assess again\n  -o, --output PATH      (share) write the card to PATH (default ./hfai-card.png)\n  --version, -version    print version information\n  --help, -h             show this help")
 }
 
 var recentPattern = regexp.MustCompile(`^[0-9]+[dh]$`)
@@ -84,6 +89,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	recentLabel := ""
 	rescan := false
 	trackerCrossCheck := false
+	noNVD, jsonOutput := false, false
 	output := ""
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -133,6 +139,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 				return 1
 			}
 			recent, recentLabel = time.Duration(n)*unit, v
+		case arg == "--no-nvd":
+			if command != "scan" {
+				usage(stderr)
+				return 1
+			}
+			noNVD = true
+		case arg == "--json":
+			if command != "scan" {
+				usage(stderr)
+				return 1
+			}
+			jsonOutput = true
 		case arg == "--tracker-cross-check":
 			if command != "scan" {
 				usage(stderr)
@@ -178,7 +196,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if command == "share" {
 		return shareCard(stdout, stderr, rescan, output)
 	}
-	return scan(stdout, stderr, recent, recentLabel, trackerCrossCheck)
+	return scanWithOptions(stdout, stderr, recent, recentLabel, trackerCrossCheck, noNVD, jsonOutput)
 }
 
 // runScan runs the assessment pipeline (inventory, feeds, correlation,
@@ -188,6 +206,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 // success the returned code is -1. A save failure is only a warning and never
 // changes the exit code — the scan itself succeeded.
 func runScan(stderr io.Writer, trackerCrossCheck bool) (score.Result, correlate.Result, scanstore.Scan, int) {
+	return runScanOptions(stderr, trackerCrossCheck, false)
+}
+
+func runScanOptions(stderr io.Writer, trackerCrossCheck, noNVD bool) (score.Result, correlate.Result, scanstore.Scan, int) {
 	ctx := context.Background()
 	inv, err := collect(ctx, inventory.Dependencies{})
 	if err != nil {
@@ -200,11 +222,25 @@ func runScan(stderr io.Writer, trackerCrossCheck bool) (score.Result, correlate.
 		return score.Result{}, correlate.Result{}, scanstore.Scan{}, 4
 	}
 	res := correlate.Correlate(inv, fs)
+	// Release the feed set before NVD enrichment and collect it, so streaming
+	// the NVD index does not stack on top of the OSV/OVAL heap: peak RSS stays
+	// at the correlation peak instead of growing by the GC headroom.
+	enrich := fs.EnrichSeverity
+	fs = correlate.FeedSet{}
+	if !noNVD && enrich != nil {
+		runtime.GC()
+		enrich(ctx, &res)
+	}
 	result := score.Score(res)
 	sc := scanstore.Scan{
 		RunAt:       now().UTC().Format(time.RFC3339),
 		HFAIVersion: version,
 		Result:      result,
+	}
+	for _, f := range res.Findings {
+		if f.CVSSSource == "nvd" && f.CVSSBaseScore != nil {
+			sc.Findings = append(sc.Findings, scanstore.NVDProvenance{CVE: f.CVE, SourcePackage: f.SourcePackage, InstalledVersion: f.InstalledVersion, CVSSBaseScore: *f.CVSSBaseScore, CVSSSource: f.CVSSSource, CVSSVersion: f.CVSSVersion, CVSSMetricType: f.CVSSMetricType})
+		}
 	}
 	if err := scanstore.Save(sc); err != nil {
 		fmt.Fprintf(stderr, "warning: could not save scan: %v\n", err)
@@ -216,9 +252,26 @@ func runScan(stderr io.Writer, trackerCrossCheck bool) (score.Result, correlate.
 // docs/architecture.md: 0 scored, 2 inventory detection failed, 3 assessment
 // unavailable, 4 internal error.
 func scan(stdout, stderr io.Writer, recent time.Duration, recentLabel string, trackerCrossCheck bool) int {
-	result, res, _, code := runScan(stderr, trackerCrossCheck)
+	return scanWithOptions(stdout, stderr, recent, recentLabel, trackerCrossCheck, false, false)
+}
+
+func scanWithOptions(stdout, stderr io.Writer, recent time.Duration, recentLabel string, trackerCrossCheck, noNVD, jsonOutput bool) int {
+	result, res, _, code := runScanOptions(stderr, trackerCrossCheck, noNVD)
 	if code >= 0 {
 		return code
+	}
+	if jsonOutput {
+		if err := json.NewEncoder(stdout).Encode(struct {
+			Result   score.Result        `json:"result"`
+			Findings []correlate.Finding `json:"findings"`
+		}{result, res.Findings}); err != nil {
+			fmt.Fprintf(stderr, "write JSON: %v\n", err)
+			return 4
+		}
+		if result.Unavailable {
+			return 3
+		}
+		return 0
 	}
 	opts := render.Options{Color: useColor(), Width: terminalWidth(), Recent: recent, RecentLabel: recentLabel, Now: now()}
 	if err := render.Summary(stdout, result, res.Findings, res.NonRunningKernelImages, opts); err != nil {
