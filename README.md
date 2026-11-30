@@ -299,14 +299,16 @@ policy.
 - **Default output** is `./hfai-card.png` (change it with `-o`/`--output`).
 - **The last scan is saved locally** at
   `$XDG_STATE_HOME/hfai/scan.json` (or `~/.local/state/hfai/scan.json` if
-  that variable isn't set), in a 0700 directory holding a single 0600
-  file, written atomically (temp file + rename), so `hfai share` can
-  reuse it without a full re-scan. That file holds the score, level,
-  verdict, counts and confidence needed to render the card — it does not
-  store your full package inventory. For findings enriched by NVD, it
-  does store the CVE ID, source package, installed version and CVSS
-  provenance; that data stays in this local file only — it never appears
-  on the share card, whose allow-list (above) is unchanged.
+  that variable isn't set or is set to a relative path), in a 0700
+  directory holding a single 0600 file, written atomically (temp file +
+  rename), so `hfai share` can reuse it without a full re-scan. That file
+  holds the score, level, verdict, counts and confidence needed to render
+  the card — it does not store your full package inventory. For findings
+  enriched by NVD, it does store the CVE ID, source package, installed
+  version and CVSS provenance. That data is not limited to the file: it
+  also appears in `hfai scan --json` output on stdout, and finding
+  details can show up in the terminal summary. It never appears on the
+  share card, whose allow-list (above) is unchanged.
 - You decide what to share; HFAI does not post anything for you.
 
 ## Exit codes
@@ -354,7 +356,7 @@ and never changes the exit code — the scan itself still succeeded.
 | Order | Distro | Status |
 |---|---|---|
 | 1 | **Ubuntu 24.04 LTS** (amd64, arm64) | Supported |
-| 2 | Ubuntu releases from 24.04 onwards | Planned |
+| 2 | Other Ubuntu releases from 24.04 onwards | Planned |
 | 3 | Debian 11, 12 and 13 | Planned |
 | 4 | RHEL, Rocky Linux, AlmaLinux | Planned |
 | 5 | Amazon Linux 2023 | Planned |
