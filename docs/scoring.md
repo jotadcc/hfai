@@ -165,6 +165,37 @@ CRITICAL is intentionally the narrowest band: reaching it should require
 either several real findings compounding (step 4) or the KEV floor (step
 6), not a single moderate CVE.
 
+## End-of-life releases
+
+A release past its standard security-support window
+(`distro.Release.EndOfStandardSupport`, today only Ubuntu 25.10) is still
+scanned normally — it is never rejected and never a coverage gap, so every
+finding is shown and assessability follows the usual primary-feed rule
+(maintainer decision 2026-11-29). But Canonical stops triaging new CVEs
+against it, so a clean-looking low score would understate the real risk of
+running an unsupported release.
+
+Two things follow from the end-of-life flag:
+
+- **MODERATE floor.** Applied *after* the KEV floor (step 6), the final
+  score is `max(computed, 25)` — 25 is `moderateFloor`, the lowest MODERATE
+  score in step 7, reused rather than duplicated. A computed LOW (or a scan
+  with zero findings) is raised to **25 → MODERATE**; a score already at or
+  above the floor — MODERATE, HIGH or CRITICAL, including one the KEV floor
+  raised to 85 — is left exactly as computed. The floor is recorded in the
+  explain output as `eol_floor` (alongside `kev_floor`) so the reason is
+  visible. It is never applied when no numeric score exists: an unavailable
+  scan stays unavailable and invents no score.
+- **Release-level notice.** The result carries a notice —
+  *"Unsupported release: security support ended on <date>; newer CVEs are
+  not assessed"* — shown in the terminal summary and in JSON output. On the
+  share card it becomes a generic "unsupported release" marker that names no
+  release, version, codename or date (`docs/md-design.md` §6).
+
+Supported releases, including every Ubuntu 24.04 scan, are unaffected: the
+flag is false, no floor is applied, and their output is byte-identical to a
+build without this feature.
+
 ## Running kernel is the only scored kernel image
 
 A kernel CVE only matters against a kernel image that can boot, and a host

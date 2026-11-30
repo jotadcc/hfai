@@ -130,6 +130,15 @@ func Summary(w io.Writer, res score.Result, findings []correlate.Finding, nonRun
 		p.printf("  %s\n", line)
 	}
 
+	if len(res.Notices) > 0 {
+		p.printf("\n%s\n", p.paint(colorBold, "Notices"))
+		for _, n := range res.Notices {
+			for i, line := range wrap(n, width-4) {
+				p.printf("  %s%s\n", bullet(i), line)
+			}
+		}
+	}
+
 	if len(res.Gaps) > 0 {
 		p.printf("\n%s\n", p.paint(colorBold, "Could not assess"))
 		for _, g := range res.Gaps {
@@ -240,6 +249,9 @@ func explain(p *writer, res score.Result) {
 	line := fmt.Sprintf("Raw score %d", e.Raw)
 	if e.KEVFloor != nil {
 		line += fmt.Sprintf("; known-exploited floor raises it to %d (%s in %s)", e.KEVFloor.Floor, e.KEVFloor.CVE, e.KEVFloor.Component)
+	}
+	if e.EOLFloor != nil {
+		line += fmt.Sprintf("; unsupported-release floor raises it to %d", e.EOLFloor.Floor)
 	}
 	for _, l := range wrap(line, p.width-2) {
 		p.printf("  %s\n", l)

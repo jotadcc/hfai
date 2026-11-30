@@ -132,7 +132,7 @@ QUESTION** — unresolved.
 
 ### NVD JSON 2.0 yearly feeds
 
-HFAI fetches `https://nvd.nist.gov/feeds/json/cve/2.0/nvdcve-2.0-<YEAR>.json.gz` and its matching `.meta` only for years containing findings without vendor priority or CVSS. The feeds are approximately 25 MB compressed and 300 MB uncompressed per year; sizes vary. No API key is needed. Before replacing a cached feed, HFAI validates the gzip size, uncompressed size and SHA-256 against metadata and parses the complete JSON stream. Unchanged metadata avoids a gzip download; a failed refresh uses a usable cached copy. Records marked Rejected are ignored. NVD supplies severity only, never exposure or remediation.
+For every supported Ubuntu release, HFAI fetches `https://nvd.nist.gov/feeds/json/cve/2.0/nvdcve-2.0-<YEAR>.json.gz` and its matching `.meta` only for years containing findings without vendor priority or CVSS. The feeds are approximately 25 MB compressed and 300 MB uncompressed per year; sizes vary. No API key is needed. Before replacing a cached feed, HFAI validates the gzip size, uncompressed size and SHA-256 against metadata and parses the complete JSON stream. Unchanged metadata avoids a gzip download; a failed refresh uses a usable cached copy. Records marked Rejected are ignored. NVD supplies severity only, never exposure or remediation.
 
 ### CISA KEV
 

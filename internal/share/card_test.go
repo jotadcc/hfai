@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jotadcc/hfai/internal/distro"
 	"golang.org/x/image/font"
 )
 
@@ -140,7 +141,7 @@ func TestValidationAndPrivacy(t *testing.T) {
 			t.Fatal("accepted invalid card")
 		}
 	}
-	fields := []string{"Score", "Level", "Verdict", "Confidence", "Unavailable", "Example", "Counts", "HFAIVersion", "CreatedAt"}
+	fields := []string{"Score", "Level", "Verdict", "Confidence", "Unavailable", "Example", "EndOfLife", "Counts", "HFAIVersion", "CreatedAt"}
 	typ := reflect.TypeOf(c)
 	if _, ok := typ.FieldByName("Release"); ok {
 		t.Fatal("card must not contain Release")
@@ -232,6 +233,39 @@ func TestFixtureTextsHaveNoSensitiveData(t *testing.T) {
 			if sensitive.MatchString(s) {
 				t.Errorf("fixture %q text %q looks sensitive", c.Level, s)
 			}
+		}
+	}
+}
+
+// TestEndOfLifeCardMarker checks that an end-of-life card shows the generic
+// "unsupported release" marker, carries no release name/version/codename/date,
+// renders, and validates (docs/md-design §6).
+func TestEndOfLifeCardMarker(t *testing.T) {
+	c := cards()[1] // MODERATE
+	c.EndOfLife = true
+	texts := c.Texts()
+	found := false
+	for _, s := range texts {
+		if s == markerEndOfLife {
+			found = true
+		}
+		if privacyPattern.MatchString(s) && s != "/ 100" && s != "github.com/jotadcc/hfai" {
+			t.Errorf("end-of-life card leaks release data in %q", s)
+		}
+	}
+	if !found {
+		t.Fatalf("end-of-life card is missing the %q marker: %v", markerEndOfLife, texts)
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("end-of-life card did not validate: %v", err)
+	}
+	if _, err := Render(c); err != nil {
+		t.Fatalf("end-of-life card did not render: %v", err)
+	}
+	// A non-end-of-life card never carries the marker.
+	for _, s := range cards()[1].Texts() {
+		if s == markerEndOfLife {
+			t.Fatal("supported-release card must not carry the end-of-life marker")
 		}
 	}
 }
@@ -407,6 +441,20 @@ func TestPrivacyPattern(t *testing.T) {
 	for _, value := range []string{"prefixjammySuffix", "v1.2.3-ubuntu24.04", "host 192.168.1.1 suffix", "host 2001:db8:abcd:1234 suffix", "host ::1", "mac 00-11-22-33-44-55", "path/secret", "user@example", "CVE-2025-1234", "LTS"} {
 		if !privacyPattern.MatchString(value) {
 			t.Errorf("did not detect %q", value)
+		}
+	}
+}
+
+// TestPrivacyPatternCoversRegistry confirms every internal/distro registry
+// row's ID, codename and version string is rejected, supported and rejected
+// releases alike, so a future registry row is blocked here with no second
+// edit required.
+func TestPrivacyPatternCoversRegistry(t *testing.T) {
+	for _, r := range distro.All() {
+		for _, value := range []string{r.ID, r.Codename, r.VersionID, "prefix-" + r.Codename + "-suffix", "host running " + r.ID + " " + r.VersionID} {
+			if !privacyPattern.MatchString(value) {
+				t.Errorf("release %s %s (%s): did not detect %q", r.ID, r.VersionID, r.Codename, value)
+			}
 		}
 	}
 }

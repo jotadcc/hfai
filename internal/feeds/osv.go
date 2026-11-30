@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/jotadcc/hfai/internal/correlate"
+	"github.com/jotadcc/hfai/internal/distro"
 	"github.com/ulikunitz/xz"
 
 	version "github.com/knqyf263/go-deb-version"
@@ -57,6 +59,25 @@ type osvAffected struct {
 
 var osvPackageObject = regexp.MustCompile(`"package"\s*:\s*(\{[^{}]*\})`)
 
+// osvEcosystems returns the exact OSV ecosystem strings (main archive, then
+// Pro/ESM if observed) a record must carry to be matched against codename, or
+// nil when codename is not in the registry or names a rejected release.
+// distro.OSVEcosystems alone is not enough here: it still names the ecosystem
+// a rejected release (e.g. "oracular") used to publish under — useful for an
+// error message, but not grounds for this loader to go looking for a feed
+// Canonical no longer publishes.
+func osvEcosystems(codename string) []string {
+	for _, r := range distro.All() {
+		if r.Codename == codename {
+			if r.Rejected {
+				return nil
+			}
+			return distro.OSVEcosystems(codename)
+		}
+	}
+	return nil
+}
+
 // osvFullParseHook, when non-nil, is called once at the start of every full
 // OSV archive parse (ParseOSVAllReportFiltered). It is a test-only
 // observability seam so a test can assert the archive is parsed once per scan:
@@ -100,7 +121,8 @@ func ParseOSVAllReportFiltered(r io.Reader, codename string, keep func(string) b
 		osvFullParseHook()
 	}
 	report := OSVParseReport{Skipped: make(map[string]int)}
-	if codename != "noble" {
+	ecosystems := osvEcosystems(codename)
+	if ecosystems == nil {
 		return nil, report, fmt.Errorf("feeds: unsupported OSV target release %q", codename)
 	}
 	xr, err := xz.NewReader(r)
@@ -146,7 +168,7 @@ func ParseOSVAllReportFiltered(r io.Reader, codename string, keep func(string) b
 				if json.Unmarshal(match[bytes.IndexByte(match, '{'):], &fields) == nil {
 					_ = json.Unmarshal(fields["ecosystem"], &pkg.Ecosystem)
 					_ = json.Unmarshal(fields["name"], &pkg.Name)
-					if (pkg.Ecosystem == "Ubuntu:24.04:LTS" || pkg.Ecosystem == "Ubuntu:Pro:24.04:LTS") && pkg.Name != "" {
+					if slices.Contains(ecosystems, pkg.Ecosystem) && pkg.Name != "" {
 						reason += " package " + pkg.Name
 					}
 				}
@@ -204,7 +226,8 @@ func advisoriesFromOSVReport(rec osvRecord, codename string, report *OSVParseRep
 	// ParseOSVRecord succeed for a codename HFAI does not support. Validating up
 	// front keeps the unsupported-codename behaviour identical whether or not the
 	// record is withdrawn.
-	if codename != "noble" {
+	ecosystems := osvEcosystems(codename)
+	if ecosystems == nil {
 		return nil, fmt.Errorf("feeds: unsupported OSV target release %q", codename)
 	}
 	// A withdrawn record (OSV schema top-level "withdrawn" timestamp) has been
@@ -238,7 +261,7 @@ func advisoriesFromOSVReport(rec osvRecord, codename string, report *OSVParseRep
 	for _, aff := range rec.Affected {
 		distro, hasDistro := purlDistro(aff.Package.Purl)
 		eco := aff.Package.Ecosystem
-		ecoMatch := eco == "Ubuntu:24.04:LTS" || eco == "Ubuntu:Pro:24.04:LTS"
+		ecoMatch := slices.Contains(ecosystems, eco)
 		if !ecoMatch {
 			reason := "non-ubuntu ecosystem"
 			if strings.HasPrefix(eco, "Ubuntu:") {

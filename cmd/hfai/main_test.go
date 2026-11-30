@@ -55,7 +55,7 @@ func TestRun(t *testing.T) {
 		return inventory.Inventory{}, &system.UnsupportedError{Release: system.OSRelease{ID: "debian", VersionID: "synthetic"}}
 	}
 	var out, stderr bytes.Buffer
-	if code := run(nil, &out, &stderr); code != 2 || !strings.Contains(stderr.String(), "only Ubuntu 24.04 LTS") {
+	if code := run(nil, &out, &stderr); code != 2 || !strings.Contains(stderr.String(), "ubuntu 24.04 (noble)") {
 		t.Fatalf("code %d: %s", code, stderr.String())
 	}
 }
