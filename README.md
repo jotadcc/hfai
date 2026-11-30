@@ -312,11 +312,13 @@ and never changes the exit code — the scan itself still succeeded.
 
 ## Limitations
 
-- **Supported Ubuntu releases only (amd64/arm64).** Any other distro, an
-  Ubuntu release outside the registry (including end-of-life releases
-  Canonical no longer publishes usable data for), or an unsupported
+- **Supported Ubuntu and Debian releases only (amd64/arm64).** Any other
+  distro, a release outside the registry (including end-of-life releases
+  a vendor no longer publishes usable data for), or an unsupported
   architecture fails system detection (exit code 2) with a message naming
-  every currently supported release. See
+  every currently supported release. Derivatives (Linux Mint, Pop!_OS,
+  Kali, Raspberry Pi OS, ...) are not matched against their parent's feeds:
+  `ID_LIKE` is ignored. See
   [Supported distros and roadmap](#supported-distros-and-roadmap).
 - **NVD per-CVE enrichment is not wired into the CLI today** (see [Data
   sources](#data-sources-and-their-limits)): CVSS appears only when a
@@ -337,10 +339,11 @@ and never changes the exit code — the scan itself still succeeded.
 |---|---|---|
 | 1 | **Ubuntu 24.04** (amd64, arm64) | Supported |
 | 2 | Ubuntu 25.10, 26.04 and 26.10 (amd64, arm64) | Partial |
-| 3 | Debian 11, 12 and 13 | Planned |
-| 4 | RHEL, Rocky Linux, AlmaLinux | Planned |
-| 5 | Amazon Linux 2023 | Planned |
-| 6 | Fedora, Arch Linux | Planned |
+| 3 | **Debian 12 (bookworm) and 13 (trixie)** (amd64, arm64) | Supported |
+| 4 | **Debian 11 (bullseye)** (amd64, arm64) | Supported, end-of-life |
+| 5 | RHEL, Rocky Linux, AlmaLinux | Planned |
+| 6 | Amazon Linux 2023 | Planned |
+| 7 | Fedora, Arch Linux | Planned |
 
 Ubuntu 25.10, 26.04 and 26.10 are detected and their OVAL feeds are
 fetched, but assessments are unavailable (no score or floor) until OSV
@@ -348,6 +351,18 @@ support for these releases lands with the OSV loader follow-up (#33).
 Ubuntu 25.10 is past its standard support window and carries an
 unsupported-release notice. Once OSV support lands, assessable 25.10 scans
 will have a MODERATE score floor (`docs/scoring.md` §End-of-life releases).
+
+Debian 12 (bookworm) and 13 (trixie) are assessed from Debian's own data:
+the security-tracker JSON (status of record) and the Debian OSV archive are
+the two primary sources, reconciled the same way Ubuntu's OSV and OVAL are.
+Debian OVAL is not used (it is generated from the same tracker data and
+carries no DLAs), and Freexian ELTS is not used in v0.1.0. Debian 11
+(bullseye) reached end of standard security support on 2026-08-31: it is
+still scanned (from the Debian OSV `Debian:11` records, since the tracker
+dropped bullseye), every finding is shown, and the result carries an
+unsupported-release notice and a MODERATE score floor
+(`docs/scoring.md` §End-of-life releases) — it is not treated as a coverage
+gap.
 
 Ubuntu releases Canonical no longer publishes usable vendor data for
 (24.10, 25.04 at the time of writing) are rejected with a clear reason
@@ -361,7 +376,7 @@ Order and timing may change.
 
 ## How it compares
 
-HFAI doesn't try to replace general-purpose scanners such as [Trivy](https://github.com/aquasecurity/trivy), [Grype](https://github.com/anchore/grype) or [debsecan](https://salsa.debian.org/security-tools-team/debsecan). They are mature tools with a much wider scope. HFAI has a narrower aim: a vendor-authoritative, backport-aware answer to "how exposed is *this Ubuntu host*?", with an explainable score and uncertain states kept visible. If you need to scan container images, SBOMs or many ecosystems, use those tools. They can sit alongside HFAI.
+HFAI doesn't try to replace general-purpose scanners such as [Trivy](https://github.com/aquasecurity/trivy), [Grype](https://github.com/anchore/grype) or [debsecan](https://salsa.debian.org/security-tools-team/debsecan). They are mature tools with a much wider scope. HFAI has a narrower aim: a vendor-authoritative, backport-aware answer to "how exposed is *this Ubuntu or Debian host*?", with an explainable score and uncertain states kept visible. If you need to scan container images, SBOMs or many ecosystems, use those tools. They can sit alongside HFAI.
 
 ## Contributing
 
