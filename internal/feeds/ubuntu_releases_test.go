@@ -131,9 +131,12 @@ func TestEndOfLifeAssessment(t *testing.T) {
 				OSV: correlate.SourceStatus{Available: true}, OVAL: correlate.SourceStatus{Available: true},
 				EndOfLife: true, Notices: []string{"Unsupported release: security support ended on 2026-07-09"},
 			}
-			inv := inventory.Inventory{Kernel: system.KernelInfo{Running: "6.8.0-45-generic", ResolvedSourcePackage: "linux", ResolvedSourceVersion: "6.8.0-45.45"}}
+			inv := inventory.Inventory{
+				Kernel:   system.KernelInfo{Running: "6.8.0-45-generic", RunningBinaryPackage: "linux-image-6.8.0-45-generic", ResolvedSourcePackage: "linux", ResolvedSourceVersion: "6.8.0-45.45"},
+				Packages: []dpkg.ResolvedPackage{{BinaryPackage: "linux-image-6.8.0-45-generic", SourcePackage: "linux", SourceVersion: "6.8.0-45.45"}},
+			}
 			if exposed {
-				inv.Packages = []dpkg.ResolvedPackage{{SourcePackage: "example", SourceVersion: "1.0-1"}}
+				inv.Packages = append(inv.Packages, dpkg.ResolvedPackage{SourcePackage: "example", SourceVersion: "1.0-1"})
 				fs.Advisories = map[string][]correlate.Advisory{"example": {{CVE: "CVE-SYNTHETIC-0001", SourcePackage: "example", Status: "released", FixedVersion: "2.0-1", Source: "osv", Priority: "low"}}}
 			}
 			res := correlate.Correlate(inv, fs)
