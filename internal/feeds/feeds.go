@@ -34,6 +34,9 @@ const (
 	DefaultLaunchpadURL = "https://api.launchpad.net"
 	DefaultKEVURL       = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 	DefaultNVDBaseURL   = "https://services.nvd.nist.gov/rest/json/cves/2.0"
+	// DefaultDebianTrackerURL is the Debian security-tracker JSON (status of
+	// record) and DefaultDebianOSVURL (debian_osv.go) the Debian OSV archive.
+	DefaultDebianTrackerURL = "https://security-tracker.debian.org/tracker/data/json"
 	// defaultTrackerLimit is the CVE Tracker cves.json page size. The endpoint
 	// rejects limit > 20 with HTTP 422 ("Must be greater than or equal to 1 and
 	// less than or equal to 20"), so 20 is the API maximum; listPackageCVEs
@@ -51,6 +54,9 @@ const (
 	schemaLaunchpad  = 1
 	schemaKEV        = 1
 	schemaNVD        = 1
+	// Debian primary feeds (design §4).
+	schemaDebianTracker = 1
+	schemaDebianOSV     = 1
 )
 
 // Client fetches feeds through the offline cache.
@@ -63,6 +69,8 @@ type Client struct {
 	LaunchpadBaseURL string
 	KEVURL           string
 	NVDBaseURL       string
+	DebianTrackerURL string
+	DebianOSVURL     string
 
 	// NVDAPIKey is sent as the apiKey header when non-empty. Read from the
 	// NVD_API_KEY environment variable by NewClient; never committed.
@@ -79,6 +87,8 @@ func NewClient(c *cache.Cache) *Client {
 		LaunchpadBaseURL: DefaultLaunchpadURL,
 		KEVURL:           DefaultKEVURL,
 		NVDBaseURL:       DefaultNVDBaseURL,
+		DebianTrackerURL: DefaultDebianTrackerURL,
+		DebianOSVURL:     DefaultDebianOSVURL,
 		NVDAPIKey:        os.Getenv("NVD_API_KEY"),
 	}
 }

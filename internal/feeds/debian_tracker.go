@@ -122,7 +122,7 @@ func debianTrackerAdvisory(pkg, cve, codename string, c debianTrackerCVE) (corre
 		// codename: fail closed to UNKNOWN rather than read it as not affected.
 		return correlate.Advisory{
 			CVE: cve, SourcePackage: pkg, Source: "debian-tracker",
-			Status: "needs-triage",
+			Status:      "needs-triage",
 			Annotations: []string{"no tracker row for " + codename},
 		}, true
 	}
@@ -145,7 +145,7 @@ func debianTrackerAdvisory(pkg, cve, codename string, c debianTrackerCVE) (corre
 	default:
 		invalid = append(invalid, fmt.Sprintf("nodsa_reason=%q", row.NoDSAReason))
 	}
-	if row.FixedVersion != "" && row.FixedVersion != "0" && validateDebianVersion(row.FixedVersion) != nil {
+	if row.FixedVersion != "" && row.FixedVersion != "0" && correlate.ValidateDebianVersion(row.FixedVersion) != nil {
 		invalid = append(invalid, fmt.Sprintf("fixed_version=%q", row.FixedVersion))
 	}
 	if len(invalid) > 0 {

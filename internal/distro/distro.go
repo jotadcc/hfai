@@ -104,7 +104,9 @@ var releases = []Release{
 		OSVEcosystem: "Debian:11",
 		// Debian LTS for bullseye ended 2026-08-31 (Debian news 20260831). The
 		// tracker JSON has dropped bullseye entirely, so only OSV Debian:11
-		// records remain; every scan carries the end-of-life coverage gap (§6).
+		// records remain. This is NOT a coverage gap (maintainer decision
+		// 2026-11-29): bullseye is scanned normally from OSV alone, and this date
+		// drives the end-of-life notice and the MODERATE score floor (§6).
 		EndOfStandardSupport: "2026-08-31",
 	},
 	{

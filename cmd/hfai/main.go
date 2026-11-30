@@ -49,7 +49,13 @@ var buildFeeds = func(ctx context.Context, inv inventory.Inventory, trackerCross
 	// non-rejected row.
 	rel, _ := distro.Lookup(inv.Release.ID, inv.Release.VersionID, inv.Release.VersionCodename)
 	opts := feeds.BuildOptions{Codename: inv.Release.VersionCodename, Release: rel, EnableKEV: true}
-	if trackerCrossCheck {
+	switch {
+	case rel.Family == "debian":
+		// The Debian provider streams the tracker JSON and OSV archive keyed on
+		// the installed source packages (design §4), so they are always passed —
+		// the Canonical-only tracker cross-check does not apply to Debian.
+		opts.Packages = distinctSourcePackages(inv)
+	case trackerCrossCheck:
 		opts.EnableTrackerCrossCheck = true
 		opts.Packages = distinctSourcePackages(inv)
 		opts.Inventory = inv
