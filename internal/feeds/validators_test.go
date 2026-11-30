@@ -61,3 +61,23 @@ func TestDebianTrackerValidator(t *testing.T) {
 		t.Fatalf("substring-only codename must fail validation")
 	}
 }
+
+func TestDebianTrackerValidatorDocumentShape(t *testing.T) {
+	// Synthetic tracker documents exercise row types and document boundaries.
+	for _, tc := range []struct {
+		name, document string
+		valid          bool
+	}{
+		{"object", `{"pkg":{"CVE-SYNTHETIC-1":{"releases":{"bookworm":{}}}}}`, true},
+		{"null", `{"pkg":{"CVE-SYNTHETIC-1":{"releases":{"bookworm":null}}}}`, false},
+		{"array", `{"pkg":{"CVE-SYNTHETIC-1":{"releases":{"bookworm":[]}}}}`, false},
+		{"trailing", `{"pkg":{"CVE-SYNTHETIC-1":{"releases":{"bookworm":{}}}}} true`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := debianTrackerValidator("bookworm")(writeTemp(t, "tracker.json", []byte(tc.document)))
+			if (err == nil) != tc.valid {
+				t.Fatalf("validation error = %v, valid = %v", err, tc.valid)
+			}
+		})
+	}
+}
