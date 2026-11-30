@@ -193,7 +193,10 @@ type Contribution struct {
 	SeverityBase int    `json:"severity_base,omitempty"`
 	// CVSS is the NVD base score a CVSS band came from: the base itself when
 	// BaseSource is "cvss", or SeverityBase when the floor replaced it.
-	CVSS *float64 `json:"cvss,omitempty"`
+	CVSS           *float64 `json:"cvss,omitempty"`
+	CVSSSource     string   `json:"cvss_source,omitempty"`
+	CVSSVersion    string   `json:"cvss_version,omitempty"`
+	CVSSMetricType string   `json:"cvss_metric_type,omitempty"`
 	// Readings is how many correlation findings were grouped into this
 	// contribution; Uncertain is set when any of them was UNKNOWN.
 	Readings  int  `json:"readings"`
@@ -415,6 +418,9 @@ func Score(res correlate.Result) Result {
 		// it as a data-quality note so it is visible, but it never makes the
 		// assessment unavailable or drops the OSV/OVAL score.
 		note := "cross-check incomplete — " + line
+		if g.Source == "nvd" {
+			note = "NVD " + g.Reason
+		}
 		if seenAdvisory[note] {
 			continue // collapse identical advisory lines
 		}
@@ -764,6 +770,9 @@ func scoreFinding(f correlate.Finding) scored {
 		CVE: f.CVE, Component: s.comp, Exposure: string(f.Exposure), Priority: f.Priority,
 		BaseSource: source, Base: base, SeverityBase: severityBase, CVSS: cvssUsed(f, source, severityBase), KEVPercent: int(kev), RemediationPercent: int(rem), RebootPercent: int(reboot), NoFixPercent: int(noFix),
 		Remediation: string(f.Remediation.Status),
+	}
+	if s.c.CVSS != nil {
+		s.c.CVSSSource, s.c.CVSSVersion, s.c.CVSSMetricType = f.CVSSSource, f.CVSSVersion, f.CVSSMetricType
 	}
 	if f.Exposure == correlate.NotExposed {
 		return s

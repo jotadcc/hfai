@@ -50,7 +50,7 @@ score is identical either way (both no-fix states carry the ×0.25 weight).
 | `low` | 5 |
 | `negligible` | 2 |
 
-If Canonical priority is missing, fall back to NVD CVSS base score:
+If vendor priority and CVSS are missing, HFAI uses the NVD yearly feeds as a CVSS fallback. The explain output identifies NVD and the CVSS version. Use `--no-nvd` to skip this enrichment. If Canonical priority is missing, use the available CVSS base score:
 
 | CVSS base score | Base |
 |---|---|
@@ -212,13 +212,20 @@ findings, inflating the score with risk the host does not actually run.
 So kernel CVE findings — with exposure state and score weight — are produced
 only for the running kernel image, with its variant/ABI resolution, source-alias
 handling and reboot-required logic unchanged (`docs/architecture.md` §Running
-kernel is the only scored kernel image). Other installed kernel images are
-listed as information only (`Result.NonRunningKernelImages`): no exposure, no
-points, shown as a short "Other installed kernel images (not scored)" line in
-the terminal and never on the share card.
+kernel is the only scored kernel image). The running image is the installed
+running *binary* (`inv.Kernel.RunningBinaryPackage`), not every image at its
+`(source, version)`: a sibling flavor built from the same source version (e.g.
+`linux-image-6.8.0-151-generic` next to the running
+`linux-image-6.8.0-151-generic-64k`) is a different installed image. Every
+installed image binary other than the running one — the fallback and any such
+same-version sibling — is listed as information only
+(`Result.NonRunningKernelImages`): no exposure, no points, shown as a short
+"Other installed kernel images (not scored)" line in the terminal and never on
+the share card.
 
 This remains fail-closed: if the running kernel cannot be resolved to a scorable
-image (unknown uname/ABI), it still emits its single `UNKNOWN` finding
+image (missing ABI, or a running binary that does not match an installed image
+at the resolved source package and version), it still emits its single `UNKNOWN` finding
 (§Uncertainty never means clean) so its risk stays visible — HFAI never silently
 scores nothing — while the other installed images stay informational rather than
 being scored against a guess.

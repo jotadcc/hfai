@@ -164,7 +164,8 @@ type Finding struct {
     ExposureDetail string // e.g. "FIXED_INSTALLED"; free-form
     Remediation    Remediation
     KnownExploited *bool    // CISA KEV; nil = not checked
-    CVSSBaseScore  *float64 // NVD; nil = not available
+    CVSSBaseScore  *float64 // nil = not available
+    CVSSSource, CVSSVersion string // provenance when supplied by NVD
     Priority       string   // Canonical priority, "" if unassessed
     Source         string   // "osv" | "oval" | "cve-tracker" | ...
     DisclosureDate *string  // RFC3339 date CVE was disclosed; nil if not reported by any source. Drives --recent filtering.
@@ -181,17 +182,18 @@ type ScoreResult struct {
     Findings   []Finding
 }
 
-// Scan as implemented in internal/scanstore (#10) is deliberately card-sized
-// and narrower than this original sketch: it stores no Inventory, and the score
+// Scan as implemented in internal/scanstore stores no Inventory, and the score
 // Result it carries has Explain, Components and Actions stripped (those are the
-// only fields that hold package names and CVE ids). Feed freshness and coverage
+// score fields that hold package names and CVE ids). Feed freshness and coverage
 // are not stored separately; they survive only as the Result's derived
-// Confidence, Notes and Gaps. See §Share card and persistence.
+// Confidence, Notes and Gaps. NVD findings retain per-finding provenance.
+// See §Share card and persistence.
 type Scan struct {
     SchemaVersion int    // on-disk format version; Load rejects any other value
     RunAt         string // RFC3339, UTC, stamped by caller
     HFAIVersion   string
-    Result        ScoreResult // card-sized: no Explain/Components/Actions
+    Result        ScoreResult // no Explain/Components/Actions
+    Findings      []NVDProvenance
 }
 
 type FeedFreshness struct {
@@ -300,17 +302,24 @@ decision F7). Its exposure findings are produced on the running-kernel path
 (the package loop plus `advisoriesForKernelImage` for alias-keyed advisories),
 with the existing variant/ABI resolution, source-alias handling
 (`linux`/`linux-signed`/`linux-meta` and the hwe/flavor equivalents) and
-reboot-required logic unchanged. Every other installed kernel image is recorded
-as informational only in `Result.NonRunningKernelImages` (`BinaryPackage`,
-`SourcePackage`, `SourceVersion`) — it produces no `Finding`, carries no
-exposure state and no score weight, and is shown in the terminal output as a
-short "Other installed kernel images (not scored)" line. It is **never** written
-to the share card, which carries no host inventory data at all.
+reboot-required logic unchanged. The running image is identified by its binary
+package (`inv.Kernel.RunningBinaryPackage`), not by its `(source, version)`
+alone: one source version can build several bootable flavors (e.g. the running
+`linux-image-6.8.0-151-generic-64k` alongside `linux-image-6.8.0-151-generic`,
+both from `linux-signed` `6.8.0-151.151`), and every installed image binary
+other than the running one — including such a same-version sibling flavor — is
+recorded as informational only in `Result.NonRunningKernelImages`
+(`BinaryPackage`, `SourcePackage`, `SourceVersion`). An informational image
+produces no `Finding`, carries no exposure state and no score weight, and is
+shown in the terminal output as a short "Other installed kernel images (not
+scored)" line. It is **never** written to the share card, which carries no host
+inventory data at all.
 
 This stays **fail-closed** (§UNKNOWN and error handling): if the running kernel
 cannot be resolved to a scorable image — its source package/version is missing,
-or neither the uname nor that version yields a parseable ABI to identify the
-image among those installed — the running kernel still emits its single
+neither the uname nor that version yields a parseable ABI, or the running
+binary does not match an installed image at that source package and version —
+the running kernel still emits its single
 `UNKNOWN` finding so its risk stays visible, and the installed images (none of
 which can be confirmed as the running one) remain informational rather than
 being scored against a guess. Dropping the non-running images is a transparency
@@ -407,10 +416,10 @@ Implemented in `internal/scanstore` and `cmd/hfai`.
 - **Store.** The most recent scan is written to `$XDG_STATE_HOME/hfai/scan.json`
   (falling back to `~/.local/state/hfai`): a 0700 directory with a single 0600
   file, written atomically (temp file + rename), schema-versioned, capped at
-  8 MiB on both read and write. The record is card-sized (see the `Scan` note in
-  §Shared types): no `Inventory`, and `Result.Explain`/`Components`/`Actions`
-  are stripped before writing, since those are the only fields that carry
-  package names and CVE ids.
+  8 MiB on both read and write. The record contains no `Inventory`;
+  `Result.Explain`/`Components`/`Actions` are stripped before writing.
+  NVD-enriched findings separately retain their CVE, source package, installed
+  version and CVSS provenance.
 - **Directory and file safety.** `Save` never follows a symlink in place of the
   state directory and tightens a too-wide directory back to 0700. `Load` rejects
   a symlink or non-regular file (FIFO, device, directory) in place of the scan
@@ -509,10 +518,11 @@ above closes that gap.
 - **No host data leaves the machine, with one opt-in exception.** HFAI
   makes outbound HTTP requests only to the public feed endpoints listed in
   `docs/data-sources.md` (OSV/OVAL/CVE Tracker/Launchpad/KEV/NVD). The
-  default scan fetches bulk feeds (OSV, OVAL, CISA KEV) and never sends
-  the local package list, hostname, or other host-identifying data. When
-  the CLI `--tracker-cross-check` flag is on, HFAI also queries the Ubuntu
-  CVE Tracker with the source package names that a primary feed already
+  default scan fetches bulk feeds (OSV, OVAL, CISA KEV, and the NVD JSON
+  2.0 yearly feeds, unless `--no-nvd` is given) and never sends the local
+  package list, hostname, or other host-identifying data. When the CLI
+  `--tracker-cross-check` flag is on, HFAI also queries the Ubuntu CVE
+  Tracker with the source package names that a primary feed already
   reported as `needed` (query parameter `package=`). It still does not
   send hostname, IP addresses, package versions, or the full inventory.
   The flag is off by default.
@@ -569,3 +579,5 @@ These are not resolved here; implementation issues should re-visit them:
 5. Rate-limit/backoff behavior of `ubuntu.com/security/*.json` under
    sustained polling — informs the cache timeout/retry constants above (#6).
 6. Exact semantics of the `pending` status relative to `needed`/`deferred` (#7).
+
+After correlation and before scoring, eligible findings are enriched from the NVD yearly feeds, one year at a time. A failed refresh is advisory only; `--no-nvd` skips this step.

@@ -94,6 +94,7 @@ type Request struct {
 // Result is the outcome of a Fetch.
 type Result struct {
 	Data        []byte
+	ContentHash string // Source version of a validated versioned blob.
 	Freshness   Freshness
 	NotModified bool // server returned 304 and the cached blob was kept
 	UsedLKG     bool // fell back to the last-known-good blob
@@ -137,6 +138,7 @@ type meta struct {
 	ETag          string    `json:"etag,omitempty"`
 	LastModified  string    `json:"last_modified,omitempty"`
 	SchemaVersion int       `json:"schema_version"`
+	ContentHash   string    `json:"content_hash,omitempty"`
 	Checksum      string    `json:"checksum"` // sha256 hex of the blob
 }
 

@@ -71,6 +71,7 @@ type Client struct {
 	NVDBaseURL       string
 	DebianTrackerURL string
 	DebianOSVURL     string
+	NVDFeedURL       string
 
 	// NVDAPIKey is sent as the apiKey header when non-empty. Read from the
 	// NVD_API_KEY environment variable by NewClient; never committed.
@@ -89,6 +90,7 @@ func NewClient(c *cache.Cache) *Client {
 		NVDBaseURL:       DefaultNVDBaseURL,
 		DebianTrackerURL: DefaultDebianTrackerURL,
 		DebianOSVURL:     DefaultDebianOSVURL,
+		NVDFeedURL:       DefaultNVDFeedURL,
 		NVDAPIKey:        os.Getenv("NVD_API_KEY"),
 	}
 }

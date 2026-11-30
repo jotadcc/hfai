@@ -459,3 +459,20 @@ func TestOverwriteKeepsValidFile(t *testing.T) {
 		}
 	}
 }
+
+func TestSaveNVDProvenanceAndNotice(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	s := sampleScan()
+	s.Findings = []NVDProvenance{{CVE: "CVE-2025-1234", CVSSBaseScore: 7.5, CVSSSource: "nvd", CVSSVersion: "3.1", CVSSMetricType: "Primary"}}
+	s.Result.Notes = []string{"NVD severity unavailable for 1 findings; they stay at the uncertainty floor"}
+	if err := Save(s); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, s) {
+		t.Fatalf("round trip: got %+v, want %+v", got, s)
+	}
+}

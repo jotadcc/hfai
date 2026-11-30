@@ -71,20 +71,28 @@ func synthImage(rel string) dpkg.ResolvedPackage {
 }
 
 // synthKernelInv builds an inventory running `running`; when newest is a
-// linux-image-* name, that image is installed as well.
+// linux-image-* name, that image is installed as well. A real host is booted
+// into its running kernel, so that image is installed too and
+// RunningBinaryPackage points at it (as dpkg.ResolveKernel would), which is
+// what lets the running kernel resolve to a scorable image.
 func synthKernelInv(running, newest string, pkgs ...dpkg.ResolvedPackage) inventory.Inventory {
+	k := system.KernelInfo{
+		Running:                      running,
+		ResolvedSourcePackage:        "linux-signed",
+		ResolvedSourceVersion:        "6.8.0-147.147",
+		InstalledNewestBinaryPackage: newest,
+	}
+	if _, _, ok := splitKernelRelease(running); ok {
+		pkgs = append(pkgs, synthImage(running))
+		k.RunningBinaryPackage = "linux-image-" + running
+	}
 	if strings.HasPrefix(newest, "linux-image-") {
 		pkgs = append(pkgs, synthImage(strings.TrimPrefix(newest, "linux-image-")))
 	}
 	return inventory.Inventory{
-		Release: system.OSRelease{VersionCodename: "noble"},
-		Arch:    "amd64",
-		Kernel: system.KernelInfo{
-			Running:                      running,
-			ResolvedSourcePackage:        "linux-signed",
-			ResolvedSourceVersion:        "6.8.0-147.147",
-			InstalledNewestBinaryPackage: newest,
-		},
+		Release:  system.OSRelease{VersionCodename: "noble"},
+		Arch:     "amd64",
+		Kernel:   k,
 		Packages: pkgs,
 	}
 }

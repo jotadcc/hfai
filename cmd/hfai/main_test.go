@@ -656,3 +656,58 @@ func TestShareUnwritableOutput(t *testing.T) {
 		t.Fatalf("stderr %q missing \"share:\"", stderr.String())
 	}
 }
+
+func TestNVDScanOutputAndOptOut(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	useSyntheticSharePipeline(t)
+	original := buildFeeds
+	calls := 0
+	buildFeeds = func(ctx context.Context, inv inventory.Inventory, cross bool) (correlate.FeedSet, error) {
+		fs, err := original(ctx, inv, cross)
+		fs.EnrichSeverity = func(_ context.Context, r *correlate.Result) {
+			calls++
+			for i := range r.Findings {
+				if r.Findings[i].CVE == "" {
+					continue
+				}
+				v := 7.5
+				r.Findings[i].CVSSBaseScore = &v
+				r.Findings[i].CVSSSource = "nvd"
+				r.Findings[i].CVSSVersion = "3.1"
+			}
+			r.Coverage = append(r.Coverage, correlate.CoverageGap{Source: "nvd", Reason: "synthetic notice", Advisory: true})
+		}
+		return fs, err
+	}
+	for _, tc := range []struct {
+		args   []string
+		checks []string
+		calls  int
+	}{
+		{[]string{"scan"}, []string{"NVD CVSS 7.5", "NVD CVSS 3.1 7.5", "synthetic notice"}, 1},
+		{[]string{"scan", "--json"}, []string{`"cvss_source":"nvd"`, `"cvss_version":"3.1"`, `"CVSSBaseScore":7.5`, "synthetic notice"}, 2},
+		{[]string{"scan", "--no-nvd"}, []string{}, 2},
+	} {
+		var out, stderr bytes.Buffer
+		if code := run(tc.args, &out, &stderr); code != 0 {
+			t.Fatalf("%v: %d %s", tc.args, code, stderr.String())
+		}
+		if calls != tc.calls {
+			t.Fatalf("%v: calls %d", tc.args, calls)
+		}
+		for _, want := range tc.checks {
+			if !strings.Contains(out.String(), want) {
+				t.Errorf("%v missing %q in %s", tc.args, want, out.String())
+			}
+		}
+		if tc.calls == 2 && len(tc.checks) > 0 {
+			saved, err := scanstore.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(saved.Findings) != 1 || saved.Findings[0].CVSSBaseScore != 7.5 || saved.Findings[0].CVSSVersion != "3.1" || !strings.Contains(strings.Join(saved.Result.Notes, " "), "synthetic notice") {
+				t.Fatalf("saved: %+v", saved)
+			}
+		}
+	}
+}
