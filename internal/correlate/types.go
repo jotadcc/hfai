@@ -64,7 +64,10 @@ type Finding struct {
 	Annotations                    []string
 	Remediation                    Remediation
 	KnownExploited                 *bool    // CISA KEV; nil = not checked
-	CVSSBaseScore                  *float64 // NVD; nil = not available
+	CVSSBaseScore                  *float64 // nil = not available
+	CVSSSource                     string   `json:"cvss_source,omitempty"`
+	CVSSVersion                    string   `json:"cvss_version,omitempty"`
+	CVSSMetricType                 string   `json:"cvss_metric_type,omitempty"`
 	Priority                       string   // Canonical priority, "" if unassessed
 	Source                         string   // "osv" | "oval" | "cve-tracker" | combinations
 	DisclosureDate                 *string  // RFC3339 date CVE was disclosed; nil if not reported by any source

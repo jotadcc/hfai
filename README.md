@@ -137,6 +137,8 @@ Commands:
   share      create a share card
 
 Flags:
+  --no-nvd               (scan) skip NVD severity enrichment
+  --json                 (scan) output JSON
   --recent DURATION      (scan) filter by a positive number of days or hours (e.g. 7d)
   --tracker-cross-check  (scan) opt into the Ubuntu CVE Tracker cross-check (off by
                          default; Canonical states that API is a work in progress,
@@ -226,7 +228,7 @@ Canonical's data is the authority; everything else only enriches it.
 | Ubuntu OVAL | Primary: installed-vs-fixed version comparison | Always fetched |
 | Ubuntu CVE Tracker JSON API | Cross-check for status nuance OSV/OVAL don't carry (`ignored`, `deferred`, `needs-triage`, `pending`) | **Opt-in**, off by default — see [below](#the---tracker-cross-check-flag) |
 | CISA KEV | Flags CVEs known to be exploited in the wild | Enabled |
-| NVD | CVSS severity fallback / enrichment | **Not wired into the CLI today.** The code to enrich individual CVEs from NVD exists in `internal/feeds`, but `cmd/hfai` never calls it, so CVSS only appears in a finding when a primary feed already carries it |
+| NVD | CVSS severity fallback / enrichment | Enabled for findings without vendor severity; `--no-nvd` disables it |
 | Launchpad (published-archive check) | Remediation evidence: is a fix actually live in a pocket right now | **Not enabled by the CLI.** Without it, remediation for a vulnerable finding usually reports as "fix path not verified" rather than confirming a specific `apt` source |
 | Host `apt-cache policy` candidate check | Remediation evidence: is a fix selectable on *this* host | Not implemented |
 | FIRST EPSS | Exploitation-probability score | **Not used in v0.1.0** |
@@ -293,7 +295,8 @@ policy.
   `~/.local/state/hfai` if that variable isn't set) so `hfai share` can
   reuse it without a full re-scan. That file holds the score, level,
   verdict, counts and confidence needed to render the card — it does not
-  store your package inventory, nor package names or CVE IDs.
+  store your package inventory. For findings enriched by NVD, it stores the
+  CVE ID, source package, installed version and CVSS provenance.
 - You decide what to share; HFAI does not post anything for you.
 
 ## Exit codes
@@ -316,9 +319,6 @@ and never changes the exit code — the scan itself still succeeded.
   distribution is reported with a message that only Ubuntu 24.04 LTS is
   supported; an unsupported architecture is reported by name. See
   [Supported distros and roadmap](#supported-distros-and-roadmap).
-- **NVD per-CVE enrichment is not wired into the CLI today** (see [Data
-  sources](#data-sources-and-their-limits)): CVSS appears only when a
-  primary feed already reports it.
 - **Remediation evidence is incomplete.** Without Launchpad or a host
   `apt-cache policy` check, HFAI usually can't confirm that a fix is
   *actually* selectable on your machine right now; it reports "fix path
