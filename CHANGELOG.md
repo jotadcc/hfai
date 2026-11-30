@@ -67,6 +67,14 @@ v0.1.0:
   the hero image alt text and the supported-distros roadmap wording, and
   removed the stale "optional NVD API key" example from
   `CONTRIBUTING.md`.
+- Corrected the README privacy bullet on saved scan data: the NVD
+  provenance stored in `scan.json` is not limited to that file, since
+  `hfai scan --json` and the terminal summary can also surface finding
+  details; the share card is unaffected. Also documented that the
+  `~/.local/state/hfai/scan.json` fallback applies both when
+  `XDG_STATE_HOME` is unset and when it is set to a relative path, and
+  fixed the roadmap table so Ubuntu 24.04 LTS is listed only as
+  Supported, not also as Planned.
 - None of this makes the repository public or tags a release; see
   `docs/backlog.md` #13 for what's still owner-gated.
 
