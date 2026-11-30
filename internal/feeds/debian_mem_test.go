@@ -1,10 +1,13 @@
+//go:build !race
+
 package feeds
 
 // TestDebianScanMemory measures the peak RSS of a Debian 12 (bookworm) scan from
 // the real Debian feed files, cold and warm cache, to verify the design §4
 // acceptance budget (peak RSS below 512 MB). It is skipped unless HFAI_MEM_DATA
 // points at a directory holding debian-osv-all.zip and debian-tracker.json, so a
-// normal `go test ./...` does not run it.
+// normal `go test ./...` does not run it. It is excluded under -race, whose
+// instrumentation inflates memory and would make the budget meaningless.
 //
 // The feed files are served through a custom http.RoundTripper that hands the
 // cache an *os.File body (never an in-memory copy) and answers a conditional
@@ -81,13 +84,6 @@ func (ft fileTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func TestDebianScanMemory(t *testing.T) {
 	data := os.Getenv("HFAI_MEM_DATA")
-	if data == "" {
-		// Fall back to the validation data directory used during development, so
-		// the measurement can be run without setting the env var.
-		if _, err := os.Stat("/workspace/hfai-logs/multidistro/data/debian-osv-all.zip"); err == nil {
-			data = "/workspace/hfai-logs/multidistro/data"
-		}
-	}
 	if data == "" {
 		t.Skip("set HFAI_MEM_DATA to a directory with debian-osv-all.zip and debian-tracker.json")
 	}
