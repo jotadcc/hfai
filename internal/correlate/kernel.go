@@ -18,30 +18,72 @@ func runningKernelABI(inv inventory.Inventory) (string, bool) {
 	return kernelABI(inv.Kernel.ResolvedSourceVersion)
 }
 
+// runningKernelImageInstalled reports whether inv.Kernel.RunningBinaryPackage
+// names an installed bootable kernel image binary whose source package and
+// version equal the resolved running-kernel source package and version. Only
+// then is the running kernel positively resolved to a single scorable image:
+// the running binary identity is what tells the running image apart from a
+// sibling flavor built from the same source version (e.g.
+// linux-image-...-generic next to a running linux-image-...-generic-64k).
+//
+// dpkg.ResolveKernel sets RunningBinaryPackage, ResolvedSourcePackage and
+// ResolvedSourceVersion together from the same installed linux-image package,
+// so a consistent inventory always satisfies this. When it does not — the
+// running binary is unset, or names a package that is not an installed image at
+// the resolved source version — the running kernel fails closed to its UNKNOWN
+// finding (kernelFindings) and every installed image stays informational,
+// exactly as when the source itself is unresolved.
+func runningKernelImageInstalled(inv inventory.Inventory) bool {
+	src := inv.Kernel.ResolvedSourcePackage
+	ver := inv.Kernel.ResolvedSourceVersion
+	bin, _, _ := strings.Cut(inv.Kernel.RunningBinaryPackage, ":")
+	if src == "" || ver == "" || bin == "" {
+		return false
+	}
+	for _, p := range inv.Packages {
+		if !isKernelImageBinary(p.BinaryPackage) || p.SourcePackage != src || p.SourceVersion != ver {
+			continue
+		}
+		if name, _, _ := strings.Cut(p.BinaryPackage, ":"); name == bin {
+			return true
+		}
+	}
+	return false
+}
+
 // kernelFindings produces the fail-closed finding for the running kernel. Per
 // the maintainer decision (docs/scoring.md §Running kernel is the only scored
 // kernel image) only the running kernel image is scored; its exposure findings
 // are produced by the main package loop in Correlate (which calls
 // annotateRunningKernel on them). This function covers the case where the
 // running kernel cannot be positively resolved to a scorable image — its source
-// package/version is missing, or neither the uname nor that version carries a
-// parseable ABI — by emitting a single UNKNOWN finding so the running kernel's
-// risk stays visible and is never silently read as clean. Other installed
-// images remain informational (Result.NonRunningKernelImages) in that case.
+// package/version is missing, neither the uname nor that version carries a
+// parseable ABI, or the running binary does not identify an installed image at
+// that source version (runningKernelImageInstalled) — by emitting a single
+// UNKNOWN finding so the running kernel's risk stays visible and is never
+// silently read as clean. Other installed images remain informational
+// (Result.NonRunningKernelImages) in that case. The resolved/unresolved split
+// here matches kernelKnown in Correlate, so the two never disagree.
 func kernelFindings(inv inventory.Inventory, _ FeedSet) []Finding {
 	src := inv.Kernel.ResolvedSourcePackage
 	ver := inv.Kernel.ResolvedSourceVersion
 	_, abiOK := runningKernelABI(inv)
-	if src != "" && ver != "" && abiOK {
+	if src != "" && ver != "" && abiOK && runningKernelImageInstalled(inv) {
 		return nil
 	}
 	detail := "running kernel could not be resolved to an installed source package; exposure is unknown, not clean"
 	switch {
-	case src != "" && ver != "": // resolved, but no parseable ABI to identify the image
+	case src != "" && ver != "" && !abiOK: // resolved, but no parseable ABI to identify the image
 		if inv.Kernel.Running != "" {
 			detail = fmt.Sprintf("running kernel %q could not be resolved to a parseable ABI; exposure is unknown, not clean", inv.Kernel.Running)
 		} else {
 			detail = "running kernel could not be resolved to a parseable ABI; exposure is unknown, not clean"
+		}
+	case src != "" && ver != "": // resolved source+version+ABI, but the running image binary could not be identified
+		if inv.Kernel.Running != "" {
+			detail = fmt.Sprintf("running kernel %q could not be matched to an installed kernel image at its resolved source version; exposure is unknown, not clean", inv.Kernel.Running)
+		} else {
+			detail = "running kernel could not be matched to an installed kernel image at its resolved source version; exposure is unknown, not clean"
 		}
 	case inv.Kernel.Running != "":
 		detail = fmt.Sprintf("running kernel %q could not be resolved to an installed source package; exposure is unknown, not clean", inv.Kernel.Running)

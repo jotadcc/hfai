@@ -37,6 +37,8 @@ func betaFeeds(pkg string, a Advisory) FeedSet {
 // reported as VULNERABLE_FIX_AVAILABLE (592 findings).
 func TestBetaKernelSourceUserspacePackagesAreNotKernelExposure(t *testing.T) {
 	inv := hweInventory(
+		// The running HWE 7.0 image is installed, so the running kernel resolves.
+		dpkg.ResolvedPackage{BinaryPackage: "linux-image-7.0.0-43-generic", BinaryVersion: "7.0.0-43.43~24.04.1", SourcePackage: "linux-signed-hwe-7.0", SourceVersion: "7.0.0-43.43~24.04.1"},
 		dpkg.ResolvedPackage{BinaryPackage: "linux-libc-dev", BinaryVersion: "6.8.0-149.149", SourcePackage: "linux", SourceVersion: "6.8.0-149.149"},
 		dpkg.ResolvedPackage{BinaryPackage: "linux-tools-common", BinaryVersion: "6.8.0-149.149", SourcePackage: "linux", SourceVersion: "6.8.0-149.149"},
 	)
@@ -205,6 +207,8 @@ func TestBetaSharedABIUserspaceDoesNotMaskInformationalImage(t *testing.T) {
 // image-less userspace leftovers at that ABI into a kernel-exposure finding.
 func TestBetaMetapackageIsNotAnInstalledImage(t *testing.T) {
 	inv := hweInventory(
+		// The running HWE 7.0 image is installed, so the running kernel resolves.
+		dpkg.ResolvedPackage{BinaryPackage: "linux-image-7.0.0-43-generic", BinaryVersion: "7.0.0-43.43~24.04.1", SourcePackage: "linux-signed-hwe-7.0", SourceVersion: "7.0.0-43.43~24.04.1"},
 		// The generic metapackage, whose source version carries a parseable ABI
 		// but which boots nothing on its own.
 		dpkg.ResolvedPackage{BinaryPackage: "linux-image-generic", BinaryVersion: "6.8.0-52.52", SourcePackage: "linux-meta", SourceVersion: "6.8.0-52.52"},

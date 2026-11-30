@@ -297,8 +297,9 @@ inventory data at all.
 
 This stays **fail-closed** (§UNKNOWN and error handling): if the running kernel
 cannot be resolved to a scorable image — its source package/version is missing,
-or neither the uname nor that version yields a parseable ABI to identify the
-image among those installed — the running kernel still emits its single
+neither the uname nor that version yields a parseable ABI, or the running
+binary does not match an installed image at that source package and version —
+the running kernel still emits its single
 `UNKNOWN` finding so its risk stays visible, and the installed images (none of
 which can be confirmed as the running one) remain informational rather than
 being scored against a guess. Dropping the non-running images is a transparency
