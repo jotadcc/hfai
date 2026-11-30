@@ -315,8 +315,10 @@ and never changes the exit code — the scan itself still succeeded.
 - **Supported Ubuntu releases only (amd64/arm64).** Any other distro, an
   Ubuntu release outside the registry (including end-of-life releases
   Canonical no longer publishes usable data for), or an unsupported
-  architecture fails system detection (exit code 2) with a message naming
-  every currently supported release. See
+  architecture fails system detection (exit code 2). An unknown distro or
+  release gets a message naming every currently supported release, a
+  rejected release gets its rejection reason, and an unsupported
+  architecture is named in the error. See
   [Supported distros and roadmap](#supported-distros-and-roadmap).
 - **NVD per-CVE enrichment is not wired into the CLI today** (see [Data
   sources](#data-sources-and-their-limits)): CVSS appears only when a
