@@ -118,10 +118,14 @@ func TestMultipleInstalledVersionsEachEvaluated(t *testing.T) {
 		Arch:    "amd64",
 		Kernel: system.KernelInfo{
 			Running:               "7.0.0-10-generic",
+			RunningBinaryPackage:  "linux-image-7.0.0-10-generic",
 			ResolvedSourcePackage: "linux-signed-hwe-7.0",
 			ResolvedSourceVersion: "7.0.0-10.10~24.04.1",
 		},
 		Packages: []dpkg.ResolvedPackage{
+			// The running HWE image is installed (so the running kernel resolves);
+			// the two generic 6.8 images are non-running and must be informational.
+			{BinaryPackage: "linux-image-7.0.0-10-generic", SourcePackage: "linux-signed-hwe-7.0", SourceVersion: "7.0.0-10.10~24.04.1", BinaryVersion: "7.0.0-10.10~24.04.1"},
 			{BinaryPackage: "linux-image-6.8.0-45-generic", SourcePackage: "linux", SourceVersion: "6.8.0-45.45", BinaryVersion: "6.8.0-45.45"},
 			{BinaryPackage: "linux-image-6.8.0-50-generic", SourcePackage: "linux", SourceVersion: "6.8.0-50.51", BinaryVersion: "6.8.0-50.51"},
 		},
@@ -338,6 +342,29 @@ func TestKernelUnresolvedIsUnknown(t *testing.T) {
 	}
 }
 
+func TestKernelUnmatchedRunningBinaryIsUnknown(t *testing.T) {
+	// SYNTHETIC images share a source version but have different flavors.
+	images := []dpkg.ResolvedPackage{
+		{BinaryPackage: "linux-image-6.8.0-45-generic", SourcePackage: "linux", SourceVersion: "6.8.0-45.45"},
+		{BinaryPackage: "linux-image-6.8.0-45-lowlatency", SourcePackage: "linux", SourceVersion: "6.8.0-45.45"},
+	}
+	osv, oval := primaryUp()
+	for _, binary := range []string{"", "linux-image-6.8.0-46-generic", "linux-image-6.8.0-45-generic:amd64-wrong"} {
+		t.Run(binary, func(t *testing.T) {
+			inv := inventory.Inventory{Kernel: system.KernelInfo{Running: "6.8.0-45-generic", RunningBinaryPackage: binary, ResolvedSourcePackage: "linux", ResolvedSourceVersion: "6.8.0-45.46"}, Packages: images}
+			// The empty and absent binary cases also exercise a matching source version.
+			if binary != "linux-image-6.8.0-45-generic:amd64-wrong" {
+				inv.Kernel.ResolvedSourceVersion = "6.8.0-45.45"
+			}
+			feeds := FeedSet{OSV: osv, OVAL: oval, Advisories: map[string][]Advisory{"linux-image-6.8.0-45-generic": {{CVE: "CVE-SYNTHETIC-0001", BinaryPackage: "linux-image-6.8.0-45-generic", Status: "needed"}}}}
+			res := Correlate(inv, feeds)
+			if len(res.Findings) != 1 || res.Findings[0].Exposure != Unknown || res.Findings[0].RebootRequired != nil || len(res.NonRunningKernelImages) != len(images) {
+				t.Fatalf("expected one UNKNOWN and all images informational, got %+v", res)
+			}
+		})
+	}
+}
+
 // TestKernelRebootRequired confirms RebootRequired is true when the running
 // kernel is below the fix but a newer installed kernel already carries it.
 func TestKernelRebootRequired(t *testing.T) {
@@ -346,6 +373,7 @@ func TestKernelRebootRequired(t *testing.T) {
 		Release: system.OSRelease{VersionCodename: "noble"},
 		Kernel: system.KernelInfo{
 			Running:               "6.8.0-45-generic",
+			RunningBinaryPackage:  "linux-image-6.8.0-45-generic",
 			ResolvedSourcePackage: "linux",
 			ResolvedSourceVersion: "6.8.0-45.45", // running, below fix
 			LivepatchApplied:      nil,
