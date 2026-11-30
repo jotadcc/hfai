@@ -5,6 +5,8 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- Add NVD yearly-feed CVSS fallback with validated caching, provenance, and `--no-nvd`.
+
 Nothing has been tagged yet. The following exists on `main` ahead of
 v0.1.0:
 
@@ -13,8 +15,7 @@ v0.1.0:
 - `hfai scan` / bare `hfai`: system and dpkg inventory collection,
   correlation against Ubuntu's own CVE data (OSV feed and OVAL as primary
   sources, CVE Tracker as an opt-in cross-check via `--tracker-cross-check`,
-  and CISA KEV enrichment — NVD per-CVE enrichment exists in
-  `internal/feeds` but `cmd/hfai` does not wire it in yet), and an
+  and CISA KEV enrichment), and an
   explainable 0–100 score with a LOW/MODERATE/HIGH/CRITICAL level and
   verdict.
 - `hfai --recent DURATION`: view filter that narrows the terminal summary
