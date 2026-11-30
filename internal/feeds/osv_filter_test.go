@@ -1,18 +1,24 @@
 package feeds
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/jotadcc/hfai/internal/cache"
 	"github.com/jotadcc/hfai/internal/correlate"
 	"github.com/jotadcc/hfai/internal/dpkg"
 	"github.com/jotadcc/hfai/internal/inventory"
 	"github.com/jotadcc/hfai/internal/system"
+	"github.com/ulikunitz/xz"
 )
 
 // osvCVERecord builds a minimal, clearly-synthetic UBUNTU-CVE OSV record for
@@ -132,8 +138,8 @@ func TestParseOSVNilKeepRetainsAll(t *testing.T) {
 }
 
 // TestOSVArchiveParsedOnceOnFreshDownload asserts a fresh download decompresses
-// and fully parses the archive once per scan: the cache Validate hook uses the
-// cheap osvArchiveUsable streaming check, not a second full parse.
+// and fully parses the archive once per scan: the cache Validate hook parses the
+// whole stream and the fetch reuses that result rather than parsing again.
 func TestOSVArchiveParsedOnceOnFreshDownload(t *testing.T) {
 	archive := buildOSVArchive(t, map[string][]byte{
 		"a.json": osvCVERecord("UBUNTU-CVE-2026-0001", "openssl"),
@@ -160,21 +166,25 @@ func TestOSVArchiveParsedOnceOnFreshDownload(t *testing.T) {
 	}
 }
 
-// TestOSVFilteredCachedReadParsedOnce asserts the same single-full-parse
-// property on a warm cache read (the previous code parsed the archive twice
-// there: once in the Validate hook, once to use).
+// TestOSVFilteredCachedReadParsedOnce asserts the single-full-parse property on
+// a warm cache read: when the server answers the conditional request with 304
+// the fetch parses only the cached blob (to validate it) and reuses that result,
+// so the archive is decompressed and parsed exactly once.
 func TestOSVFilteredCachedReadParsedOnce(t *testing.T) {
 	archive := buildOSVArchive(t, map[string][]byte{
 		"a.json": osvCVERecord("UBUNTU-CVE-2026-0001", "openssl"),
 	})
-	calls := 0
 	c := client(t, func(r *http.Request) (*http.Response, error) {
-		calls++
-		return response(archive), nil
+		if r.Header.Get("If-None-Match") == `"v1"` {
+			return &http.Response{StatusCode: http.StatusNotModified, Header: make(http.Header), Body: http.NoBody}, nil
+		}
+		resp := response(archive)
+		resp.Header.Set("ETag", `"v1"`)
+		return resp, nil
 	})
 	c.OSVURL = "https://synthetic.invalid/osv"
 
-	// Prime the cache.
+	// Prime the cache, storing the ETag so the next read is conditional.
 	if _, _, fr, err := c.FetchOSVReport(context.Background(), "noble"); err != nil || !fr.Available {
 		t.Fatalf("prime: %v %+v", err, fr)
 	}
@@ -183,6 +193,7 @@ func TestOSVFilteredCachedReadParsedOnce(t *testing.T) {
 	osvFullParseHook = func() { fullParses++ }
 	defer func() { osvFullParseHook = nil }()
 
+	// Warm read: the server returns 304, so only the cached blob is parsed, once.
 	if _, _, fr, err := c.FetchOSVReport(context.Background(), "noble"); err != nil || !fr.Available {
 		t.Fatalf("cached read: %v %+v", err, fr)
 	}
@@ -243,40 +254,169 @@ func TestBuildFeedSetFilterPreservesFindings(t *testing.T) {
 	}
 }
 
-// TestOSVArchiveUsableParity checks the cheap streaming Validate hook makes the
-// same usable/not-usable decision as the full parse + osvUsable, so swapping it
-// in does not change which blobs the cache accepts.
-func TestOSVArchiveUsableParity(t *testing.T) {
-	// An archive that carries an advisory is usable.
-	withAdv := buildOSVArchive(t, map[string][]byte{
-		"a.json": osvCVERecord("UBUNTU-CVE-2026-0001", "openssl"),
-	})
-	if err := osvArchiveUsable(bytes.NewReader(withAdv), "noble"); err != nil {
-		t.Fatalf("archive with an advisory must be usable: %v", err)
+// corruptTailOSVArchive builds a tar.xz whose first record is a valid openssl
+// advisory but whose stream is truncated inside a later record: the xz layer
+// decompresses cleanly, so a check that stopped at the first usable record would
+// accept it, yet a full parse hits an unexpected EOF reading the truncated
+// record. It models a download that goes bad after its first advisory.
+func corruptTailOSVArchive(t *testing.T) []byte {
+	t.Helper()
+	var raw bytes.Buffer
+	w := tar.NewWriter(&raw)
+	recs := []struct {
+		name string
+		data []byte
+	}{
+		{"a.json", osvCVERecord("UBUNTU-CVE-2026-0001", "openssl")},
+		{"b.json", bytes.Repeat([]byte("x"), 4096)},
 	}
-	adv, _, err := ParseOSVAllReport(bytes.NewReader(withAdv), "noble")
-	if err != nil || osvUsable(adv) != nil {
-		t.Fatalf("full parse disagrees: err=%v usable=%v", err, osvUsable(adv))
+	for _, r := range recs {
+		if err := w.WriteHeader(&tar.Header{Name: r.name, Mode: 0600, Size: int64(len(r.data))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(r.data); err != nil {
+			t.Fatal(err)
+		}
 	}
-
-	// An archive with only a non-advisory record (an LSN livepatch notice) is not
-	// usable — the streaming check must reach EOF without an advisory.
-	lsn := []byte(`{"id":"LSN-0100-1","affected":[{"package":{"ecosystem":"Ubuntu:Pro:24.04:LTS","name":"linux"}}]}`)
-	noAdv := buildOSVArchive(t, map[string][]byte{"lsn.json": lsn})
-	if err := osvArchiveUsable(bytes.NewReader(noAdv), "noble"); err == nil {
-		t.Fatalf("archive with no advisory must be reported unusable")
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
 	}
-	adv2, _, err := ParseOSVAllReport(bytes.NewReader(noAdv), "noble")
+	// Drop the trailer and the tail of record b so the tar stream ends mid-record.
+	b := raw.Bytes()
+	b = b[:len(b)-3072]
+	var out bytes.Buffer
+	x, err := xz.NewWriter(&out)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if osvUsable(adv2) == nil {
-		t.Fatalf("full parse should also reject the no-advisory archive")
+	if _, err := x.Write(b); err != nil {
+		t.Fatal(err)
+	}
+	if err := x.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+// TestFetchOSVCorruptTailKeepsGoodCache is the regression test for the cache
+// validator stopping at the first usable record: a download whose tail is
+// corrupt must be rejected before promotion so the existing good cache is kept
+// and served, and a previously promoted last-known-good blob must not be
+// displaced by the corrupt bytes.
+func TestFetchOSVCorruptTailKeepsGoodCache(t *testing.T) {
+	v1 := buildOSVArchive(t, map[string][]byte{
+		"a.json": osvCVERecord("UBUNTU-CVE-2026-0001", "openssl"),
+	})
+	v2 := buildOSVArchive(t, map[string][]byte{
+		"a.json": osvCVERecord("UBUNTU-CVE-2026-0001", "openssl"),
+		"b.json": osvCVERecord("UBUNTU-CVE-2026-0002", "openssl"),
+	})
+	corrupt := corruptTailOSVArchive(t)
+	// Guard: the corrupt archive must actually fail a full parse, or the test
+	// would pass vacuously.
+	if _, _, err := ParseOSVAllReport(bytes.NewReader(corrupt), "noble"); err == nil {
+		t.Fatal("setup: corrupt-tail archive must fail a full parse")
 	}
 
-	// An unsupported codename is rejected up front, matching the full parse.
-	if err := osvArchiveUsable(bytes.NewReader(withAdv), "jammy"); err == nil {
-		t.Fatalf("unsupported codename must be rejected")
+	root := t.TempDir()
+	serve := v1
+	cc, err := cache.New(cache.Config{Root: root, HTTPClient: &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		return response(serve), nil
+	})}, MaxRetries: 1, Sleep: func(time.Duration) {}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := NewClient(cc)
+	c.OSVURL = "https://synthetic.invalid/osv"
+
+	// Prime with v1 (becomes the current cache), then fetch v2 (promotes v1 to
+	// last-known-good and makes v2 the current cache).
+	if _, _, fr, err := c.FetchOSVReport(context.Background(), "noble"); err != nil || !fr.Available {
+		t.Fatalf("prime v1: %v %+v", err, fr)
+	}
+	serve = v2
+	want, _, fr, err := c.FetchOSVReport(context.Background(), "noble")
+	if err != nil || !fr.Available || len(want) == 0 {
+		t.Fatalf("store v2: %v %+v", err, fr)
+	}
+
+	// The corrupt download must not be promoted: the good v2 cache is served.
+	serve = corrupt
+	got, _, fr, err := c.FetchOSVReport(context.Background(), "noble")
+	if !fr.Available {
+		t.Fatalf("good cache must still be served: %+v", fr)
+	}
+	if err == nil {
+		t.Fatalf("a corrupt download must surface a refresh error")
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("served advisories must match the good cache, not the corrupt download")
+	}
+
+	// On disk, the current blob must still be v2 and the LKG must still be v1.
+	blob := filepath.Join(root, "osv", "osv-all.tar.xz")
+	if cur, err := os.ReadFile(blob); err != nil || !bytes.Equal(cur, v2) {
+		t.Fatalf("current cache blob must stay the good v2 archive (err=%v equal=%v)", err, bytes.Equal(cur, v2))
+	}
+	if lkg, err := os.ReadFile(blob + ".lkg"); err != nil || !bytes.Equal(lkg, v1) {
+		t.Fatalf("LKG must stay the previous good v1 archive, not be displaced (err=%v equal=%v)", err, bytes.Equal(lkg, v1))
+	}
+}
+
+// TestFetchOVALCorruptTailKeepsGoodCache is the OVAL analogue of
+// TestFetchOSVCorruptTailKeepsGoodCache: a bzip2 blob truncated after its first
+// vulnerability definition must be rejected before promotion so the existing
+// good cache is kept and served and the last-known-good blob is not displaced.
+func TestFetchOVALCorruptTailKeepsGoodCache(t *testing.T) {
+	v1 := fixture(t, "feeds/oval/com.ubuntu.noble.cve.oval-excerpt-CVE-2024-11003.xml.bz2")
+	v2 := fixture(t, "feeds/oval/synthetic-f4-mozjs-needed.xml.bz2")
+	corrupt := v1[:len(v1)-64] // truncate the bzip2 stream's tail
+	// Guard: the truncated blob must actually fail a full parse.
+	if _, err := ParseOVALBzip2(bytes.NewReader(corrupt), "noble"); err == nil {
+		t.Fatal("setup: truncated OVAL must fail a full parse")
+	}
+
+	root := t.TempDir()
+	serve := v1
+	cc, err := cache.New(cache.Config{Root: root, HTTPClient: &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		return response(serve), nil
+	})}, MaxRetries: 1, Sleep: func(time.Duration) {}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := NewClient(cc)
+	c.OVALBaseURL = "https://synthetic.invalid"
+
+	// Prime with v1, then fetch v2 (promotes v1 to last-known-good).
+	if _, fr, err := c.FetchOVAL(context.Background(), "noble"); err != nil || !fr.Available {
+		t.Fatalf("prime v1: %v %+v", err, fr)
+	}
+	serve = v2
+	want, fr, err := c.FetchOVAL(context.Background(), "noble")
+	if err != nil || !fr.Available || want == nil {
+		t.Fatalf("store v2: %v %+v", err, fr)
+	}
+
+	// The corrupt download must not be promoted: the good v2 cache is served.
+	serve = corrupt
+	got, fr, err := c.FetchOVAL(context.Background(), "noble")
+	if !fr.Available {
+		t.Fatalf("good cache must still be served: %+v", fr)
+	}
+	if err == nil {
+		t.Fatalf("a corrupt download must surface a refresh error")
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("served OVAL model must match the good cache, not the corrupt download")
+	}
+
+	// On disk, the current blob must still be v2 and the LKG must still be v1.
+	blob := filepath.Join(root, "oval", "com.ubuntu.noble.cve.oval.xml.bz2")
+	if cur, err := os.ReadFile(blob); err != nil || !bytes.Equal(cur, v2) {
+		t.Fatalf("current cache blob must stay the good v2 archive (err=%v equal=%v)", err, bytes.Equal(cur, v2))
+	}
+	if lkg, err := os.ReadFile(blob + ".lkg"); err != nil || !bytes.Equal(lkg, v1) {
+		t.Fatalf("LKG must stay the previous good v1 archive, not be displaced (err=%v equal=%v)", err, bytes.Equal(lkg, v1))
 	}
 }
 
