@@ -282,12 +282,18 @@ decision F7). Its exposure findings are produced on the running-kernel path
 (the package loop plus `advisoriesForKernelImage` for alias-keyed advisories),
 with the existing variant/ABI resolution, source-alias handling
 (`linux`/`linux-signed`/`linux-meta` and the hwe/flavor equivalents) and
-reboot-required logic unchanged. Every other installed kernel image is recorded
-as informational only in `Result.NonRunningKernelImages` (`BinaryPackage`,
-`SourcePackage`, `SourceVersion`) — it produces no `Finding`, carries no
-exposure state and no score weight, and is shown in the terminal output as a
-short "Other installed kernel images (not scored)" line. It is **never** written
-to the share card, which carries no host inventory data at all.
+reboot-required logic unchanged. The running image is identified by its binary
+package (`inv.Kernel.RunningBinaryPackage`), not by its `(source, version)`
+alone: one source version can build several bootable flavors (e.g. the running
+`linux-image-6.8.0-151-generic-64k` alongside `linux-image-6.8.0-151-generic`,
+both from `linux-signed` `6.8.0-151.151`), and every installed image binary
+other than the running one — including such a same-version sibling flavor — is
+recorded as informational only in `Result.NonRunningKernelImages`
+(`BinaryPackage`, `SourcePackage`, `SourceVersion`). An informational image
+produces no `Finding`, carries no exposure state and no score weight, and is
+shown in the terminal output as a short "Other installed kernel images (not
+scored)" line. It is **never** written to the share card, which carries no host
+inventory data at all.
 
 This stays **fail-closed** (§UNKNOWN and error handling): if the running kernel
 cannot be resolved to a scorable image — its source package/version is missing,
