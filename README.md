@@ -335,19 +335,18 @@ and never changes the exit code — the scan itself still succeeded.
 
 | Order | Distro | Status |
 |---|---|---|
-| 1 | **Ubuntu 24.04** (amd64, arm64) | Supported |
-| 2 | Ubuntu 25.10, 26.04 and 26.10 (amd64, arm64) | Partial |
-| 3 | Debian 11, 12 and 13 | Planned |
-| 4 | RHEL, Rocky Linux, AlmaLinux | Planned |
-| 5 | Amazon Linux 2023 | Planned |
-| 6 | Fedora, Arch Linux | Planned |
+| 1 | **Ubuntu 24.04**, 25.10, 26.04 and 26.10 (amd64, arm64) | Supported |
+| 2 | Debian 11, 12 and 13 | Planned |
+| 3 | RHEL, Rocky Linux, AlmaLinux | Planned |
+| 4 | Amazon Linux 2023 | Planned |
+| 5 | Fedora, Arch Linux | Planned |
 
-Ubuntu 25.10, 26.04 and 26.10 are detected and their OVAL feeds are
-fetched, but assessments are unavailable (no score or floor) until OSV
-support for these releases lands with the OSV loader follow-up (#33).
+Ubuntu 25.10, 26.04 and 26.10 are fully assessed the same way as 24.04:
+both OSV and OVAL are fetched and matched against the exact ecosystem
+strings and file names `internal/distro`'s registry lists for each release.
 Ubuntu 25.10 is past its standard support window and carries an
-unsupported-release notice. Once OSV support lands, assessable 25.10 scans
-will have a MODERATE score floor (`docs/scoring.md` §End-of-life releases).
+unsupported-release notice with a MODERATE score floor (`docs/scoring.md`
+§End-of-life releases).
 
 Ubuntu releases Canonical no longer publishes usable vendor data for
 (24.10, 25.04 at the time of writing) are rejected with a clear reason

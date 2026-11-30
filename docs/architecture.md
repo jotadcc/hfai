@@ -28,10 +28,15 @@ internal/share           1080x1350 (4:5) PNG renderer, privacy allow-list, scan 
 instead of hard-coding 24.04: the registry is the single list of releases
 HFAI recognizes (supported, end-of-life-but-still-scanned, or explicitly
 rejected), so "which releases are supported" never drifts between the
-detection error message, the OVAL fetch, the CVE Tracker/Launchpad codename,
-and the share-card privacy pattern. A release past its standard-support
-window (e.g. 25.10) is still scanned but always carries a `CoverageGap`
-noting the date, so it can never score clean. 24.04 (noble) behaviour is
+detection error message, the OSV and OVAL fetch, the CVE Tracker/Launchpad
+codename, and the share-card privacy pattern. `internal/feeds/osv.go`
+matches each record's `package.ecosystem` against `distro.OSVEcosystems`
+for the target codename (main archive, then Pro/ESM if observed) rather than
+the two noble ecosystem literals it used to hard-code, so a record under
+another release's ecosystem — including the bare `Ubuntu:X.Y` name a
+handful of records carry alongside an LTS release's `:LTS` ecosystem — is
+never folded in by a loose match. A release past its standard-support
+window (e.g. 25.10) is still scanned normally; 24.04 (noble) behaviour is
 unchanged by this generalization.
 
 `poc/` (Stage 0) is throwaway and is not part of this layout; its packages

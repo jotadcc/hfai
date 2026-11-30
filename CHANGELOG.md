@@ -38,9 +38,14 @@ v0.1.0:
   `VERSION_CODENAME` match, `ID_LIKE` ignored). 24.10 (oracular) and 25.04
   (plucky) are recognized and explicitly rejected: Canonical no longer
   publishes usable OSV/OVAL data for either. 25.10 is past standard
-  security support; every scan of it now carries a `CoverageGap` noting
-  the date, so it can never read clean. Ubuntu 24.04 behaviour (states,
-  weights, score) is unchanged.
+  security support; every scan of it carries an unsupported-release notice
+  and a MODERATE score floor rather than a blocking coverage gap. Ubuntu
+  24.04 behaviour (states, weights, score) is unchanged.
+- The OSV loader (`internal/feeds/osv.go`) matches each record against the
+  target release's exact OSV ecosystem(s) from `internal/distro`'s
+  registry instead of the two noble ecosystem literals it used to
+  hard-code, so 25.10, 26.04 and 26.10 are now fully assessed against
+  OSV, the same way 24.04 already was.
 
 ### Changed
 
