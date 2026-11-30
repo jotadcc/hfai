@@ -119,7 +119,8 @@ func (c *Client) FetchOSVReport(ctx context.Context, codename string) (map[strin
 // The cache Validate hook fully parses the whole stream (parseOSVForValidation)
 // before the cache promotes a download, so a tarball corrupt or truncated
 // anywhere — not only before its first advisory — is rejected and never
-// overwrites a good cache. To keep the archive parsed only once per scan, the
+// overwrites a good cache. To keep the archive parsed once per scan on the
+// normal paths (a fallback parses each rejected candidate in turn), the
 // validated result is captured in parsed* and reused here when the bytes the
 // cache returned are the ones that were just validated (the common 304, fresh
 // download and cache/LKG fallback paths all satisfy this); the defensive
@@ -240,7 +241,7 @@ func (c *Client) FetchOVAL(ctx context.Context, codename string) (*correlate.OVA
 		// Validate the whole decompressed stream before the cache promotes a
 		// download: a bzip2 blob truncated or corrupt after its first definition
 		// must be rejected rather than stored over a good cache. The model is
-		// captured and reused below so the feed is parsed only once per scan.
+		// captured and reused below so the feed is parsed once on the normal paths.
 		validate: func(b []byte) error {
 			// Drop any result captured by an earlier call this fetch (see the
 			// OSV closure) so a stale parse is never held alongside the new one.
