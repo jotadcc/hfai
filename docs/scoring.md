@@ -50,7 +50,7 @@ score is identical either way (both no-fix states carry the ×0.25 weight).
 | `low` | 5 |
 | `negligible` | 2 |
 
-If Canonical priority is missing, fall back to NVD CVSS base score:
+If vendor priority and CVSS are missing, HFAI uses the NVD yearly feeds as a CVSS fallback. The explain output identifies NVD and the CVSS version. Use `--no-nvd` to skip this enrichment. If Canonical priority is missing, use the available CVSS base score:
 
 | CVSS base score | Base |
 |---|---|
