@@ -493,10 +493,11 @@ above closes that gap.
 - **No host data leaves the machine, with one opt-in exception.** HFAI
   makes outbound HTTP requests only to the public feed endpoints listed in
   `docs/data-sources.md` (OSV/OVAL/CVE Tracker/Launchpad/KEV/NVD). The
-  default scan fetches bulk feeds (OSV, OVAL, CISA KEV) and never sends
-  the local package list, hostname, or other host-identifying data. When
-  the CLI `--tracker-cross-check` flag is on, HFAI also queries the Ubuntu
-  CVE Tracker with the source package names that a primary feed already
+  default scan fetches bulk feeds (OSV, OVAL, CISA KEV, and the NVD JSON
+  2.0 yearly feeds, unless `--no-nvd` is given) and never sends the local
+  package list, hostname, or other host-identifying data. When the CLI
+  `--tracker-cross-check` flag is on, HFAI also queries the Ubuntu CVE
+  Tracker with the source package names that a primary feed already
   reported as `needed` (query parameter `package=`). It still does not
   send hostname, IP addresses, package versions, or the full inventory.
   The flag is off by default.

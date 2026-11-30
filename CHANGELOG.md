@@ -5,8 +5,6 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-- Add NVD yearly-feed CVSS fallback with validated caching, provenance, and `--no-nvd`.
-
 Nothing has been tagged yet. The following exists on `main` ahead of
 v0.1.0:
 
@@ -30,6 +28,11 @@ v0.1.0:
 - Offline feed cache (`internal/cache`) under the XDG cache directory, with
   freshness metadata, conditional requests, and corruption recovery so a
   scan always proceeds using whatever cache is available.
+- NVD JSON 2.0 yearly-feed CVSS fallback (`internal/feeds`) for findings
+  with no Canonical priority or CVSS, with validated per-year caching
+  (gzip size, uncompressed size and SHA-256 checked before replacing the
+  cache), a compact per-year severity index, per-finding provenance in
+  `--json` output and the saved scan, and a `--no-nvd` flag to skip it.
 - `.goreleaser.yaml` and `nfpm` packaging producing `.deb` packages for
   `linux/amd64` and `linux/arm64`, with SHA-256 checksums for every
   release artifact.
@@ -57,6 +60,13 @@ v0.1.0:
   and a share-card PNG marked "Example data") plus `hack/gen-examples`,
   the generator that produces them from the same fixture
   `internal/render`'s golden tests use.
+- Closed several README/CONTRIBUTING gaps against `main`: documented
+  `--no-nvd` and `--json` in the Usage table, added NVD to the default
+  outbound feed list and the local scan-persistence details in Privacy
+  and the share card, noted the first-scan NVD download cost, corrected
+  the hero image alt text and the supported-distros roadmap wording, and
+  removed the stale "optional NVD API key" example from
+  `CONTRIBUTING.md`.
 - None of this makes the repository public or tags a release; see
   `docs/backlog.md` #13 for what's still owner-gated.
 
