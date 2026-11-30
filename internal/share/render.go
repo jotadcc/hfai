@@ -186,10 +186,19 @@ func Render(c Card) (*image.NRGBA, error) {
 	for i := range wrapVerdict(c.Verdict, f.regular) {
 		textAt(dst, f.regular, next(), 64, verdictBaseline+i*verdictLineStep, color.NRGBA{201, 206, 216, 255})
 	}
+	chipX := 64
 	if c.Example {
 		label := next()
-		rounded(dst, 64, footerTop, float64(font.MeasureString(f.small, label).Ceil()+32), 42, 12, panelBorder)
-		textAt(dst, f.small, label, 80, 1200, secondary)
+		w := font.MeasureString(f.small, label).Ceil() + 32
+		rounded(dst, float64(chipX), footerTop, float64(w), 42, 12, panelBorder)
+		textAt(dst, f.small, label, chipX+16, 1200, secondary)
+		chipX += w + 16
+	}
+	if c.EndOfLife {
+		label := next()
+		w := font.MeasureString(f.small, label).Ceil() + 32
+		rounded(dst, float64(chipX), footerTop, float64(w), 42, 12, panelBorder)
+		textAt(dst, f.small, label, chipX+16, 1200, yellow)
 	}
 	meta := next()
 	mf, err := fitMetaFace(meta)

@@ -10,6 +10,8 @@ not silently resolved.
 
 ```
 cmd/hfai                 CLI entry point: flag/subcommand routing, exit codes
+internal/distro          static registry of recognized releases (ID, VERSION_ID,
+                          codename, OSV ecosystems, OVAL file, EOL date)
 internal/system          os-release, architecture, uname -r kernel detection
 internal/dpkg            dpkg-query invocation + parsing, source pkg/version resolution
 internal/feeds           Canonical feed retrieval (OSV, OVAL, CVE Tracker, Launchpad)
@@ -20,6 +22,22 @@ internal/score           []Finding -> ScoreResult (see docs/scoring.md)
 internal/render          terminal summary, --recent filter, NO_COLOR/width handling
 internal/share           1080x1350 (4:5) PNG renderer, privacy allow-list, scan persistence
 ```
+
+`internal/system.CheckSupported`/`Detect` look up the detected
+`(ID, VERSION_ID, VERSION_CODENAME)` triple in `internal/distro`'s registry
+instead of hard-coding 24.04: the registry is the single list of releases
+HFAI recognizes (supported, end-of-life-but-still-scanned, or explicitly
+rejected), so "which releases are supported" never drifts between the
+detection error message, the OSV and OVAL fetch, the CVE Tracker/Launchpad
+codename, and the share-card privacy pattern. `internal/feeds/osv.go`
+matches each record's `package.ecosystem` against `distro.OSVEcosystems`
+for the target codename (main archive, then Pro/ESM if observed) rather than
+the two noble ecosystem literals it used to hard-code, so a record under
+another release's ecosystem — including the bare `Ubuntu:X.Y` name a
+handful of records carry alongside an LTS release's `:LTS` ecosystem — is
+never folded in by a loose match. A release past its standard-support
+window (e.g. 25.10) is still scanned normally; 24.04 (noble) behaviour is
+unchanged by this generalization.
 
 `poc/` (Stage 0) is throwaway and is not part of this layout; its packages
 (`dpkgquery`, `cvetracker`, `classify`) are reference implementations for

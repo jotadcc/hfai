@@ -112,7 +112,7 @@ type FeedFreshness struct {
 // blocking and leaves the scan unavailable. For an advisory-only source (see
 // Advisory) the gap is surfaced for transparency but does not block.
 type CoverageGap struct {
-	Source string // "osv" | "oval" | "cve-tracker" | "inventory"
+	Source string // "osv" | "oval" | "cve-tracker" | "inventory" | "release"
 	Reason string // e.g. "unavailable, no usable cache"
 	// Advisory marks a gap in an optional, non-exposure source — currently the
 	// opt-in CVE Tracker cross-check. Such a source can only ever add status
@@ -164,4 +164,16 @@ type Result struct {
 	// Assessable is false when no primary feed produced usable data at all
 	// (total outage): the scan "could not assess" and must never read clean.
 	Assessable bool
+	// EndOfLife marks a scan of a release past its security-support window
+	// (distro.Release.EndOfStandardSupport). The release is scanned normally —
+	// this is never a coverage gap and never makes the scan unavailable — but
+	// internal/score raises the final score to the MODERATE floor and the share
+	// card shows a generic marker. Supported releases, including every 24.04
+	// scan, leave it false.
+	EndOfLife bool
+	// Notices are release-level advisories that are not coverage gaps: the scan
+	// stays assessable, but something about the release qualifies the result.
+	// Currently only the end-of-life notice. They are shown in the terminal
+	// summary and JSON output, never on the share card.
+	Notices []string
 }
