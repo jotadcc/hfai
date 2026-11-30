@@ -88,6 +88,7 @@ type Request struct {
 // Result is the outcome of a Fetch.
 type Result struct {
 	Data        []byte
+	ContentHash string // Source version of a validated versioned blob.
 	Freshness   Freshness
 	NotModified bool // server returned 304 and the cached blob was kept
 	UsedLKG     bool // fell back to the last-known-good blob

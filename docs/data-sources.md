@@ -177,3 +177,5 @@ correctness concern. Plan to add a unit test cross-checking a sample of real
 fixed-version/installed-version pairs (from this assessment's fixtures) against
 `dpkg --compare-versions` output to catch any edge-case divergence before relying on
 it.
+
+The `nvd/` cache also holds a compact `nvdcve-2.0-<YEAR>.index.jsonl` for each processed year. Its schema, source hash, sizes and checksum are checked before use; a missing or damaged index is rebuilt from the validated cached feed.
