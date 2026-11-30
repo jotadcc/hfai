@@ -19,8 +19,9 @@ type BuildOptions struct {
 	Codename string
 	// Release is the matching registry entry (internal/distro), used only
 	// for release-level facts Codename alone doesn't carry (currently: the
-	// end-of-standard-support coverage gap below). Zero value disables that
-	// check, equivalent to a release still in standard support.
+	// end-of-standard-support notice and score-floor flag below, which is not
+	// a coverage gap). Zero value disables that check, equivalent to a release
+	// still in standard support.
 	Release distro.Release
 	// Packages are the source packages to run the fail-soft CVE Tracker
 	// cross-check and the Launchpad remediation check against.
