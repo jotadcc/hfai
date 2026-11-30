@@ -241,3 +241,40 @@ func TestBuildDebianTrackerMissingCodenameIsGap(t *testing.T) {
 		t.Fatalf("missing-codename tracker must leave the scan not assessable: %+v", res.Coverage)
 	}
 }
+
+// Synthetic malformed entry follows a real matching record in each archive.
+func TestDebianOSVCorruptDownloadFallback(t *testing.T) {
+	good := debianOSVZip(t, fixture(t, "feeds/debian/dla-4217-1.json"))
+	corrupt := debianOSVZip(t, fixture(t, "feeds/debian/dla-4217-1.json"), []byte(`{"affected":`))
+	for _, cached := range []bool{true, false} {
+		t.Run(fmt.Sprintf("cached=%t", cached), func(t *testing.T) {
+			body := corrupt
+			if cached {
+				body = good
+			}
+			c := client(t, func(r *http.Request) (*http.Response, error) { return response(body), nil })
+			c.DebianOSVURL = "https://osv.invalid/all.zip"
+			rel := debianRel(t, "11", "bullseye")
+			if cached {
+				fs := c.BuildFeedSet(context.Background(), BuildOptions{Release: rel})
+				if !primaryNames(fs)["debian-osv"].Available {
+					t.Fatal("initial archive unavailable")
+				}
+				// Replace the response while retaining the same cache.
+				body = corrupt
+			}
+			fs := c.BuildFeedSet(context.Background(), BuildOptions{Release: rel})
+			status := primaryNames(fs)["debian-osv"]
+			res := correlate.Correlate(inventory.Inventory{Release: system.OSRelease{VersionCodename: "bullseye"}}, fs)
+			if status == nil || status.Available != cached || res.Assessable != cached {
+				t.Fatalf("cached=%t status=%+v assessable=%t coverage=%+v", cached, status, res.Assessable, res.Coverage)
+			}
+			if cached && (status.Reason == "" || len(fs.Advisories) == 0) {
+				t.Fatalf("cached archive not used: status=%+v advisories=%v", status, fs.Advisories)
+			}
+			if !cached && len(res.Coverage) == 0 {
+				t.Fatal("missing coverage gap")
+			}
+		})
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -223,6 +224,7 @@ func debianOSVZipValidator(ecosystem string) func(string) error {
 		if err != nil {
 			return fmt.Errorf("feeds: debian OSV: open zip: %w", err)
 		}
+		found := false
 		for _, ze := range zr.File {
 			if ze.FileInfo().IsDir() || !strings.HasSuffix(ze.Name, ".json") {
 				continue
@@ -231,19 +233,18 @@ func debianOSVZipValidator(ecosystem string) func(string) error {
 			if err != nil {
 				return err
 			}
-			if has {
-				return nil
-			}
+			found = found || has
 		}
-		return fmt.Errorf("feeds: debian OSV: archive has no records for ecosystem %q", ecosystem)
+		if !found {
+			return fmt.Errorf("feeds: debian OSV: archive has no records for ecosystem %q", ecosystem)
+		}
+		return nil
 	}
 }
 
 // debianOSVEntryHasEcosystem reports whether one zip entry is an OSV record with
 // an affected entry in ecosystem, decoding only the affected package ecosystems
-// from the streamed entry. A single malformed record is not a match (and not an
-// error): the scan's parser records it as a coverage gap, but one bad record
-// must not fail validation of an otherwise usable archive.
+// from the streamed entry. Every entry must decode completely before promotion.
 func debianOSVEntryHasEcosystem(ze *zip.File, ecosystem string) (bool, error) {
 	rc, err := ze.Open()
 	if err != nil {
@@ -257,8 +258,16 @@ func debianOSVEntryHasEcosystem(ze *zip.File, ecosystem string) (bool, error) {
 			} `json:"package"`
 		} `json:"affected"`
 	}
-	if err := json.NewDecoder(rc).Decode(&rec); err != nil {
-		return false, nil
+	dec := json.NewDecoder(rc)
+	if err := dec.Decode(&rec); err != nil {
+		return false, fmt.Errorf("feeds: debian OSV: decode %q: %w", ze.Name, err)
+	}
+	var extra json.RawMessage
+	if err := dec.Decode(&extra); err != io.EOF {
+		if err == nil {
+			err = fmt.Errorf("trailing JSON value")
+		}
+		return false, fmt.Errorf("feeds: debian OSV: finish %q: %w", ze.Name, err)
 	}
 	for _, a := range rec.Affected {
 		if a.Package.Ecosystem == ecosystem {
@@ -272,7 +281,7 @@ func debianOSVEntryHasEcosystem(ze *zip.File, ecosystem string) (bool, error) {
 // values are decoded into struct{}, so the host-codename check runs without
 // materializing each release object (design §4 memory budget).
 type trackerValidateCVE struct {
-	Releases map[string]struct{} `json:"releases"`
+	Releases map[string]*struct{} `json:"releases"`
 }
 
 // debianTrackerValidator returns a file-backed cache validator that accepts the
@@ -308,7 +317,7 @@ func debianTrackerValidator(codename string) func(string) error {
 				return fmt.Errorf("feeds: debian tracker: decode value: %w", err)
 			}
 			for _, cv := range cves {
-				if _, ok := cv.Releases[codename]; ok {
+				if row := cv.Releases[codename]; row != nil {
 					found = true
 				}
 			}
@@ -320,6 +329,13 @@ func debianTrackerValidator(codename string) func(string) error {
 		}
 		if d, ok := closing.(json.Delim); !ok || d != '}' {
 			return fmt.Errorf("feeds: debian tracker: object not terminated")
+		}
+		var extra json.RawMessage
+		if err := dec.Decode(&extra); err != io.EOF {
+			if err == nil {
+				err = fmt.Errorf("trailing JSON value")
+			}
+			return fmt.Errorf("feeds: debian tracker: finish document: %w", err)
 		}
 		if !found {
 			return fmt.Errorf("feeds: debian tracker: no release rows for %q", codename)
