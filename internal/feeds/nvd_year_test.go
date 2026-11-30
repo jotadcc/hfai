@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -130,8 +131,51 @@ func TestNVDUnavailableIsAdvisory(t *testing.T) {
 	c := NewClient(ch)
 	c.NVDFeedURL = srv.URL
 	res := correlate.Result{Assessable: true, Findings: []correlate.Finding{{CVE: "CVE-2024-1234", Exposure: correlate.VulnerableFixAvailable}}}
+	before := append([]correlate.Finding(nil), res.Findings...)
 	c.EnrichNVD(context.Background(), &res)
+	if !reflect.DeepEqual(before, res.Findings) {
+		t.Fatalf("findings changed on failure: %+v", res.Findings)
+	}
 	if res.Findings[0].CVSSBaseScore != nil || len(res.Coverage) != 1 || res.Coverage[0].Blocking() || !strings.Contains(res.Coverage[0].Reason, "uncertainty floor") {
 		t.Fatalf("unexpected result: %+v", res)
+	}
+}
+
+func TestNVDOnlyNeededYearsAndPreservesVendorData(t *testing.T) {
+	doc := []byte(`{"vulnerabilities":[{"cve":{"id":"CVE-2024-1234","metrics":{"cvssMetricV31":[{"type":"Primary","cvssData":{"baseScore":7.5}}]}}},{"cve":{"id":"CVE-2025-1234","metrics":{"cvssMetricV31":[{"type":"Primary","cvssData":{"baseScore":7.5}}]}}}]}`)
+	var b bytes.Buffer
+	z := gzip.NewWriter(&b)
+	_, _ = z.Write(doc)
+	_ = z.Close()
+	hash := sha256.Sum256(doc)
+	meta := fmt.Sprintf("size:%d\ngzSize:%d\nsha256:%x\n", len(doc), b.Len(), hash)
+	hits := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits[r.URL.Path]++
+		if strings.HasSuffix(r.URL.Path, ".meta") {
+			_, _ = w.Write([]byte(meta))
+		} else {
+			_, _ = w.Write(b.Bytes())
+		}
+	}))
+	defer srv.Close()
+	ch, err := cache.New(cache.Config{Root: t.TempDir(), HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := NewClient(ch)
+	c.NVDFeedURL = srv.URL
+	score := 4.0
+	res := correlate.Result{Findings: []correlate.Finding{{CVE: "CVE-2024-1234", Exposure: correlate.Unknown}, {CVE: "CVE-2025-1234", Exposure: correlate.Pending}, {CVE: "CVE-2023-1234", Priority: "high"}, {CVE: "CVE-2022-1234", CVSSBaseScore: &score}, {CVE: "CVE-2021-1234", Exposure: correlate.NotExposed}}}
+	c.EnrichNVD(context.Background(), &res)
+	if len(hits) != 4 || hits["/nvdcve-2.0-2024.json.gz"] != 1 || hits["/nvdcve-2.0-2025.json.gz"] != 1 {
+		t.Fatalf("requests: %v", hits)
+	}
+	if *res.Findings[0].CVSSBaseScore != 7.5 || *res.Findings[1].CVSSBaseScore != 7.5 || res.Findings[2].CVSSBaseScore != nil || *res.Findings[3].CVSSBaseScore != 4 || res.Findings[4].CVSSBaseScore != nil {
+		t.Fatalf("findings: %+v", res.Findings)
+	}
+	c.EnrichNVD(context.Background(), &res)
+	if len(hits) != 4 || hits["/nvdcve-2.0-2024.meta"] != 1 {
+		t.Fatalf("unexpected requests: %v", hits)
 	}
 }

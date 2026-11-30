@@ -164,17 +164,18 @@ type ScoreResult struct {
     Findings   []Finding
 }
 
-// Scan as implemented in internal/scanstore (#10) is deliberately card-sized
-// and narrower than this original sketch: it stores no Inventory, and the score
+// Scan as implemented in internal/scanstore stores no Inventory, and the score
 // Result it carries has Explain, Components and Actions stripped (those are the
-// only fields that hold package names and CVE ids). Feed freshness and coverage
+// score fields that hold package names and CVE ids). Feed freshness and coverage
 // are not stored separately; they survive only as the Result's derived
-// Confidence, Notes and Gaps. See §Share card and persistence.
+// Confidence, Notes and Gaps. NVD findings retain per-finding provenance.
+// See §Share card and persistence.
 type Scan struct {
     SchemaVersion int    // on-disk format version; Load rejects any other value
     RunAt         string // RFC3339, UTC, stamped by caller
     HFAIVersion   string
-    Result        ScoreResult // card-sized: no Explain/Components/Actions
+    Result        ScoreResult // no Explain/Components/Actions
+    Findings      []NVDProvenance
 }
 
 type FeedFreshness struct {
@@ -390,10 +391,10 @@ Implemented in `internal/scanstore` and `cmd/hfai`.
 - **Store.** The most recent scan is written to `$XDG_STATE_HOME/hfai/scan.json`
   (falling back to `~/.local/state/hfai`): a 0700 directory with a single 0600
   file, written atomically (temp file + rename), schema-versioned, capped at
-  8 MiB on both read and write. The record is card-sized (see the `Scan` note in
-  §Shared types): no `Inventory`, and `Result.Explain`/`Components`/`Actions`
-  are stripped before writing, since those are the only fields that carry
-  package names and CVE ids.
+  8 MiB on both read and write. The record contains no `Inventory`;
+  `Result.Explain`/`Components`/`Actions` are stripped before writing.
+  NVD-enriched findings separately retain their CVE, source package, installed
+  version and CVSS provenance.
 - **Directory and file safety.** `Save` never follows a symlink in place of the
   state directory and tightens a too-wide directory back to 0700. `Load` rejects
   a symlink or non-regular file (FIFO, device, directory) in place of the scan

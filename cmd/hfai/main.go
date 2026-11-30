@@ -230,6 +230,11 @@ func runScanOptions(stderr io.Writer, trackerCrossCheck, noNVD bool) (score.Resu
 		HFAIVersion: version,
 		Result:      result,
 	}
+	for _, f := range res.Findings {
+		if f.CVSSSource == "nvd" && f.CVSSBaseScore != nil {
+			sc.Findings = append(sc.Findings, scanstore.NVDProvenance{CVE: f.CVE, SourcePackage: f.SourcePackage, InstalledVersion: f.InstalledVersion, CVSSBaseScore: *f.CVSSBaseScore, CVSSSource: f.CVSSSource, CVSSVersion: f.CVSSVersion, CVSSMetricType: f.CVSSMetricType})
+		}
+	}
 	if err := scanstore.Save(sc); err != nil {
 		fmt.Fprintf(stderr, "warning: could not save scan: %v\n", err)
 	}
