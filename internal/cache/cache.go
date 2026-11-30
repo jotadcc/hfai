@@ -235,8 +235,9 @@ func (c *Cache) Fetch(ctx context.Context, r Request) (Result, error) {
 	// checksum). Its Validate — a full parse — is deferred until the existing
 	// data is actually about to be served (the 304 and cache-fallback paths
 	// below), so a refresh that replaces the blob never parses the old archive.
-	// This keeps every feed parsed at most once per scan (docs/architecture.md
-	// §Offline cache).
+	// On a successful refresh or a 304 the feed is parsed once; only a rejected
+	// download adds a second, sequential parse of the blob that is served
+	// instead (docs/architecture.md §Offline cache).
 	existing, existingData, existErr := c.loadChecked(r, c.blobPath(r), c.metaPath(r))
 	if existErr != nil && !errors.Is(existErr, os.ErrNotExist) {
 		// A corrupt cached blob is deleted and re-fetched (no conditional
