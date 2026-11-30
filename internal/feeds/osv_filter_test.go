@@ -166,6 +166,46 @@ func TestOSVArchiveParsedOnceOnFreshDownload(t *testing.T) {
 	}
 }
 
+// TestOSVArchiveParsedOnceOnRefreshOverExistingCache pins the memory fix for a
+// refresh (HTTP 200) when a cache already exists: the cache validates only the
+// new body and defers the old blob's parse, so the archive is fully parsed
+// exactly once even though the superseded blob is promoted to last-known-good.
+// Before the fix this path parsed twice (old blob to validate on load, then the
+// new body), holding two parse results at once.
+func TestOSVArchiveParsedOnceOnRefreshOverExistingCache(t *testing.T) {
+	v1 := buildOSVArchive(t, map[string][]byte{
+		"a.json": osvCVERecord("UBUNTU-CVE-2026-0001", "openssl"),
+	})
+	v2 := buildOSVArchive(t, map[string][]byte{
+		"a.json": osvCVERecord("UBUNTU-CVE-2026-0001", "openssl"),
+		"b.json": osvCVERecord("UBUNTU-CVE-2026-0002", "openssl"),
+	})
+	serve := v1
+	c := client(t, func(r *http.Request) (*http.Response, error) {
+		return response(serve), nil // no ETag: every refresh is an unconditional 200
+	})
+	c.OSVURL = "https://synthetic.invalid/osv"
+
+	// Prime the cache with v1.
+	if _, _, fr, err := c.FetchOSVReport(context.Background(), "noble"); err != nil || !fr.Available {
+		t.Fatalf("prime: %v %+v", err, fr)
+	}
+
+	var fullParses int
+	osvFullParseHook = func() { fullParses++ }
+	defer func() { osvFullParseHook = nil }()
+
+	// Refresh with v2: a 200 over the existing cache must parse only the new body.
+	serve = v2
+	adv, _, fr, err := c.FetchOSVReport(context.Background(), "noble")
+	if err != nil || !fr.Available || len(adv) == 0 {
+		t.Fatalf("refresh: %v %+v", err, fr)
+	}
+	if fullParses != 1 {
+		t.Fatalf("a 200 refresh over an existing cache must fully parse once, got %d", fullParses)
+	}
+}
+
 // TestOSVFilteredCachedReadParsedOnce asserts the single-full-parse property on
 // a warm cache read: when the server answers the conditional request with 304
 // the fetch parses only the cached blob (to validate it) and reuses that result,

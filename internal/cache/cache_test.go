@@ -2,6 +2,7 @@ package cache
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -81,6 +82,127 @@ func (tr testTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	rec := httptest.NewRecorder()
 	tr.handler.ServeHTTP(rec, r)
 	return rec.Result(), nil
+}
+
+// TestValidateCalledOncePerFetch pins the parse-once invariant the offline
+// cache relies on for its memory budget: on every path that serves data,
+// Request.Validate (a full parse) runs exactly once. In particular a refresh
+// that replaces the blob (200 with an existing cache) must parse only the new
+// body, never the superseded blob — the regression that deferring the existing
+// blob's validation fixes.
+func TestValidateCalledOncePerFetch(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	var mode string
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch mode {
+		case "down":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case "304":
+			w.Header().Set("ETag", "tag")
+			if r.Header.Get("If-None-Match") == "tag" {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			_, _ = w.Write([]byte("feed-body"))
+		default: // "200": always a fresh body, no validator header
+			_, _ = w.Write([]byte("feed-body"))
+		}
+	})
+
+	for _, tc := range []struct {
+		name       string
+		primeMode  string
+		probeMode  string
+		wantNotMod bool
+		wantErr    bool
+	}{
+		{"fresh 200 refresh over existing cache", "200", "200", false, false},
+		{"304 serves cached blob", "304", "304", true, false},
+		{"cache fallback after failed refresh", "200", "down", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			count := 0
+			c, err := New(Config{Root: t.TempDir(), HTTPClient: &http.Client{Transport: testTransport{handler}}, Clock: func() time.Time { return now }, MaxRetries: 0, Sleep: func(time.Duration) {}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := Request{Source: "synthetic", URL: "https://synthetic.invalid/feed", SchemaVersion: 1, Validate: func([]byte) error {
+				count++
+				return nil
+			}}
+
+			mode = tc.primeMode
+			if _, err := c.Fetch(context.Background(), req); err != nil {
+				t.Fatalf("prime: %v", err)
+			}
+			count = 0 // only count the probe fetch below
+
+			mode = tc.probeMode
+			res, err := c.Fetch(context.Background(), req)
+			if tc.wantErr && err == nil {
+				t.Fatalf("expected a refresh error, got %+v", res)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if res.NotModified != tc.wantNotMod {
+				t.Fatalf("NotModified=%v, want %v", res.NotModified, tc.wantNotMod)
+			}
+			if string(res.Data) != "feed-body" {
+				t.Fatalf("served data %q, want feed-body", res.Data)
+			}
+			if count != 1 {
+				t.Fatalf("Validate ran %d times on the %s path, want exactly 1", count, tc.probeMode)
+			}
+		})
+	}
+}
+
+// TestCorrupt304BlobNotServed confirms the fail-closed rule for a cached blob
+// that passes its checksum but no longer parses: when the server answers the
+// conditional request with 304, the deferred validation catches it, the blob is
+// removed, and HFAI reports the source unavailable rather than serving
+// unvalidated data (docs/architecture.md §Offline cache).
+func TestCorrupt304BlobNotServed(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	reject := false
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", "tag")
+		if r.Header.Get("If-None-Match") == "tag" {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		_, _ = w.Write([]byte("feed-body"))
+	})
+	c, err := New(Config{Root: t.TempDir(), HTTPClient: &http.Client{Transport: testTransport{handler}}, Clock: func() time.Time { return now }, MaxRetries: 0, Sleep: func(time.Duration) {}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := Request{Source: "synthetic", URL: "https://synthetic.invalid/feed", SchemaVersion: 1, Validate: func([]byte) error {
+		if reject {
+			return errors.New("synthetic: blob no longer parses")
+		}
+		return nil
+	}}
+
+	// Prime: validation passes, so a good blob is stored with its checksum.
+	if _, err := c.Fetch(context.Background(), req); err != nil {
+		t.Fatalf("prime: %v", err)
+	}
+
+	// The on-disk bytes are intact (the checksum still matches) but the parse
+	// now rejects them. The 304 path must not serve them.
+	reject = true
+	res, err := c.Fetch(context.Background(), req)
+	if err == nil {
+		t.Fatalf("a cached blob that fails validation on a 304 must not be served: %+v", res)
+	}
+	if res.Freshness.Available || res.NotModified || len(res.Data) != 0 {
+		t.Fatalf("corrupt 304 blob must not be served: %+v", res)
+	}
+	if _, serr := os.Stat(c.blobPath(req)); !os.IsNotExist(serr) {
+		t.Fatalf("corrupt blob must be removed from the cache, stat err=%v", serr)
+	}
 }
 
 // SYNTHETIC responses exercise cache identity and failure handling.

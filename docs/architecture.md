@@ -309,7 +309,12 @@ either scored or `UNKNOWN`.
   detect an incompatible cache and re-fetch rather than mis-parse it.
 - **Conditional requests**: bulk sources (OSV tarball, OVAL) are refreshed
   with `If-None-Match`/`If-Modified-Since`; a `304` keeps the existing
-  cache and only updates the fetch timestamp.
+  cache and only updates the fetch timestamp. On load the existing blob is
+  checked cheaply (meta, schema, checksum); its full `Validate` parse is
+  deferred until the blob is actually served — on a `304`, or when the
+  refresh fails and the cache is served as-is — so a successful refresh
+  (`200`) never parses the superseded blob and each feed is parsed at most
+  once per scan.
 - **Timeouts**: per-request timeouts must be generous — `docs/data-sources.md`
   observed individual CVE Tracker requests taking 20–60s. Proposed
   target (not measured): 90s per request, 3 retries with backoff, an
@@ -318,7 +323,12 @@ either scored or `UNKNOWN`.
 - **Corruption recovery**: a cached blob that fails checksum/parse
   validation is deleted and re-fetched; if re-fetch also fails, HFAI falls
   back to the last-known-good blob if one still exists (flagged stale) and
-  otherwise treats that source as unavailable for this run.
+  otherwise treats that source as unavailable for this run. Because the
+  existing blob's full parse is deferred to the moment it is served, a blob
+  that passes its checksum but fails to parse is caught on the path that
+  would serve it (a `304`, or a cache-fallback after a failed refresh):
+  it is removed and HFAI falls back to the last-known-good copy or reports
+  the source unavailable — never serving unvalidated data.
 - **Stale or offline**: a scan **always proceeds** using whatever cache is
   available. Staleness is never silent: every rendered output surfaces a
   freshness flag per source (`docs/scoring.md` §Freshness). Proposed
@@ -446,19 +456,26 @@ still blocks the scan whether or not its package is installed. The `keep`
 predicate governs only which parsed advisories are *stored*, never which gaps
 are reported.
 
-The validate hook the cache runs on every OSV read fully parses the whole
-stream (`parseOSVForValidation`) so a download corrupt or truncated *anywhere* —
-not only before its first advisory — is rejected before the cache promotes it
-over a good blob. To keep the archive parsed only once per scan, that validated
-result is captured and reused by the fetch whenever the bytes the cache returns
-are the ones just validated (the 304, fresh-download and cache/last-known-good
-fallback paths all qualify); only a mismatch triggers a defensive re-parse.
+The validate hook the cache runs on an OSV read fully parses the whole stream
+(`parseOSVForValidation`) so a download corrupt or truncated *anywhere* — not
+only before its first advisory — is rejected before the cache promotes it over a
+good blob. The cache runs that hook at most once per `Fetch`: it loads the
+existing blob with the cheap checks only (meta, schema, checksum) and defers the
+parse until a blob is actually served, so a successful refresh (`200`) parses
+only the new body while a `304` or a cache fallback parses only the blob it
+returns. That single validated result is captured and reused by the fetch
+whenever the bytes the cache returns are the ones just validated (the 304,
+fresh-download and cache/last-known-good fallback paths all qualify); only a
+mismatch triggers a defensive re-parse, and the validate hook drops any
+previously captured result before parsing so two parse results never coexist.
 Memory still stays bounded because the validate parse threads the same `keep`
 predicate, retaining only advisories for installed packages while judging
 usability on whether the archive carried any advisory at all. OVAL's validate
 hook (`parseOVALForValidation`) works the same way. On the F7 beta inventory the
 filtered parse took peak RSS from ~1.8 GB to ~0.56 GB (live heap ~475 MB →
-~215 MB) with byte-identical findings.
+~215 MB) with byte-identical findings; deferring the existing blob's parse keeps
+the refresh (`200`) path from briefly holding two archives' parse results at
+once.
 
 An earlier revision used a cheap streaming check that returned after the first
 usable record; because it stopped early it accepted downloads whose tails were
