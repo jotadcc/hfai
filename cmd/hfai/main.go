@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -221,8 +222,14 @@ func runScanOptions(stderr io.Writer, trackerCrossCheck, noNVD bool) (score.Resu
 		return score.Result{}, correlate.Result{}, scanstore.Scan{}, 4
 	}
 	res := correlate.Correlate(inv, fs)
-	if !noNVD && fs.EnrichSeverity != nil {
-		fs.EnrichSeverity(ctx, &res)
+	// Release the feed set before NVD enrichment and collect it, so streaming
+	// the NVD index does not stack on top of the OSV/OVAL heap: peak RSS stays
+	// at the correlation peak instead of growing by the GC headroom.
+	enrich := fs.EnrichSeverity
+	fs = correlate.FeedSet{}
+	if !noNVD && enrich != nil {
+		runtime.GC()
+		enrich(ctx, &res)
 	}
 	result := score.Score(res)
 	sc := scanstore.Scan{
