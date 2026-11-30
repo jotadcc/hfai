@@ -146,7 +146,8 @@ type Finding struct {
     ExposureDetail string // e.g. "FIXED_INSTALLED"; free-form
     Remediation    Remediation
     KnownExploited *bool    // CISA KEV; nil = not checked
-    CVSSBaseScore  *float64 // NVD; nil = not available
+    CVSSBaseScore  *float64 // nil = not available
+    CVSSSource, CVSSVersion string // provenance when supplied by NVD
     Priority       string   // Canonical priority, "" if unassessed
     Source         string   // "osv" | "oval" | "cve-tracker" | ...
     DisclosureDate *string  // RFC3339 date CVE was disclosed; nil if not reported by any source. Drives --recent filtering.
@@ -551,3 +552,5 @@ These are not resolved here; implementation issues should re-visit them:
 5. Rate-limit/backoff behavior of `ubuntu.com/security/*.json` under
    sustained polling — informs the cache timeout/retry constants above (#6).
 6. Exact semantics of the `pending` status relative to `needed`/`deferred` (#7).
+
+After correlation and before scoring, eligible findings are enriched from the NVD yearly feeds, one year at a time. A failed refresh is advisory only; `--no-nvd` skips this step.

@@ -1,5 +1,7 @@
 package correlate
 
+import "context"
+
 // This file defines the normalized feed input the engine consumes. The
 // feeds package (internal/feeds) fetches and parses the raw OSV tarball,
 // OVAL bz2, CVE Tracker JSON, Launchpad, CISA KEV and NVD responses and
@@ -68,7 +70,8 @@ type SourceStatus struct {
 
 // FeedSet is the complete normalized feed input to Correlate.
 type FeedSet struct {
-	OVALModel *OVALModel
+	EnrichSeverity func(context.Context, *Result) `json:"-"`
+	OVALModel      *OVALModel
 	// Advisories is keyed by source package name.
 	Advisories map[string][]Advisory
 
