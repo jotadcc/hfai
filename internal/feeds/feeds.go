@@ -131,6 +131,10 @@ func (c *Client) FetchOSVReportFiltered(ctx context.Context, codename string, ke
 		parsedReport OSVParseReport
 	)
 	res, err := c.fetch(ctx, fetchSpec{source: "osv", name: "osv-all.tar.xz", url: c.OSVURL, schema: schemaOSV, validate: func(b []byte) error {
+		// Drop any result captured by an earlier call this fetch (the cache may
+		// validate a rejected download before validating the blob it serves) so
+		// a stale parse is never held alongside the new one.
+		parsedData, parsedAdv, parsedReport = nil, nil, OSVParseReport{}
 		adv, report, verr := parseOSVForValidation(b, codename, keep)
 		if verr != nil {
 			return verr
@@ -238,6 +242,9 @@ func (c *Client) FetchOVAL(ctx context.Context, codename string) (*correlate.OVA
 		// must be rejected rather than stored over a good cache. The model is
 		// captured and reused below so the feed is parsed only once per scan.
 		validate: func(b []byte) error {
+			// Drop any result captured by an earlier call this fetch (see the
+			// OSV closure) so a stale parse is never held alongside the new one.
+			parsedData, parsedModel = nil, nil
 			m, verr := parseOVALForValidation(b, codename)
 			if verr != nil {
 				return verr

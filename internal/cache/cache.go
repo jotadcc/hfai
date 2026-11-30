@@ -231,7 +231,13 @@ func (c *Cache) Fetch(ctx context.Context, r Request) (Result, error) {
 		return Result{}, fmt.Errorf("cache: create source dir for %q: %w", r.Source, err)
 	}
 
-	existing, existingData, existErr := c.loadValid(r, c.blobPath(r), c.metaPath(r))
+	// Load the existing blob with the cheap integrity checks only (meta, schema,
+	// checksum). Its Validate — a full parse — is deferred until the existing
+	// data is actually about to be served (the 304 and cache-fallback paths
+	// below), so a refresh that replaces the blob never parses the old archive.
+	// This keeps every feed parsed at most once per scan (docs/architecture.md
+	// §Offline cache).
+	existing, existingData, existErr := c.loadChecked(r, c.blobPath(r), c.metaPath(r))
 	if existErr != nil && !errors.Is(existErr, os.ErrNotExist) {
 		// A corrupt cached blob is deleted and re-fetched (no conditional
 		// headers, since the bytes are gone).
@@ -243,7 +249,22 @@ func (c *Cache) Fetch(ctx context.Context, r Request) (Result, error) {
 	resp, body, status, err := c.doRequest(ctx, r, existing)
 	switch {
 	case err == nil && status == http.StatusNotModified && existing != nil:
-		// 304: keep the blob, only bump the fetch timestamp.
+		// 304: the cached blob is what we serve, so validate it (a full parse)
+		// before returning. A blob that passes its checksum but fails to parse
+		// is corrupt all the same; rather than serve unvalidated data we remove
+		// it and fall through to the last-known-good / unavailable path (fail
+		// closed, docs/architecture.md §Offline cache). We do not re-fetch
+		// unconditionally here: the body is unchanged per the server, so a fresh
+		// GET would return the same bytes; the LKG fallback is the bounded,
+		// non-looping recovery.
+		if verr := validate(r, existingData); verr != nil {
+			_ = os.Remove(c.blobPath(r))
+			_ = os.Remove(c.metaPath(r))
+			existing, existingData = nil, nil
+			err = &ValidationError{Source: r.Source, Err: verr}
+			break
+		}
+		// Keep the blob, only bump the fetch timestamp.
 		existing.FetchedAt = c.now()
 		if werr := writeMeta(c.metaPath(r), existing); werr != nil {
 			return Result{}, werr
@@ -258,6 +279,8 @@ func (c *Cache) Fetch(ctx context.Context, r Request) (Result, error) {
 			break
 		}
 		// Promote the previous good blob to last-known-good before overwriting.
+		// It passed the cheap checks above, so its bytes are identical to data
+		// that validated when it was first stored — no re-parse is needed.
 		if existing != nil && existingData != nil {
 			_ = c.promoteLKG(r, existingData, existing)
 		}
@@ -276,11 +299,18 @@ func (c *Cache) Fetch(ctx context.Context, r Request) (Result, error) {
 		return Result{Data: body, Freshness: c.freshness(r.Source, m.FetchedAt)}, nil
 	}
 
-	// Network failed, returned an unusable status, or the fetched body did not
-	// validate. Serve whatever cache we still trust.
+	// Network failed, returned an unusable status, the fetched body did not
+	// validate, or the 304 blob was corrupt. Serve whatever cache we still
+	// trust — validating it (a full parse) before returning, since this is the
+	// data we hand back. A blob that fails here is corrupt: remove it and fall
+	// through to the last-known-good copy (fail closed).
 	if existing != nil && existingData != nil {
-		fr := c.freshness(r.Source, existing.FetchedAt)
-		return Result{Data: existingData, Freshness: fr}, wrapFetchErr(err)
+		if verr := validate(r, existingData); verr == nil {
+			fr := c.freshness(r.Source, existing.FetchedAt)
+			return Result{Data: existingData, Freshness: fr}, wrapFetchErr(err)
+		}
+		_ = os.Remove(c.blobPath(r))
+		_ = os.Remove(c.metaPath(r))
 	}
 
 	// Fall back to the last-known-good blob, flagged stale.
@@ -319,10 +349,13 @@ func (c *Cache) freshness(source string, fetchedAt time.Time) Freshness {
 	return fr
 }
 
-// loadValid reads a blob+meta pair and verifies the checksum, schema version
-// and optional Validate. It returns os.ErrNotExist if the blob is absent and
-// errCorrupt if it exists but fails validation.
-func (c *Cache) loadValid(r Request, blobPath, metaPath string) (*meta, []byte, error) {
+// loadChecked reads a blob+meta pair and verifies the cheap integrity checks:
+// meta readability, source/URL identity, schema version and checksum. It does
+// NOT run Request.Validate (a full parse) — callers defer that until the data
+// is actually about to be served, so a refresh that replaces the blob never
+// parses the old archive (see Fetch). It returns os.ErrNotExist if the blob is
+// absent and errCorrupt if it exists but fails a cheap check.
+func (c *Cache) loadChecked(r Request, blobPath, metaPath string) (*meta, []byte, error) {
 	data, err := os.ReadFile(blobPath)
 	if err != nil {
 		return nil, nil, err
@@ -339,6 +372,18 @@ func (c *Cache) loadValid(r Request, blobPath, metaPath string) (*meta, []byte, 
 	}
 	if checksum(data) != m.Checksum {
 		return nil, nil, fmt.Errorf("%w: checksum mismatch", errCorrupt)
+	}
+	return m, data, nil
+}
+
+// loadValid is loadChecked followed by Request.Validate (a full parse). It is
+// used for the last-known-good blob, which is validated at the moment it is
+// about to be served. It returns os.ErrNotExist if the blob is absent and
+// errCorrupt if it exists but fails any check.
+func (c *Cache) loadValid(r Request, blobPath, metaPath string) (*meta, []byte, error) {
+	m, data, err := c.loadChecked(r, blobPath, metaPath)
+	if err != nil {
+		return nil, nil, err
 	}
 	if err := validate(r, data); err != nil {
 		return nil, nil, fmt.Errorf("%w: %v", errCorrupt, err)
