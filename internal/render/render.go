@@ -246,7 +246,11 @@ func explain(p *writer, res score.Result) {
 		line := fmt.Sprintf("#%d %s  %s  %s  %.1f pts x %d%% = %.1f", c.Rank, c.Component, cve, strings.ToLower(strings.ReplaceAll(c.Exposure, "_", " ")), c.Points, c.WeightPercent, c.Weighted)
 		p.printWrapped("  ", line)
 		var mods []string
-		mods = append(mods, fmt.Sprintf("base %d (%s)", c.Base, c.BaseSource))
+		baseSource := c.BaseSource
+		if c.CVSSSource == "nvd" && c.CVSS != nil && c.BaseSource == "cvss" {
+			baseSource = fmt.Sprintf("NVD CVSS %s %.1f", c.CVSSVersion, *c.CVSS)
+		}
+		mods = append(mods, fmt.Sprintf("base %d (%s)", c.Base, baseSource))
 		if c.KEVPercent != 100 {
 			mods = append(mods, "known exploited x2.0")
 		}
@@ -426,6 +430,9 @@ func findingsList(p *writer, res score.Result, findings []correlate.Finding, opt
 		pri := c.Priority
 		if pri == "" {
 			pri = "no priority"
+			if c.CVSSSource == "nvd" && c.CVSS != nil {
+				pri = fmt.Sprintf("NVD CVSS %.1f", *c.CVSS)
+			}
 		}
 		line := fmt.Sprintf("%-16s %-18s %-24s %s", cve, c.Component, strings.ToLower(strings.ReplaceAll(c.Exposure, "_", " ")), pri)
 		p.printWrapped("  ", line)

@@ -34,10 +34,15 @@ func TestOVALKernelRealDefinition(t *testing.T) {
 		{"6.8.0-34-other", "false", ""}, {"", "unknown", correlate.Unknown}, {"malformed", "unknown", correlate.Unknown},
 	} {
 		t.Run(tc.running, func(t *testing.T) {
+			// The host's installed running kernel is 6.8.0-34 (its image and
+			// RunningBinaryPackage are fixed); tc.running is a SYNTHETIC uname that
+			// only probes the OVAL definition's ABI boundary.
 			inv := inventory.Inventory{Release: system.OSRelease{VersionCodename: "noble"}}
 			inv.Kernel.Running = tc.running
+			inv.Kernel.RunningBinaryPackage = "linux-image-6.8.0-34-generic"
 			inv.Kernel.ResolvedSourcePackage = "linux"
 			inv.Kernel.ResolvedSourceVersion = "6.8.0-34.34"
+			inv.Packages = []dpkg.ResolvedPackage{{BinaryPackage: "linux-image-6.8.0-34-generic", SourcePackage: "linux", SourceVersion: "6.8.0-34.34", BinaryVersion: "6.8.0-34.34"}}
 			if got := m.OVALDefinitionTruth(id, inv); got != tc.truth {
 				t.Fatalf("truth %s, want %s", got, tc.truth)
 			}
@@ -89,6 +94,7 @@ func TestOVALKernelFixABIRealDefinition(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			inv := inventory.Inventory{Release: system.OSRelease{VersionCodename: "noble"}, Arch: "amd64"}
 			inv.Kernel.Running = "6.8.0-34-generic"
+			inv.Kernel.RunningBinaryPackage = "linux-image-6.8.0-34-generic"
 			inv.Kernel.ResolvedSourcePackage = "linux"
 			inv.Kernel.ResolvedSourceVersion = "6.8.0-34.34"
 			inv.Packages = append([]dpkg.ResolvedPackage{image("6.8.0-34-generic", "6.8.0-34.34")}, tc.extra...)
@@ -149,8 +155,10 @@ func TestOVALKernelMachineClassRealDefinition(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			inv := inventory.Inventory{Release: system.OSRelease{VersionCodename: "noble"}, Arch: tc.arch}
 			inv.Kernel.Running = tc.running
+			inv.Kernel.RunningBinaryPackage = "linux-image-6.8.0-147-generic"
 			inv.Kernel.ResolvedSourcePackage = "linux"
 			inv.Kernel.ResolvedSourceVersion = "6.8.0-147.147"
+			inv.Packages = []dpkg.ResolvedPackage{{BinaryPackage: inv.Kernel.RunningBinaryPackage, SourcePackage: "linux", SourceVersion: "6.8.0-147.147", BinaryVersion: "6.8.0-147.147"}}
 			r := correlate.Correlate(inv, correlate.FeedSet{OVALModel: m, OSV: correlate.SourceStatus{Available: true}, OVAL: correlate.SourceStatus{Available: true}})
 			if tc.exposure == "" {
 				if len(r.Findings) != 0 {

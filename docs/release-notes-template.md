@@ -22,10 +22,9 @@ rule).
 
 ## Known limitations
 
-- Supported platform and architectures for this build (Ubuntu 24.04 LTS,
-  amd64/arm64).
-- Anything explicitly out of scope for this release (e.g. other Ubuntu
-  releases, other distributions, EPSS integration).
+- Supported platform and architectures for this build (Ubuntu 24.04, 25.10, 26.04 and 26.10,
+  amd64/arm64; 25.10 has an end-of-life notice and MODERATE floor).
+- Anything explicitly out of scope for this release (e.g. Ubuntu 24.10 and 25.04, other distributions, EPSS integration).
 - Any open question carried from `docs/architecture.md` that affects this
   release (e.g. checksum signing not yet decided).
 

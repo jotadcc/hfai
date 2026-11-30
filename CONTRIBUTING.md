@@ -10,7 +10,7 @@ authority. This guide covers repo conventions for contributors.
 cmd/hfai            CLI entry point
 internal/system     os-release, architecture, kernel detection
 internal/dpkg       dpkg-query parsing, source package/version resolution
-internal/feeds      Canonical feed retrieval (OSV, OVAL, CVE Tracker, Launchpad) + enrichment
+internal/feeds      Canonical feed retrieval (OSV, OVAL, CVE Tracker, Launchpad) + enrichment (CISA KEV, NVD)
 internal/cache      offline cache (XDG), freshness metadata
 internal/correlate  package state engine (exposure classification)
 internal/score      scoring formula
@@ -75,9 +75,10 @@ goreleaser release --snapshot --clean --skip=publish
 - Commit messages: short, neutral, descriptive summary line (e.g. "add
   Debian version comparison for backports"); no required prefix
   convention beyond being clear about what changed and why.
-- Never commit secrets, API keys, or `.env` files. If a dependency needs
-  a credential (e.g. an optional NVD API key), document it as an
-  environment variable, never a committed default.
+- Never commit secrets, API keys, or `.env` files. If a dependency ever
+  needs a credential, document it as an environment variable, never a
+  committed default. (None of HFAI's current feed sources — OSV, OVAL,
+  CVE Tracker, Launchpad, CISA KEV, NVD — require one today.)
 
 ## Data and fixtures
 
