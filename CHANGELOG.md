@@ -62,6 +62,11 @@ v0.1.0:
   result carries an unsupported-release notice (terminal and JSON) and the
   share card shows a generic "unsupported release" marker with no release
   name, version or date.
+- The OSV loader (`internal/feeds/osv.go`) matches each record against the
+  target release's exact OSV ecosystem(s) from `internal/distro`'s
+  registry instead of the two noble ecosystem literals it used to
+  hard-code, so 25.10, 26.04 and 26.10 are now fully assessed against
+  OSV, the same way 24.04 already was.
 
 ### Changed
 

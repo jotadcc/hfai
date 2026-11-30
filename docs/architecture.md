@@ -28,10 +28,15 @@ internal/share           1080x1350 (4:5) PNG renderer, privacy allow-list, scan 
 instead of hard-coding 24.04: the registry is the single list of releases
 HFAI recognizes (supported, end-of-life-but-still-scanned, or explicitly
 rejected), so "which releases are supported" never drifts between the
-detection error message, the OVAL fetch, the CVE Tracker/Launchpad codename,
-and the share-card privacy pattern. A release past its standard-support
-window (e.g. 25.10) is still scanned but always carries a `CoverageGap`
-noting the date, so it can never score clean. 24.04 (noble) behaviour is
+detection error message, the OSV and OVAL fetch, the CVE Tracker/Launchpad
+codename, and the share-card privacy pattern. `internal/feeds/osv.go`
+matches each record's `package.ecosystem` against `distro.OSVEcosystems`
+for the target codename (main archive, then Pro/ESM if observed) rather than
+the two noble ecosystem literals it used to hard-code, so a record under
+another release's ecosystem — including the bare `Ubuntu:X.Y` name a
+handful of records carry alongside an LTS release's `:LTS` ecosystem — is
+never folded in by a loose match. A release past its standard-support
+window (e.g. 25.10) is still scanned normally; 24.04 (noble) behaviour is
 unchanged by this generalization.
 
 `poc/` (Stage 0) is throwaway and is not part of this layout; its packages
@@ -322,7 +327,13 @@ either scored or `UNKNOWN`.
   detect an incompatible cache and re-fetch rather than mis-parse it.
 - **Conditional requests**: bulk sources (OSV tarball, OVAL) are refreshed
   with `If-None-Match`/`If-Modified-Since`; a `304` keeps the existing
-  cache and only updates the fetch timestamp.
+  cache and only updates the fetch timestamp. On load the existing blob is
+  checked cheaply (meta, schema, checksum); its full `Validate` parse is
+  deferred until the blob is actually served — on a `304`, or when the
+  refresh fails and the cache is served as-is — so a successful refresh
+  (`200`) never parses the superseded blob. A feed is parsed once per scan
+  on the normal paths; otherwise each candidate (new download, cached blob,
+  last-known-good blob) is validated in turn, one at a time, until one passes.
 - **Timeouts**: per-request timeouts must be generous — `docs/data-sources.md`
   observed individual CVE Tracker requests taking 20–60s. Proposed
   target (not measured): 90s per request, 3 retries with backoff, an
@@ -331,7 +342,12 @@ either scored or `UNKNOWN`.
 - **Corruption recovery**: a cached blob that fails checksum/parse
   validation is deleted and re-fetched; if re-fetch also fails, HFAI falls
   back to the last-known-good blob if one still exists (flagged stale) and
-  otherwise treats that source as unavailable for this run.
+  otherwise treats that source as unavailable for this run. Because the
+  existing blob's full parse is deferred to the moment it is served, a blob
+  that passes its checksum but fails to parse is caught on the path that
+  would serve it (a `304`, or a cache-fallback after a failed refresh):
+  it is removed and HFAI falls back to the last-known-good copy or reports
+  the source unavailable — never serving unvalidated data.
 - **Stale or offline**: a scan **always proceeds** using whatever cache is
   available. Staleness is never silent: every rendered output surfaces a
   freshness flag per source (`docs/scoring.md` §Freshness). Proposed
@@ -429,6 +445,64 @@ Implemented in `internal/scanstore` and `cmd/hfai`.
 | Cold cache, first run (full OSV tarball ~60MB + OVAL ~12MB compressed per `docs/data-sources.md`) | under 2 minutes |
 | `hfai share` from an existing persisted `Scan` | under 1s (no network) |
 | Peak memory while parsing OVAL | stream-parse; avoid holding the ~265MB decompressed XML in memory at once |
+| Peak RSS for a full scan on a real host | under 1 GB (was ~1.8 GB), so a 2 GB host does not OOM (Issue #33) |
+
+### OSV advisory filtering (Issue #33)
+
+The OSV bulk export carries an advisory for every source package on the
+release — on noble that is ~750k advisories for ~2,800 source packages, ~13 GB
+of decompressed JSON — but a host installs only a few hundred source packages.
+Retaining the whole set put live heap around 475 MB and pushed peak RSS to
+~1.8 GB, which OOM-killed a scan on a 2 GB arm64 host.
+
+`internal/feeds` therefore scopes the retained OSV advisories to the inventory
+during the streaming parse. `BuildFeedSet` passes a `keep` predicate built from
+`correlate.WantedAdvisoryKeys(inv)` into `FetchOSVReportFiltered` /
+`ParseOSVAllReportFiltered`; the predicate admits exactly the keys `Correlate`
+can look up in `FeedSet.Advisories` — every installed source and binary package,
+plus the kernel source aliases (`linux` / `linux-signed` / `linux-meta` and the
+hwe/flavor equivalents) of each installed kernel image and the running kernel's
+variant. An advisory for any other source package is one the engine would never
+read, so dropping it before it is stored cannot change a finding; a scan's
+findings, counts and score are identical to retaining everything. With no
+inventory supplied (`keep == nil`) every advisory is retained, so tests and
+other callers are unaffected.
+
+**Coverage gaps are unchanged by filtering.** Every record is still decoded and
+run through the full parse, so malformed-record and contradictory-identifier
+`CoverageGap`s are recorded exactly as before — a fail-closed primary-feed gap
+still blocks the scan whether or not its package is installed. The `keep`
+predicate governs only which parsed advisories are *stored*, never which gaps
+are reported.
+
+The validate hook the cache runs on an OSV read fully parses the whole stream
+(`parseOSVForValidation`) so a download corrupt or truncated *anywhere* — not
+only before its first advisory — is rejected before the cache promotes it over a
+good blob. On the normal paths the cache runs that hook once per `Fetch`: it loads the
+existing blob with the cheap checks only (meta, schema, checksum) and defers the
+parse until a blob is actually served, so a successful refresh (`200`) parses
+only the new body and a `304` or a network-failure fallback parses only the
+blob it returns; when a candidate fails validation (a rejected download, or a
+cached blob that passes its checksum but not the parse) it is discarded and the
+next one (cached, then last-known-good) is parsed, one at a time. That single validated result is captured and reused by the fetch
+whenever the bytes the cache returns are the ones just validated (the 304,
+fresh-download and cache/last-known-good fallback paths all qualify); only a
+mismatch triggers a defensive re-parse, and the validate hook drops any
+previously captured result before parsing so two parse results never coexist.
+Memory still stays bounded because the validate parse threads the same `keep`
+predicate, retaining only advisories for installed packages while judging
+usability on whether the archive carried any advisory at all. OVAL's validate
+hook (`parseOVALForValidation`) works the same way. On the F7 beta inventory the
+filtered parse took peak RSS from ~1.8 GB to ~0.56 GB (live heap ~475 MB →
+~215 MB) with byte-identical findings; deferring the existing blob's parse keeps
+the refresh (`200`) path from briefly holding two archives' parse results at
+once.
+
+An earlier revision used a cheap streaming check that returned after the first
+usable record; because it stopped early it accepted downloads whose tails were
+corrupt, letting the cache store them over a good blob (and, on repeated corrupt
+downloads, displace the last-known-good copy) — the whole-stream validation
+above closes that gap.
 
 ## Security and privacy
 

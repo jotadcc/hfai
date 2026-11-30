@@ -146,9 +146,10 @@ func Lookup(id, versionID, codename string) (Release, bool) {
 
 // OSVEcosystems returns the OSV ecosystem strings (main archive, then Pro/ESM
 // if observed) for the release with this codename, or nil if the codename is
-// not in the registry. Exposed so the feeds package's OSV loader (currently
-// hard-coded to the two noble ecosystem literals, see internal/feeds/osv.go)
-// becomes a two-line change once it reads any release.
+// not in the registry. Returns a row's ecosystems even when Rejected, so an
+// error message can still name what a rejected release used to publish
+// under; internal/feeds/osv.go's loader additionally excludes a rejected row
+// before matching a record against it (see osvEcosystems there).
 func OSVEcosystems(codename string) []string {
 	for _, r := range releases {
 		if r.Codename != codename {
