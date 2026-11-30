@@ -37,6 +37,8 @@ func betaFeeds(pkg string, a Advisory) FeedSet {
 // reported as VULNERABLE_FIX_AVAILABLE (592 findings).
 func TestBetaKernelSourceUserspacePackagesAreNotKernelExposure(t *testing.T) {
 	inv := hweInventory(
+		// The running HWE 7.0 image is installed, so the running kernel resolves.
+		dpkg.ResolvedPackage{BinaryPackage: "linux-image-7.0.0-43-generic", BinaryVersion: "7.0.0-43.43~24.04.1", SourcePackage: "linux-signed-hwe-7.0", SourceVersion: "7.0.0-43.43~24.04.1"},
 		dpkg.ResolvedPackage{BinaryPackage: "linux-libc-dev", BinaryVersion: "6.8.0-149.149", SourcePackage: "linux", SourceVersion: "6.8.0-149.149"},
 		dpkg.ResolvedPackage{BinaryPackage: "linux-tools-common", BinaryVersion: "6.8.0-149.149", SourcePackage: "linux", SourceVersion: "6.8.0-149.149"},
 	)
@@ -205,6 +207,8 @@ func TestBetaSharedABIUserspaceDoesNotMaskInformationalImage(t *testing.T) {
 // image-less userspace leftovers at that ABI into a kernel-exposure finding.
 func TestBetaMetapackageIsNotAnInstalledImage(t *testing.T) {
 	inv := hweInventory(
+		// The running HWE 7.0 image is installed, so the running kernel resolves.
+		dpkg.ResolvedPackage{BinaryPackage: "linux-image-7.0.0-43-generic", BinaryVersion: "7.0.0-43.43~24.04.1", SourcePackage: "linux-signed-hwe-7.0", SourceVersion: "7.0.0-43.43~24.04.1"},
 		// The generic metapackage, whose source version carries a parseable ABI
 		// but which boots nothing on its own.
 		dpkg.ResolvedPackage{BinaryPackage: "linux-image-generic", BinaryVersion: "6.8.0-52.52", SourcePackage: "linux-meta", SourceVersion: "6.8.0-52.52"},
@@ -293,11 +297,15 @@ func TestBetaRunningSignedImageWithoutUserspaceIsAssessed(t *testing.T) {
 // decision F7, docs/scoring.md §Running kernel is the only scored kernel image),
 // so the fallback must produce no scored finding and no duplicate rows, be
 // listed informationally, and leave the running image's findings unchanged.
+// The sibling generic flavor shares the running image's source version but is a
+// different installed binary, so it too is listed informationally (only the
+// running binary is the scored running image).
 // CVE IDs are SYNTHETIC; versions are public archive values.
 func TestBetaNonRunningKernelImagesAreNotScored(t *testing.T) {
 	pkgs := []dpkg.ResolvedPackage{
-		// The running kernel image (generic-64k) and the generic flavor of the
-		// same ABI/source version — one scored running image, not two.
+		// The running kernel image (generic-64k) and the generic sibling flavor of
+		// the same ABI/source version — only the running binary is scored; the
+		// sibling is listed informationally.
 		{BinaryPackage: "linux-image-6.8.0-151-generic-64k", BinaryVersion: "6.8.0-151.151", SourcePackage: "linux-signed", SourceVersion: "6.8.0-151.151"},
 		{BinaryPackage: "linux-image-6.8.0-151-generic", BinaryVersion: "6.8.0-151.151", SourcePackage: "linux-signed", SourceVersion: "6.8.0-151.151"},
 		// The fallback image still installed: a different ABI, not the running one.
@@ -353,14 +361,19 @@ func TestBetaNonRunningKernelImagesAreNotScored(t *testing.T) {
 		}
 	}
 
-	// 3. The fallback image is listed informationally; the generic flavor of the
-	//    running ABI is part of the running image, not a separate entry.
+	// 3. The fallback image is listed informationally; so is the generic sibling
+	//    flavor built from the running image's own source version — only the
+	//    running binary (generic-64k) is the scored running image. The running
+	//    binary itself must never appear in the informational list.
 	if !hasNonRunningImage(r, "linux-image-6.8.0-147-generic", "6.8.0-147.147") {
 		t.Errorf("the fallback image must be listed informationally: %+v", r.NonRunningKernelImages)
 	}
+	if !hasNonRunningImage(r, "linux-image-6.8.0-151-generic", "6.8.0-151.151") {
+		t.Errorf("the sibling generic flavor at the running source version must be listed informationally: %+v", r.NonRunningKernelImages)
+	}
 	for _, img := range r.NonRunningKernelImages {
-		if img.SourceVersion == "6.8.0-151.151" {
-			t.Errorf("the running ABI's images must not be listed as non-running: %+v", img)
+		if img.BinaryPackage == "linux-image-6.8.0-151-generic-64k" {
+			t.Errorf("the running binary must not be listed as a non-running image: %+v", img)
 		}
 	}
 
@@ -374,6 +387,153 @@ func TestBetaNonRunningKernelImagesAreNotScored(t *testing.T) {
 	fixAvail := findingFor(t, r, "CVE-SYNTHETIC-7101", "linux-signed", "6.8.0-151.151")
 	if fixAvail.Exposure != VulnerableFixAvailable {
 		t.Errorf("running fix-available CVE exposure = %q, want VULNERABLE_FIX_AVAILABLE", fixAvail.Exposure)
+	}
+}
+
+// Focused regression for the review follow-up to PR #39: an installed non-running
+// kernel flavor that shares the running image's source version — here
+// linux-image-6.8.0-151-generic installed next to the running
+// linux-image-6.8.0-151-generic-64k, both from linux-signed 6.8.0-151.151 — must
+// be listed informationally, not treated as the running image and omitted. The
+// running image is identified by its binary package, so the sibling is separated
+// from it even though the (source, version) pair is identical. The running
+// image's own assessment must be byte-for-byte unchanged by the sibling's
+// presence, and the sibling must never be scored. CVE IDs are SYNTHETIC.
+func TestBetaSiblingFlavorAtRunningVersionIsInformational(t *testing.T) {
+	running := dpkg.ResolvedPackage{BinaryPackage: "linux-image-6.8.0-151-generic-64k", BinaryVersion: "6.8.0-151.151", SourcePackage: "linux-signed", SourceVersion: "6.8.0-151.151"}
+	sibling := dpkg.ResolvedPackage{BinaryPackage: "linux-image-6.8.0-151-generic", BinaryVersion: "6.8.0-151.151", SourcePackage: "linux-signed", SourceVersion: "6.8.0-151.151"}
+	userspace := dpkg.ResolvedPackage{BinaryPackage: "linux-headers-6.8.0-151-generic-64k", BinaryVersion: "6.8.0-151.151", SourcePackage: "linux", SourceVersion: "6.8.0-151.151"}
+
+	feeds := func() FeedSet {
+		osv, oval := primaryUp()
+		return FeedSet{OSV: osv, OVAL: oval, Advisories: map[string][]Advisory{
+			"linux-signed": {
+				{CVE: "CVE-SYNTHETIC-7300", SourcePackage: "linux-signed", Status: "needed", Source: "oval", Priority: "high"},
+			},
+		}}
+	}
+	mkInv := func(pkgs ...dpkg.ResolvedPackage) inventory.Inventory {
+		return inventory.Inventory{
+			Arch:     "amd64",
+			Release:  system.OSRelease{VersionCodename: "noble"},
+			Packages: pkgs,
+			Kernel:   dpkg.ResolveKernel("6.8.0-151-generic-64k", pkgs),
+		}
+	}
+
+	// Baseline: the running image alone, without the sibling installed.
+	baseline := Correlate(mkInv(running, userspace), feeds())
+	// With the sibling flavor installed at the same source version.
+	withSibling := Correlate(mkInv(running, sibling, userspace), feeds())
+
+	// The sibling is listed informationally at its own binary name/version.
+	if !hasNonRunningImage(withSibling, "linux-image-6.8.0-151-generic", "6.8.0-151.151") {
+		t.Errorf("sibling flavor must be listed informationally: %+v", withSibling.NonRunningKernelImages)
+	}
+	// The running binary is never listed as non-running.
+	for _, img := range withSibling.NonRunningKernelImages {
+		if img.BinaryPackage == "linux-image-6.8.0-151-generic-64k" {
+			t.Errorf("the running binary must not be listed as a non-running image: %+v", img)
+		}
+	}
+	// Baseline has no informational images at all; the sibling is the only addition.
+	if len(baseline.NonRunningKernelImages) != 0 {
+		t.Errorf("baseline (running image only) must list no non-running images: %+v", baseline.NonRunningKernelImages)
+	}
+	if len(withSibling.NonRunningKernelImages) != 1 {
+		t.Errorf("exactly one informational image expected (the sibling), got %+v", withSibling.NonRunningKernelImages)
+	}
+
+	// The sibling is never scored: no finding is produced at the sibling binary,
+	// and no CVE is duplicated across the two same-version images.
+	counts := map[string]int{}
+	for _, f := range withSibling.Findings {
+		counts[f.CVE]++
+	}
+	if counts["CVE-SYNTHETIC-7300"] != 1 {
+		t.Errorf("CVE-SYNTHETIC-7300 must produce exactly one (running-image) row, got %d: %+v", counts["CVE-SYNTHETIC-7300"], withSibling.Findings)
+	}
+
+	// The running image's assessment is unchanged by the sibling's presence.
+	if len(baseline.Findings) != len(withSibling.Findings) {
+		t.Fatalf("sibling changed the running image's finding count: baseline %+v vs %+v", baseline.Findings, withSibling.Findings)
+	}
+	for i := range baseline.Findings {
+		b, w := baseline.Findings[i], withSibling.Findings[i]
+		if b.CVE != w.CVE || b.SourcePackage != w.SourcePackage || b.InstalledVersion != w.InstalledVersion || b.Exposure != w.Exposure {
+			t.Errorf("running finding %d changed with the sibling installed: %+v vs %+v", i, b, w)
+		}
+	}
+}
+
+// Regression for the review follow-up: an advisory keyed specifically to a
+// sibling (non-running) kernel image binary must not become a running-kernel
+// finding. The running image is linux-image-6.8.0-151-generic-64k and a generic
+// sibling of the same source version is installed; both share the running
+// source (source-keyed advisories legitimately apply to the running kernel), so
+// the package loop collects binary-keyed advisories for every image binary in
+// the group. An advisory keyed to the sibling binary (not the source, not the
+// running binary) must be dropped — it neither produces a finding nor changes
+// the score (identical finding set) — while an advisory keyed to the running
+// binary still produces its finding. Since the score is a pure function of the
+// findings, an unchanged finding set is an unchanged score. CVE IDs are
+// SYNTHETIC.
+func TestSiblingBinaryKeyedAdvisoryIsNotScored(t *testing.T) {
+	running := dpkg.ResolvedPackage{BinaryPackage: "linux-image-6.8.0-151-generic-64k", BinaryVersion: "6.8.0-151.151", SourcePackage: "linux-signed", SourceVersion: "6.8.0-151.151"}
+	sibling := dpkg.ResolvedPackage{BinaryPackage: "linux-image-6.8.0-151-generic", BinaryVersion: "6.8.0-151.151", SourcePackage: "linux-signed", SourceVersion: "6.8.0-151.151"}
+	userspace := dpkg.ResolvedPackage{BinaryPackage: "linux-headers-6.8.0-151-generic-64k", BinaryVersion: "6.8.0-151.151", SourcePackage: "linux", SourceVersion: "6.8.0-151.151"}
+	pkgs := []dpkg.ResolvedPackage{running, sibling, userspace}
+	inv := inventory.Inventory{
+		Arch:     "amd64",
+		Release:  system.OSRelease{VersionCodename: "noble"},
+		Packages: pkgs,
+		Kernel:   dpkg.ResolveKernel("6.8.0-151-generic-64k", pkgs),
+	}
+
+	// A source-keyed advisory that legitimately applies to the running kernel is
+	// the baseline the binary-keyed advisories must be measured against.
+	feeds := func(extra map[string][]Advisory) FeedSet {
+		osv, oval := primaryUp()
+		adv := map[string][]Advisory{
+			"linux-signed": {{CVE: "CVE-SYNTHETIC-7400", SourcePackage: "linux-signed", Status: "needed", Source: "oval", Priority: "high"}},
+		}
+		for k, v := range extra {
+			adv[k] = append(adv[k], v...)
+		}
+		return FeedSet{OSV: osv, OVAL: oval, Advisories: adv}
+	}
+
+	baseline := Correlate(inv, feeds(nil))
+
+	// An advisory keyed to the sibling (non-running) image binary: it must not
+	// produce a finding, and must leave the finding set (and thus the score)
+	// byte-for-byte unchanged.
+	siblingKeyed := Correlate(inv, feeds(map[string][]Advisory{
+		"linux-image-6.8.0-151-generic": {{CVE: "CVE-SYNTHETIC-7401", BinaryPackage: "linux-image-6.8.0-151-generic", Status: "needed", Source: "oval", Priority: "critical"}},
+	}))
+	for _, f := range siblingKeyed.Findings {
+		if f.CVE == "CVE-SYNTHETIC-7401" {
+			t.Errorf("sibling-binary-keyed advisory must not produce a running-kernel finding: %+v", f)
+		}
+	}
+	if len(baseline.Findings) != len(siblingKeyed.Findings) {
+		t.Fatalf("sibling-binary-keyed advisory changed the finding count: baseline %+v vs %+v", baseline.Findings, siblingKeyed.Findings)
+	}
+	for i := range baseline.Findings {
+		b, s := baseline.Findings[i], siblingKeyed.Findings[i]
+		if b.CVE != s.CVE || b.SourcePackage != s.SourcePackage || b.InstalledVersion != s.InstalledVersion || b.Exposure != s.Exposure {
+			t.Errorf("finding %d changed with the sibling-keyed advisory: %+v vs %+v", i, b, s)
+		}
+	}
+
+	// An advisory keyed to the running image binary still produces its finding,
+	// assessed at the running kernel's own (source, version).
+	runningKeyed := Correlate(inv, feeds(map[string][]Advisory{
+		"linux-image-6.8.0-151-generic-64k": {{CVE: "CVE-SYNTHETIC-7402", BinaryPackage: "linux-image-6.8.0-151-generic-64k", Status: "needed", Source: "oval", Priority: "high"}},
+	}))
+	f := findingFor(t, runningKeyed, "CVE-SYNTHETIC-7402", "linux-signed", "6.8.0-151.151")
+	if f.Exposure != VulnerableNoFix {
+		t.Errorf("running-binary-keyed advisory exposure = %q, want VULNERABLE_NO_FIX", f.Exposure)
 	}
 }
 
