@@ -193,7 +193,8 @@ same-version sibling — is listed as information only
 the share card.
 
 This remains fail-closed: if the running kernel cannot be resolved to a scorable
-image (unknown uname/ABI), it still emits its single `UNKNOWN` finding
+image (missing ABI, or a running binary that does not match an installed image
+at the resolved source package and version), it still emits its single `UNKNOWN` finding
 (§Uncertainty never means clean) so its risk stays visible — HFAI never silently
 scores nothing — while the other installed images stay informational rather than
 being scored against a guess.

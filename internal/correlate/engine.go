@@ -56,22 +56,35 @@ func Correlate(inv inventory.Inventory, feeds FeedSet) Result {
 
 	kernelSrc := inv.Kernel.ResolvedSourcePackage
 	kernelVer := inv.Kernel.ResolvedSourceVersion
-	kernelKnown := kernelSrc != "" && kernelVer != ""
+	// The running kernel is treated as positively resolved only when its source
+	// package/version are known AND inv.Kernel.RunningBinaryPackage names an
+	// installed kernel image binary at that source version
+	// (runningKernelImageInstalled). dpkg.ResolveKernel sets all three from the
+	// same installed linux-image package, so a consistent inventory always
+	// satisfies this; an inconsistent one (running binary unset, or naming a
+	// package that is not an installed image at the resolved source version)
+	// fails closed below — the running kernel gets its single UNKNOWN finding
+	// (kernelFindings) and every installed image is listed informationally,
+	// exactly as when the source itself is unresolved. This keeps the running
+	// binary's identity a hard requirement, so a sibling flavor at the same
+	// source version can never be silently scored as the running image.
+	runningABI, abiOK := runningKernelABI(inv)
+	kernelKnown := abiOK && runningKernelImageInstalled(inv)
 
 	// The running kernel's variant and ABI, used to tell its own installed
 	// image (handled by the running-kernel component) apart from any other
 	// installed image (handled by the image-driven pass below).
 	runningVariant := kernelVariant(kernelSrc)
-	runningABI, _ := runningKernelABI(inv)
 
 	// The running kernel's own binary package (":arch" stripped to match the
-	// names kernelImageBinaries returns). Only this binary is the running
-	// image; every other installed image binary — including a sibling flavor
-	// built from the same source version (e.g. linux-image-...-generic next to
-	// a running linux-image-...-generic-64k) — is listed informationally, not
-	// scored. It is "" when the running binary could not be resolved, in which
-	// case we fail closed below and list none of the running image's binaries
-	// rather than risk labelling the running binary itself as non-running.
+	// names kernelImageBinaries returns). Only this binary is the running image;
+	// every other installed image binary — including a sibling flavor built from
+	// the same source version (e.g. linux-image-...-generic next to a running
+	// linux-image-...-generic-64k) — is listed informationally, not scored.
+	// kernelKnown already requires this binary to be set and to name an installed
+	// image at the resolved (source, version), so whenever a running-kernel group
+	// is formed below runningBinary is non-empty and identifies the running
+	// image.
 	runningBinary, _, _ := strings.Cut(inv.Kernel.RunningBinaryPackage, ":")
 
 	// Candidates for the running kernel's own (source, version) are kept raw
@@ -97,16 +110,16 @@ func Correlate(inv inventory.Inventory, feeds FeedSet) Result {
 		// to that sibling binary must not become a running-kernel finding — it is
 		// listed informationally only (docs/scoring.md §Running kernel is the only
 		// scored kernel image). Non-image companions (headers/tools/modules) and
-		// the running binary itself keep today's behaviour. When the running
-		// binary is unresolved (runningBinary == "") we cannot tell the siblings
-		// apart, so we fail closed and keep collecting every binary-keyed advisory
-		// that could apply to the running kernel.
+		// the running binary itself keep today's behaviour. A running-kernel group
+		// forms only when kernelKnown, which already requires runningBinary to be
+		// set and to name an installed image at this source version, so the
+		// sibling filter below never has to guard against an unresolved binary.
 		runningKernelGroup := kernelKnown && sv.pkg == kernelSrc && sv.ver == kernelVer
 		for _, p := range inv.Packages {
 			if p.SourcePackage != sv.pkg || p.SourceVersion != sv.ver {
 				continue
 			}
-			if runningKernelGroup && runningBinary != "" && isKernelImageBinary(p.BinaryPackage) {
+			if runningKernelGroup && isKernelImageBinary(p.BinaryPackage) {
 				if name, _, _ := strings.Cut(p.BinaryPackage, ":"); name != runningBinary {
 					continue // sibling (non-running) image binary: never scored
 				}
@@ -222,19 +235,18 @@ func Correlate(inv inventory.Inventory, feeds FeedSet) Result {
 			// running binary is the running image (scored on the running-kernel
 			// path); any sibling flavor at this same source version is another
 			// installed image, so it is listed informationally — never scored, no
-			// finding, never a duplicate. When the running binary is unresolved we
-			// cannot tell the siblings from it, so we list none (fail closed).
-			if runningBinary != "" {
-				for _, bin := range kernelImageBinaries(img, inv) {
-					if bin == runningBinary {
-						continue
-					}
-					res.NonRunningKernelImages = append(res.NonRunningKernelImages, NonRunningKernelImage{
-						BinaryPackage: bin,
-						SourcePackage: img.source,
-						SourceVersion: img.version,
-					})
+			// finding, never a duplicate. kernelKnown guarantees runningBinary is
+			// set and names the running image here, so it is skipped and only the
+			// siblings are listed.
+			for _, bin := range kernelImageBinaries(img, inv) {
+				if bin == runningBinary {
+					continue
 				}
+				res.NonRunningKernelImages = append(res.NonRunningKernelImages, NonRunningKernelImage{
+					BinaryPackage: bin,
+					SourcePackage: img.source,
+					SourceVersion: img.version,
+				})
 			}
 			advisories := advisoriesForKernelImage(img, inv, feeds)
 			if len(advisories) == 0 {
