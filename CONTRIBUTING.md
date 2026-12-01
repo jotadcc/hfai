@@ -44,7 +44,8 @@ sh scripts/test-install.sh   # offline installer tests; no real network
 
 Run the Go commands before opening a pull request; if you touch
 `install.sh` or `scripts/test-install.sh`, also run the installer tests.
-CI is expected to run the same Go commands. `scripts/test-install.sh`
+The committed `.github/workflows/ci.yml` runs build, vet, test, and
+race tests, plus shellcheck and `scripts/test-install.sh`. The installer test
 starts a local `python3 -m http.server` with a fake GitHub Releases
 layout and, when `shellcheck` is on `PATH`, also lints the scripts.
 
