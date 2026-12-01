@@ -246,6 +246,7 @@ func TestScanUpdateShareFlagsAreUsageErrors(t *testing.T) {
 		{"clean", "--json"},
 		{"scan", "--all"},
 		{"scan", "--yes"},
+		{"scan", "--no-nvd", "--update"},
 	} {
 		var out, stderr bytes.Buffer
 		if code := run(args, &out, &stderr); code != 1 {

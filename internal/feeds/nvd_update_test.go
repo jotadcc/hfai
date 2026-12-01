@@ -1,9 +1,12 @@
 package feeds
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -296,5 +299,141 @@ func TestUpdateNVDFallbackKeepsPreviousCache(t *testing.T) {
 	c.EnrichNVD(ctx, &res)
 	if res.Findings[0].CVSSBaseScore == nil || *res.Findings[0].CVSSBaseScore != 7.5 {
 		t.Fatalf("fallback lost the previous data: %+v", res.Findings[0])
+	}
+}
+
+func TestUpdateNVDPartialRefreshKeepsStateAndOverlay(t *testing.T) {
+	s := newNVDServer(t, map[string]string{
+		"nvdcve-2.0-2024": yearDoc("2024", "CVE-2024-0001", 5),
+		"nvdcve-2.0-2025": yearDoc("2025", "CVE-2025-0001", 5),
+	})
+	c := s.client(t)
+	ctx := context.Background()
+	for _, y := range []string{"2024", "2025"} {
+		if _, _, err := c.FetchNVDYearForUpdate(ctx, y, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Date(2025, 6, 10, 0, 0, 0, 0, time.UTC)
+	oldStamp := now.Add(-9 * 24 * time.Hour).Format(time.RFC3339)
+	if err := c.saveNVDState(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: oldStamp, Years: []string{"2024", "2025"}}); err != nil {
+		t.Fatal(err)
+	}
+	updated := NVDSeverity{Score: 9.0, Version: "3.1", Type: "Primary"}
+	if err := c.writeNVDOverlay(map[string]*NVDSeverity{"CVE-2025-0001": &updated}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2025 cannot be confirmed: changed descriptor, body does not match, so the
+	// download fails and last-known-good remains. The refresh is incomplete.
+	oldBody, _ := gzipFeed(yearDoc("2025", "CVE-2025-0001", 5))
+	_, newMeta := gzipFeed(yearDoc("2025", "CVE-2025-0001", 9))
+	s.mu.Lock()
+	s.feeds["nvdcve-2.0-2025"] = nvdServerFeed{body: oldBody, meta: newMeta}
+	s.mu.Unlock()
+
+	summary, err := c.UpdateNVD(ctx, NVDUpdateOptions{Now: now})
+	if err != nil {
+		t.Fatalf("usable base should be kept: %v", err)
+	}
+	if len(summary.YearsFailed) == 0 {
+		t.Fatalf("expected a failed year: %+v", summary)
+	}
+	st, err := c.loadNVDState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.LastUpdate != oldStamp {
+		t.Fatalf("incomplete refresh advanced LastUpdate: %+v", st)
+	}
+	overlay, err := c.loadNVDOverlay()
+	if err != nil || overlay["CVE-2025-0001"] == nil || overlay["CVE-2025-0001"].Score != 9.0 {
+		t.Fatalf("overlay was cleared: %+v %v", overlay, err)
+	}
+}
+
+func TestUpdateNVDWithdrawnScoreRemoved(t *testing.T) {
+	s := newNVDServer(t, map[string]string{
+		"nvdcve-2.0-2025":     yearDoc("2025", "CVE-2025-0001", 7.5),
+		"nvdcve-2.0-modified": `{"vulnerabilities":[{"cve":{"id":"CVE-2025-0001","vulnStatus":"Analyzed","metrics":{}}}]}`,
+		"nvdcve-2.0-recent":   `{"vulnerabilities":[]}`,
+	})
+	c := s.client(t)
+	ctx := context.Background()
+	if _, _, err := c.FetchNVDYearForUpdate(ctx, "2025", nil); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2025, 6, 10, 0, 0, 0, 0, time.UTC)
+	if err := c.saveNVDState(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: now.Add(-24 * time.Hour).Format(time.RFC3339), Years: []string{"2025"}, ModifiedHash: "stale"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.UpdateNVD(ctx, NVDUpdateOptions{Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	res := correlate.Result{Findings: []correlate.Finding{{CVE: "CVE-2025-0001", Exposure: correlate.VulnerableNoFix}}}
+	c.EnrichNVD(ctx, &res)
+	if res.Findings[0].CVSSBaseScore != nil {
+		t.Fatalf("withdrawn score still applied: %+v", res.Findings[0])
+	}
+}
+
+func TestNVDLocalBaseStatusIgnoresJunkFiles(t *testing.T) {
+	cch, err := cache.New(cache.Config{Root: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := NewClient(cch)
+	dir := filepath.Join(cch.Root(), "nvd")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "nvdcve-2.0-2024.json.gz"), []byte("junk"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	exists, _ := c.NVDLocalBaseStatus(time.Now())
+	if exists {
+		t.Fatal("a junk yearly filename must not count as a usable NVD database")
+	}
+}
+
+func TestUpdateNVDIncrementalDownloadsNewYearWithEstimate(t *testing.T) {
+	s := newNVDServer(t, map[string]string{
+		"nvdcve-2.0-2025":     yearDoc("2025", "CVE-2025-0001", 5),
+		"nvdcve-2.0-2026":     yearDoc("2026", "CVE-2026-0001", 6),
+		"nvdcve-2.0-modified": `{"vulnerabilities":[{"cve":{"id":"CVE-2026-0001","metrics":{"cvssMetricV31":[{"type":"Primary","cvssData":{"baseScore":6.0}}]}}}]}`,
+		"nvdcve-2.0-recent":   `{"vulnerabilities":[]}`,
+	})
+	c := s.client(t)
+	ctx := context.Background()
+	if _, _, err := c.FetchNVDYearForUpdate(ctx, "2025", nil); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2025, 6, 10, 0, 0, 0, 0, time.UTC)
+	if err := c.saveNVDState(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: now.Add(-24 * time.Hour).Format(time.RFC3339), Years: []string{"2025"}, ModifiedHash: "stale"}); err != nil {
+		t.Fatal(err)
+	}
+	gz25 := s.hit("/nvdcve-2.0-2025.json.gz")
+	var buf bytes.Buffer
+	summary, err := c.UpdateNVD(ctx, NVDUpdateOptions{Now: now, Out: &buf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.hit("/nvdcve-2.0-2025.json.gz") != gz25 {
+		t.Fatalf("2025 re-downloaded during incremental update")
+	}
+	if s.hit("/nvdcve-2.0-2026.json.gz") != 1 {
+		t.Fatalf("new year 2026 was not downloaded: %v", s.hits)
+	}
+	if len(summary.YearsUpdated) == 0 {
+		t.Fatalf("expected 2026 to be reported as updated: %+v", summary)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "2026") || !strings.Contains(out, "about") {
+		t.Fatalf("missing size estimate/progress for the new year: %q", out)
+	}
+	res := correlate.Result{Findings: []correlate.Finding{{CVE: "CVE-2026-0001", Exposure: correlate.VulnerableNoFix}}}
+	c.EnrichNVD(ctx, &res)
+	if res.Findings[0].CVSSBaseScore == nil || *res.Findings[0].CVSSBaseScore != 6.0 {
+		t.Fatalf("new year CVE not enriched: %+v", res.Findings[0])
 	}
 }

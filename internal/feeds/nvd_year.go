@@ -195,7 +195,9 @@ func (c *Client) hasNVDYearBlob(year string) bool {
 	return err == nil
 }
 
-// presentNVDYears lists the yearly feeds present in the local cache, sorted.
+// presentNVDYears lists the yearly feeds that have a checksum-validated local
+// blob (primary or last-known-good), sorted. A mere matching filename is not
+// enough: a junk or truncated file must not be treated as a usable database.
 func (c *Client) presentNVDYears() []string {
 	dir := filepath.Join(c.cache.Root(), "nvd")
 	entries, err := os.ReadDir(dir)
@@ -208,7 +210,7 @@ func (c *Client) presentNVDYears() []string {
 			continue
 		}
 		y, ok := nvdYearFromBlobName(e.Name())
-		if ok {
+		if ok && c.hasNVDYearBlob(y) {
 			years = append(years, y)
 		}
 	}

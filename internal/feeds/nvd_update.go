@@ -130,12 +130,10 @@ func (c *Client) fullNVD(ctx context.Context, out io.Writer, now time.Time, cach
 	for _, y := range years {
 		m, ok := c.fetchNVDMeta(ctx, "nvdcve-2.0-"+y)
 		if !ok {
-			// No usable descriptor: keep an existing year as unchanged, else fail it.
-			if c.hasNVDYearBlob(y) {
-				summary.YearsUnchanged = append(summary.YearsUnchanged, y)
-			} else {
-				summary.YearsFailed = append(summary.YearsFailed, y)
-			}
+			// A missing descriptor is not confirmation that the year is current,
+			// even when a previous blob is still usable. Count it as failed so we
+			// do not stamp LastUpdate or drop the overlay over an incomplete refresh.
+			summary.YearsFailed = append(summary.YearsFailed, y)
 			continue
 		}
 		metas[y] = m
@@ -151,8 +149,10 @@ func (c *Client) fullNVD(ctx context.Context, out io.Writer, now time.Time, cach
 	fmt.Fprintf(out, "NVD database: %d of %d yearly feeds to download (about %s) into %s\n", len(toDownload), len(years), humanBytes(summary.EstimatedBytes), cachePath)
 	for i, y := range toDownload {
 		fmt.Fprintf(out, "  [%d/%d] %s (%s) ... ", i+1, len(toDownload), y, humanBytes(metas[y].gzSize))
-		_, fr, err := c.FetchNVDYearForUpdate(ctx, y, nil)
-		if err != nil && !fr.Available {
+		_, _, err := c.FetchNVDYearForUpdate(ctx, y, nil)
+		if err != nil {
+			// Last-known-good (err != nil but a blob remains) is not a successful
+			// refresh: the year must be retried, and the overlay must be kept.
 			summary.YearsFailed = append(summary.YearsFailed, y)
 			fmt.Fprintf(out, "failed: %v\n", err)
 			continue
@@ -166,10 +166,16 @@ func (c *Client) fullNVD(ctx context.Context, out io.Writer, now time.Time, cach
 	if len(present) == 0 {
 		return summary, fmt.Errorf("feeds: NVD update left no usable database")
 	}
-	// A full refresh re-sources every changed year from the yearly feeds, so any
-	// accumulated modified/recent overlay is superseded and must be cleared.
-	_ = c.clearNVDOverlay()
-	_ = c.saveNVDState(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: now.UTC().Format(time.RFC3339), Years: present})
+	if len(summary.YearsFailed) == 0 {
+		// Only a complete refresh — every discovered year confirmed via a fresh
+		// .meta, and every download stored a newly validated blob — may drop the
+		// overlay and advance LastUpdate. A partial run keeps both so the next
+		// update retries the failed years instead of sitting in the 8-day window.
+		_ = c.clearNVDOverlay()
+		_ = c.saveNVDState(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: now.UTC().Format(time.RFC3339), Years: present})
+	} else {
+		fmt.Fprintf(out, "  warning: refresh incomplete; keeping the previous update timestamp and incremental overlay\n")
+	}
 	c.printNVDSummary(out, summary)
 	return summary, nil
 }
@@ -215,13 +221,37 @@ func (c *Client) incrementalNVD(ctx context.Context, out io.Writer, now time.Tim
 	}
 
 	// Download any year a modified/recent record belongs to that is not cached
-	// yet, so its full index exists before the overlay layers on top.
+	// yet, so its full index exists before the overlay layers on top. Print the
+	// estimated size (sum of .meta gzSize) and per-file progress first.
+	var missingYears []string
+	missingMeta := map[string]nvdMeta{}
+	var missingEst int64
 	for y := range nvdRecordYears(ups, rej) {
 		if c.hasNVDYearBlob(y) || !c.yearInUpdateRange(y, now) {
 			continue
 		}
-		if _, fr, e := c.FetchNVDYearForUpdate(ctx, y, nil); e == nil || fr.Available {
+		m, ok := c.fetchNVDMeta(ctx, "nvdcve-2.0-"+y)
+		if !ok {
+			continue
+		}
+		missingYears = append(missingYears, y)
+		missingMeta[y] = m
+		missingEst += m.gzSize
+	}
+	sort.Strings(missingYears)
+	if len(missingYears) > 0 {
+		fmt.Fprintf(out, "  downloading %d new yearly feed(s) (about %s)\n", len(missingYears), humanBytes(missingEst))
+		summary.EstimatedBytes += missingEst
+		for i, y := range missingYears {
+			fmt.Fprintf(out, "  [%d/%d] %s (%s) ... ", i+1, len(missingYears), y, humanBytes(missingMeta[y].gzSize))
+			_, _, e := c.FetchNVDYearForUpdate(ctx, y, nil)
+			if e != nil {
+				fmt.Fprintf(out, "failed: %v\n", e)
+				continue
+			}
 			summary.YearsUpdated = append(summary.YearsUpdated, y)
+			summary.BytesDownloaded += missingMeta[y].gzSize
+			fmt.Fprintln(out, "done")
 		}
 	}
 
@@ -329,13 +359,14 @@ func parseNVDModified(b []byte, m *nvdMeta) (map[string]NVDSeverity, []string, e
 	ups := map[string]NVDSeverity{}
 	var rej []string
 	err = parseNVDRecords(count, func(id, status string, score NVDSeverity, hasScore bool) error {
-		if status == "Rejected" {
+		if status == "Rejected" || !hasScore {
+			// Rejected CVEs and records that no longer carry a usable CVSS must
+			// drop any previously cached score; leaving the old value in place
+			// would report severity NVD has withdrawn.
 			rej = append(rej, id)
 			return nil
 		}
-		if hasScore {
-			ups[id] = score
-		}
+		ups[id] = score
 		return nil
 	})
 	if err != nil {
