@@ -72,6 +72,45 @@ Use the `arm64` package on ARM machines. `apt` resolves the package's
 declared dependencies; `hfai` itself does not require anything beyond what
 a minimal Ubuntu 24.04 install already provides.
 
+## Install script
+
+`install.sh` at the repository root is the official one-line installer:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/jotadcc/hfai/main/install.sh | sh
+```
+
+It only works once a GitHub Release has been published with the artifacts
+listed above (and once the repository is public, so the raw script URL
+and the release assets are reachable). It does not change how those
+artifacts are built.
+
+The script's contract with a release is:
+
+- Linux only, `amd64` or `arm64`.
+- Version: the latest published release, or `HFAI_VERSION=vX.Y.Z`.
+- Download `hfai_<version>_linux_<arch>.tar.gz` and `sha256sum.txt` from
+  `https://github.com/jotadcc/hfai/releases/download/vX.Y.Z/`. The tag
+  includes the `v`; the version in the tarball name does not, matching
+  GoReleaser's `archives.name_template` and `checksum.name_template` in
+  `.goreleaser.yaml`.
+- Verify the tarball's SHA-256 against the line for that file in
+  `sha256sum.txt`. A mismatch aborts the install.
+- Install the `hfai` binary from the archive root to `/usr/local/bin` when
+  that directory is writable, otherwise `~/.local/bin`, or
+  `HFAI_INSTALL_DIR` if set. The script never invokes `sudo`.
+- After a successful install, suggest running `hfai update` and then
+  `hfai`.
+
+Do not rename those artifacts or the checksum file without updating
+`install.sh`, this document, and the README together. The `.deb`
+packages stay available for `apt` installs; `install.sh` does not use
+them.
+
+Offline checks for the script live in `scripts/test-install.sh`. They
+stand up a local `python3 -m http.server` with the same path layout and
+do not use the real network.
+
 ## Owner-only steps
 
 These steps are not available to a contributor working from a branch; they

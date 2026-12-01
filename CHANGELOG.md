@@ -81,6 +81,15 @@ v0.1.0:
 
 ### Documentation
 
+- Added `install.sh`, an official Linux amd64/arm64 installer that
+  downloads `hfai_<version>_linux_<arch>.tar.gz` and `sha256sum.txt`
+  from a GitHub Release, verifies the SHA-256 checksum, and installs
+  the binary to `/usr/local/bin` or `~/.local/bin`. The README documents
+  the one-line installer, the manual tarball path (download, verify,
+  install), and the install → `hfai update` → scan flow. The script
+  only works once a public v0.1.0 release exists; until then, build
+  from source. Offline tests live in `scripts/test-install.sh`. Artifact
+  names follow the existing GoReleaser contract in `docs/release.md`.
 - Rewrote `README.md` to describe the CLI as it actually behaves on
   `main` (install, usage, scoring summary, data sources and their current
   gaps, `--tracker-cross-check`, share-card privacy, exit codes,
