@@ -60,21 +60,12 @@ type overlayDelta struct {
 func (c *Client) nvdCachePath() string { return filepath.Join(c.cache.Root(), "nvd") }
 func (c *Client) nvdPublishedDir() (string, bool) {
 	r := c.nvdCachePath()
-	p := filepath.Join(r, "current")
-	st, e := os.Lstat(p)
-	if e != nil || !st.Mode().IsRegular() {
-		return r, false
-	}
-	b, e := os.ReadFile(p)
-	if e != nil {
-		return r, false
-	}
-	n := strings.TrimSpace(string(b))
-	if filepath.Base(n) != n || !strings.HasPrefix(n, "gen-") {
+	n := readPointer(r, nvdCurrentName)
+	if n == "" {
 		return r, false
 	}
 	d := filepath.Join(r, n)
-	st, e = os.Stat(d)
+	st, e := os.Stat(d)
 	if e != nil || !st.IsDir() {
 		return r, false
 	}
@@ -82,8 +73,11 @@ func (c *Client) nvdPublishedDir() (string, bool) {
 }
 func (c *Client) loadNVDState() (*NVDUpdateState, error) {
 	d, gen := c.nvdPublishedDir()
+	return loadNVDStateAt(d, gen)
+}
+func loadNVDStateAt(d string, generation bool) (*NVDUpdateState, error) {
 	n := nvdStateName
-	if !gen {
+	if !generation {
 		n = "update-state.json"
 	}
 	f, e := os.Open(filepath.Join(d, n))
@@ -383,6 +377,12 @@ func (c *Client) publishNVD(ctx context.Context, out io.Writer, now time.Time, b
 	if e := os.Rename(stage, filepath.Join(root, gen)); e != nil {
 		return s, e
 	}
+	old := readPointer(root, nvdCurrentName)
+	if old != "" && old != gen {
+		if e := writePointer(root, nvdPreviousName, old); e != nil {
+			return s, e
+		}
+	}
 	if e := writeCurrent(root, gen); e != nil {
 		return s, e
 	}
@@ -522,39 +522,23 @@ func syncTree(p string) error {
 	return syncDir(p)
 }
 func writeCurrent(root, n string) error {
-	p := filepath.Join(root, ".current-"+strconv.Itoa(os.Getpid()))
-	f, e := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-	if e != nil {
-		return e
-	}
-	_, e = f.WriteString(n + "\n")
-	if e == nil {
-		e = f.Sync()
-	}
-	f.Close()
-	if e != nil {
-		return e
-	}
-	if e = os.Rename(p, filepath.Join(root, "current")); e != nil {
-		return e
-	}
-	return syncDir(root)
+	return writePointer(root, nvdCurrentName, n)
 }
 func (c *Client) gcNVD(legacy bool) {
-	r := c.nvdCachePath()
-	_, g := c.nvdPublishedDir()
-	keep := ""
-	if g {
-		b, _ := os.ReadFile(filepath.Join(r, "current"))
-		keep = strings.TrimSpace(string(b))
+	f, ok := c.tryLockNVDExclusive()
+	if !ok {
+		return
 	}
+	defer func() { _ = UnlockNVD(f); _ = f.Close() }()
+	r := c.nvdCachePath()
+	keep := c.nvdKeepGens()
 	es, _ := os.ReadDir(r)
 	for _, x := range es {
 		n := x.Name()
-		if x.IsDir() && (strings.HasPrefix(n, "staging-") || (strings.HasPrefix(n, "gen-") && n != keep)) {
+		if x.IsDir() && (strings.HasPrefix(n, "staging-") || (strings.HasPrefix(n, "gen-") && !keep[n])) {
 			_ = os.RemoveAll(filepath.Join(r, n))
 		}
-		if legacy && !x.IsDir() && n != "current" && (strings.HasPrefix(n, "nvdcve-2.0-") || n == "update-state.json" || n == nvdOverlayName) {
+		if legacy && !x.IsDir() && n != nvdCurrentName && n != nvdPreviousName && n != nvdLockName && (strings.HasPrefix(n, "nvdcve-2.0-") || n == "update-state.json" || n == nvdOverlayName) {
 			_ = os.Remove(filepath.Join(r, n))
 		}
 	}
@@ -759,6 +743,9 @@ func (c *Client) writeNVDOverlay(o map[string]*NVDSeverity) error {
 }
 func (c *Client) nvdOverlayPresent() bool {
 	d, _ := c.nvdPublishedDir()
+	return nvdOverlayPresentAt(d)
+}
+func nvdOverlayPresentAt(d string) bool {
 	s, e := os.Stat(filepath.Join(d, nvdOverlayName))
 	return e == nil && s.Mode().IsRegular()
 }

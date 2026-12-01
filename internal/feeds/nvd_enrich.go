@@ -43,13 +43,21 @@ func (c *Client) EnrichNVD(ctx context.Context, res *correlate.Result) {
 	if len(years) == 0 {
 		return
 	}
-	overlay, err := c.loadNVDOverlay()
+	if lk, err := c.lockNVDShared(); err == nil {
+		defer func() { _ = UnlockNVD(lk); _ = lk.Close() }()
+	}
+	dir, gen := c.nvdPublishedDir()
+	c.enrichNVDAt(dir, gen, years, res)
+}
+
+func (c *Client) enrichNVDAt(dir string, generation bool, years map[string]map[string]bool, res *correlate.Result) {
+	overlay, err := loadNVDOverlayAt(dir)
 	if err != nil {
 		res.Coverage = append(res.Coverage, correlate.CoverageGap{Source: "nvd", Reason: fmt.Sprintf("incremental overlay unreadable (%v); not applying cached NVD severity. Run 'hfai update' to rebuild it", err), Advisory: true})
 		return
 	}
-	st, _ := c.loadNVDState()
-	if st != nil && st.ModifiedHash != "" && !c.nvdOverlayPresent() {
+	st, _ := loadNVDStateAt(dir, generation)
+	if st != nil && st.ModifiedHash != "" && !nvdOverlayPresentAt(dir) {
 		// An applied incremental overlay is gone; yearly scores may predate
 		// withdrawals or updates that lived only in that overlay.
 		res.Coverage = append(res.Coverage, correlate.CoverageGap{Source: "nvd", Reason: "incremental overlay is missing; not applying cached NVD severity. Run 'hfai update' to rebuild it", Advisory: true})
@@ -62,7 +70,7 @@ func (c *Client) EnrichNVD(ctx context.Context, res *correlate.Result) {
 	sort.Strings(keys)
 	scoresByYear := map[string]map[string]NVDSeverity{}
 	for _, y := range keys {
-		scores, ok, err := c.LocalNVDYear(y, years[y])
+		scores, ok, err := c.localNVDYearAt(dir, generation, y, years[y])
 		if !ok {
 			// Overlay entries can still cover some of this year's findings even
 			// when the yearly base is missing; only count the ones nothing covers.

@@ -184,10 +184,18 @@ the default timeout for the other feeds.
 and renamed to an immutable `nvd/gen-<id>/` only after its yearly blobs,
 descriptors, indexes, overlay and `manifest.json` have been written and synced.
 The regular file `nvd/current` contains the selected generation directory name
-and is replaced atomically. Scans read only that directory and never staging or
-an unselected generation. The manifest records the last successful update,
-years, their descriptor hashes, and the modified/recent hashes. Startup and
-successful publication collect abandoned staging and unselected generations.
+and is replaced atomically; `nvd/previous` names the generation that current
+just replaced. A scan reads `current` once and uses that generation for the
+whole enrich, so the overlay and yearly files come from the same path even if
+an update publishes a new generation mid-scan. Scans never read staging.
+Startup and successful publication collect abandoned staging and generations
+other than current and previous, taking an exclusive non-blocking flock on
+`nvd/lock`. A scan holds a shared lock while it reads; if GC cannot obtain the
+lock it is skipped until the next update or clean. `hfai clean` also respects
+the lock: without `--yes` it exits with an error if a scan is running; with
+`--yes` it still leaves any generation that may be in use. The manifest records
+the last successful update, years, their descriptor hashes, and the
+modified/recent hashes.
 
 Records marked Rejected are ignored (and dropped by an incremental update). NVD
 supplies severity only, never exposure or remediation.
