@@ -105,7 +105,6 @@ func (c *Client) UpdateNVD(ctx context.Context, opts NVDUpdateOptions) (NVDUpdat
 		if last, err := time.Parse(time.RFC3339, state.LastUpdate); err == nil && now.Sub(last) <= nvdModifiedWindow {
 			_, oerr := c.loadNVDOverlay()
 			missingAppliedOverlay := state.ModifiedHash != "" && !c.nvdOverlayPresent()
-			commitState := true
 			if oerr != nil || missingAppliedOverlay {
 				// A missing or corrupt overlay cannot be rebuilt from the 8-day
 				// modified feed alone; older incremental changes may have aged out
@@ -121,9 +120,17 @@ func (c *Client) UpdateNVD(ctx context.Context, opts NVDUpdateOptions) (NVDUpdat
 				if len(c.presentNVDYears()) == 0 {
 					return summary, fmt.Errorf("feeds: NVD update left no usable database")
 				}
-				commitState = len(summary.YearsFailed) == 0
+				if len(summary.YearsFailed) > 0 {
+					// Do not write an overlay from only the current 8-day modified
+					// feed: a present overlay would skip recovery on the next
+					// update and could leave LastUpdate advanced without retrying
+					// the failed year. Leave the overlay absent until a complete
+					// yearly refresh can be followed by a rebuild.
+					fmt.Fprintf(out, "  warning: yearly refresh incomplete; not rebuilding the incremental overlay or updating the last-update timestamp\n")
+					return summary, nil
+				}
 			}
-			return c.incrementalNVD(ctx, out, now, state, cachedYears, cachePath, commitState)
+			return c.incrementalNVD(ctx, out, now, state, cachedYears, cachePath, true)
 		}
 	}
 	return c.fullNVD(ctx, out, now, cachedYears, cachePath, len(cachedYears) == 0)

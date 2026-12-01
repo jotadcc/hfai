@@ -686,3 +686,80 @@ func TestUpdateNVDMissingOverlayTriggersYearlyRecovery(t *testing.T) {
 		t.Fatalf("rebuilt overlay should still withdraw the score: %+v", res.Findings[0])
 	}
 }
+
+func TestEnrichNVDSkipsMissingOverlayWhenModifiedApplied(t *testing.T) {
+	s := newNVDServer(t, map[string]string{
+		"nvdcve-2.0-2025": yearDoc("2025", "CVE-2025-0001", 7.5),
+	})
+	c := s.client(t)
+	ctx := context.Background()
+	if _, _, err := c.FetchNVDYearForUpdate(ctx, "2025", nil); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2025, 6, 10, 0, 0, 0, 0, time.UTC)
+	if err := c.saveNVDState(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: now.Add(-24 * time.Hour).Format(time.RFC3339), Years: []string{"2025"}, ModifiedHash: "applied"}); err != nil {
+		t.Fatal(err)
+	}
+	res := correlate.Result{Findings: []correlate.Finding{{CVE: "CVE-2025-0001", Exposure: correlate.VulnerableNoFix}}}
+	c.EnrichNVD(ctx, &res)
+	if res.Findings[0].CVSSBaseScore != nil {
+		t.Fatalf("missing applied overlay must not restore the yearly score: %+v", res.Findings[0])
+	}
+	if len(res.Coverage) == 0 {
+		t.Fatal("expected a coverage notice for the missing overlay")
+	}
+}
+
+func TestUpdateNVDIncompleteRecoveryDoesNotWriteOverlay(t *testing.T) {
+	s := newNVDServer(t, map[string]string{
+		"nvdcve-2.0-2025":     yearDoc("2025", "CVE-2025-0001", 7.5),
+		"nvdcve-2.0-modified": `{"vulnerabilities":[{"cve":{"id":"CVE-2025-0001","vulnStatus":"Analyzed","metrics":{}}}]}`,
+		"nvdcve-2.0-recent":   `{"vulnerabilities":[]}`,
+	})
+	c := s.client(t)
+	ctx := context.Background()
+	if _, _, err := c.FetchNVDYearForUpdate(ctx, "2025", nil); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2025, 6, 10, 0, 0, 0, 0, time.UTC)
+	oldStamp := now.Add(-24 * time.Hour).Format(time.RFC3339)
+	if err := c.saveNVDState(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: oldStamp, Years: []string{"2025"}, ModifiedHash: "applied"}); err != nil {
+		t.Fatal(err)
+	}
+	// Make the cached year unrefreshable so recovery cannot complete.
+	s.mu.Lock()
+	delete(s.feeds, "nvdcve-2.0-2025")
+	s.mu.Unlock()
+	summary, err := c.UpdateNVD(ctx, NVDUpdateOptions{Now: now})
+	if err != nil {
+		t.Fatalf("usable base should be kept: %v", err)
+	}
+	if len(summary.YearsFailed) == 0 {
+		t.Fatalf("expected 2025 refresh to fail: %+v", summary)
+	}
+	if c.nvdOverlayPresent() {
+		t.Fatal("incomplete recovery must not write an overlay from the modified feed alone")
+	}
+	st, err := c.loadNVDState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.LastUpdate != oldStamp {
+		t.Fatalf("incomplete recovery advanced LastUpdate: %+v", st)
+	}
+	// A later update must still take the yearly recovery path.
+	s.mu.Lock()
+	body, meta := gzipFeed(yearDoc("2025", "CVE-2025-0001", 7.5))
+	s.feeds["nvdcve-2.0-2025"] = nvdServerFeed{body: body, meta: meta}
+	s.mu.Unlock()
+	metaBefore := s.hit("/nvdcve-2.0-2025.meta")
+	if _, err := c.UpdateNVD(ctx, NVDUpdateOptions{Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	if s.hit("/nvdcve-2.0-2025.meta") <= metaBefore {
+		t.Fatalf("next update did not retry the yearly recovery: %v", s.hits)
+	}
+	if !c.nvdOverlayPresent() {
+		t.Fatal("successful recovery should rebuild the overlay")
+	}
+}
