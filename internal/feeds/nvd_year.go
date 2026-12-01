@@ -157,6 +157,29 @@ func (c *Client) FetchNVDYearForUpdate(ctx context.Context, year string, wanted 
 // fetches NVD).
 func (c *Client) LocalNVDYear(year string, wanted map[string]bool) (map[string]NVDSeverity, bool, error) {
 	name := "nvdcve-2.0-" + year
+	if dir, generation := c.nvdPublishedDir(); generation {
+		body, err := os.ReadFile(filepath.Join(dir, name+".json.gz"))
+		if err != nil {
+			return nil, false, err
+		}
+		descriptor, err := os.ReadFile(filepath.Join(dir, name+".meta"))
+		if err != nil {
+			return nil, false, err
+		}
+		m, err := parseNVDMeta(descriptor)
+		if err != nil {
+			return nil, false, err
+		}
+		if f, e := os.Open(filepath.Join(dir, name+".index.jsonl")); e == nil {
+			scores, readErr := readNVDIndex(f, m.hash, descriptor, len(body), wanted)
+			f.Close()
+			if readErr == nil {
+				return scores, true, nil
+			}
+		}
+		scores, err := parseNVDGzip(body, wanted, &m)
+		return scores, err == nil, err
+	}
 	data, tag, err := c.cache.LoadCached(nvdYearRequest(c, year))
 	if err != nil {
 		return nil, false, err
@@ -191,6 +214,19 @@ func (c *Client) LocalNVDYear(year string, wanted map[string]bool) (map[string]N
 
 // hasNVDYearBlob reports whether a validated yearly .gz blob is present locally.
 func (c *Client) hasNVDYearBlob(year string) bool {
+	if dir, generation := c.nvdPublishedDir(); generation {
+		name := "nvdcve-2.0-" + year
+		raw, err := os.ReadFile(filepath.Join(dir, name+".meta"))
+		if err != nil {
+			return false
+		}
+		m, err := parseNVDMeta(raw)
+		if err != nil {
+			return false
+		}
+		st, err := os.Stat(filepath.Join(dir, name+".json.gz"))
+		return err == nil && st.Size() == m.gzSize
+	}
 	_, _, err := c.cache.LoadCached(nvdYearRequest(c, year))
 	return err == nil
 }
@@ -199,7 +235,7 @@ func (c *Client) hasNVDYearBlob(year string) bool {
 // blob (primary or last-known-good), sorted. A mere matching filename is not
 // enough: a junk or truncated file must not be treated as a usable database.
 func (c *Client) presentNVDYears() []string {
-	dir := filepath.Join(c.cache.Root(), "nvd")
+	dir, _ := c.nvdPublishedDir()
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil
