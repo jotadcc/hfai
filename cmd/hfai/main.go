@@ -222,6 +222,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
+	if noNVD && updateOnMissing {
+		usage(stderr)
+		return 1
+	}
 	switch command {
 	case "share":
 		return shareCard(stdout, stderr, rescan, output)
