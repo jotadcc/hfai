@@ -660,6 +660,11 @@ func TestShareUnwritableOutput(t *testing.T) {
 func TestNVDScanOutputAndOptOut(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	useSyntheticSharePipeline(t)
+	// A usable local NVD base is present, so enrichment reads it with no prompt
+	// and no download.
+	oldStatus := nvdBaseStatus
+	t.Cleanup(func() { nvdBaseStatus = oldStatus })
+	nvdBaseStatus = func() (bool, bool) { return true, false }
 	original := buildFeeds
 	calls := 0
 	buildFeeds = func(ctx context.Context, inv inventory.Inventory, cross bool) (correlate.FeedSet, error) {

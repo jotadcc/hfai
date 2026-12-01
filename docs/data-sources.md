@@ -132,7 +132,59 @@ QUESTION** — unresolved.
 
 ### NVD JSON 2.0 yearly feeds
 
-For every supported Ubuntu release, HFAI fetches `https://nvd.nist.gov/feeds/json/cve/2.0/nvdcve-2.0-<YEAR>.json.gz` and its matching `.meta` only for years containing findings without vendor priority or CVSS. The feeds are approximately 25 MB compressed and 300 MB uncompressed per year; sizes vary. No API key is needed. Before replacing a cached feed, HFAI validates the gzip size, uncompressed size and SHA-256 against metadata and parses the complete JSON stream. Unchanged metadata avoids a gzip download; a failed refresh uses a usable cached copy. Records marked Rejected are ignored. NVD supplies severity only, never exposure or remediation.
+NVD is downloaded by an explicit **`hfai update`**, never by a scan. `hfai scan`
+reads only the local NVD database it finds on disk (see cache layout below) and
+makes **no** NVD network request — no yearly `.meta`, no `.json.gz`, no
+modified/recent, no per-CVE API. A scan with no local base leaves NVD-only
+findings at the uncertainty floor and reports the gap (and, when interactive,
+offers to run `update`). No API key is needed for any NVD access.
+
+**Year range.** NVD yearly CVE 2.0 feeds begin at **2002**. A cold `hfai update`
+downloads every published yearly feed from 2002 through the current calendar year
+inclusive, plus any year already present in the local cache. Years beyond the
+current calendar year are discovered by probing
+`https://nvd.nist.gov/feeds/json/cve/2.0/nvdcve-2.0-<YEAR>.meta` for
+currentYear+1, currentYear+2, … until the `.meta` is missing (HTTP 404 or
+unusable); that is how a late-year next-year feed, and 2027+ generally, enter
+automatically once NVD publishes them.
+
+**Sizes (illustration, not a guarantee).** Measured on **2026-12-01**: the
+2002–2015 feeds were about 1–6 MB each compressed, 2024 about 25 MB, 2025 about
+26 MB, 2026 about 51 MB, totalling about **254 MB** compressed. (A prior bookworm
+cold scan that only fetched the years present in its findings used 17 years and
+about 250 MB — under the previous "scan downloads NVD" behaviour, now removed.)
+
+**Cold update.** Discover the year list, fetch every needed tiny `.meta` first,
+print the estimated download size (the sum of `gzSize` from those `.meta` files)
+and the year count, then download each `nvdcve-2.0-<YEAR>.json.gz` with progress.
+Each year keeps the existing guarantees: atomic validated replacement (gzip size,
+uncompressed size, SHA-256 and a complete JSON parse all checked before a blob is
+promoted), a last-known-good fallback on a failed refresh, and the compact
+per-year index rebuilt the same way. No more than one uncompressed year is held
+in memory at a time.
+
+**Incremental update.** If the last successful update is within the NVD
+"modified" feed window of **8 days**, `update` fetches `nvdcve-2.0-modified`
+(`.meta` + `.json.gz`, and `nvdcve-2.0-recent` as a cheap extra), validates it the
+same way, and applies it onto the local data as a small overlay: an upsert
+replaces a CVE's selected CVSS, a Rejected id is dropped, and a CVE whose year is
+not yet cached triggers a download of that year. Unchanged yearly feeds are not
+re-downloaded. If the modified/recent descriptors are unchanged and the local
+base is intact, `update` reports the database already up to date and downloads
+essentially nothing. If the last update is older than 8 days (the modified feed
+no longer covers the gap), `update` re-checks every year's `.meta` and
+re-downloads only the years whose SHA-256 changed, plus any newly published year.
+An apply/refresh that fails keeps the previous validated cache/index
+(last-known-good) and is reported. A longer per-request timeout is used for the
+yearly/modified/recent bodies (the current-year feed is large), without changing
+the default timeout for the other feeds.
+
+**State.** `update` writes a schema-versioned `update-state.json` under the NVD
+cache dir recording the last successful update time, the years present, and the
+modified/recent feed hashes used to decide the incremental path.
+
+Records marked Rejected are ignored (and dropped by an incremental update). NVD
+supplies severity only, never exposure or remediation.
 
 ### CISA KEV
 
@@ -178,4 +230,12 @@ fixed-version/installed-version pairs (from this assessment's fixtures) against
 `dpkg --compare-versions` output to catch any edge-case divergence before relying on
 it.
 
-The `nvd/` cache also holds a compact `nvdcve-2.0-<YEAR>.index.jsonl` for each processed year. Its schema, source hash, sizes and checksum are checked before use; a missing or damaged index is rebuilt from the validated cached feed.
+The `nvd/` cache holds, per processed year, the validated `nvdcve-2.0-<YEAR>.json.gz`
+blob (with its `.meta.json` sidecar and `.lkg` last-known-good copies) and a
+compact `nvdcve-2.0-<YEAR>.index.jsonl`. The index's schema, source hash, sizes
+and checksum are checked before use; a missing or damaged index is rebuilt from
+the validated cached feed with no network access. The dir also holds
+`update-state.json` (the update bookkeeping above) and, after an incremental
+update, `modified-overlay.jsonl` (the modified/recent CVSS upserts and rejections
+layered over the year indexes at enrichment time). `hfai clean` deletes this
+whole `nvd/` subdirectory; `hfai clean --all` deletes the entire feed cache.

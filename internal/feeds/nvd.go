@@ -47,7 +47,24 @@ func ParseNVDSelected(r io.Reader, wanted map[string]bool) (map[string]NVDSeveri
 	return out, err
 }
 
+// parseNVDEach streams the scored, non-rejected vulnerabilities, emitting one
+// (id, severity) per record that carries a usable CVSS base score.
 func parseNVDEach(r io.Reader, emit func(string, NVDSeverity) error) error {
+	return parseNVDRecords(r, func(id, status string, score NVDSeverity, hasScore bool) error {
+		if status == "Rejected" || !hasScore {
+			return nil
+		}
+		return emit(id, score)
+	})
+}
+
+// parseNVDRecords streams the whole NVD document, calling emit once per record
+// with a non-empty id: its vulnStatus, its best CVSS severity, and whether that
+// severity is usable. Unlike parseNVDEach it surfaces Rejected records, which
+// the modified/recent incremental feed needs so a now-rejected CVE can be
+// dropped from the local index/overlay. Each vulnerability is decoded
+// independently so memory does not grow with the size of the feed.
+func parseNVDRecords(r io.Reader, emit func(id, status string, score NVDSeverity, hasScore bool) error) error {
 	d := json.NewDecoder(r)
 	tok, err := d.Token()
 	if err != nil || tok != json.Delim('{') {
@@ -79,14 +96,13 @@ func parseNVDEach(r io.Reader, emit func(string, NVDSeverity) error) error {
 			if err := d.Decode(&v); err != nil {
 				return fmt.Errorf("feeds: decode NVD vulnerability: %w", err)
 			}
-			if v.CVE.ID == "" || v.CVE.Status == "Rejected" {
+			if v.CVE.ID == "" {
 				continue
 			}
 			m := v.CVE.Metrics
-			if score, ok := bestCVSS(m.V31, m.V30, m.V40, m.V2); ok {
-				if err := emit(v.CVE.ID, score); err != nil {
-					return err
-				}
+			score, ok := bestCVSS(m.V31, m.V30, m.V40, m.V2)
+			if err := emit(v.CVE.ID, v.CVE.Status, score, ok); err != nil {
+				return err
 			}
 		}
 		if _, err := d.Token(); err != nil {

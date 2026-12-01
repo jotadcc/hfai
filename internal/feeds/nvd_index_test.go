@@ -64,7 +64,7 @@ func TestNVDIndexEquivalenceAndRecovery(t *testing.T) {
 				t.Fatal(e)
 			}
 		}
-		got, _, e := c.FetchNVDYear(context.Background(), "2025", nil)
+		got, _, e := c.FetchNVDYearForUpdate(context.Background(), "2025", nil)
 		if e != nil || !reflect.DeepEqual(got, expected) {
 			t.Fatalf("%s: got %+v, err %v", corruption, got, e)
 		}

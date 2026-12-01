@@ -131,14 +131,18 @@ what each artifact contains and how to verify it.
 
 ```
 $ hfai --help
-Usage: hfai [scan|share] [flags]
+Usage: hfai [scan|share|update|clean] [flags]
 
 Commands:
   scan       assess this host (default)
   share      create a share card
+  update     download or refresh the local NVD vulnerability database
+  clean      delete the local NVD database (or the whole cache with --all)
 
 Flags:
   --no-nvd               (scan) skip NVD severity enrichment
+  --update               (scan) if no local NVD database is present, run update
+                         without asking, then scan
   --json                 (scan) output JSON
   --recent DURATION      (scan) filter by a positive number of days or hours (e.g. 7d)
   --tracker-cross-check  (scan) opt into the Ubuntu CVE Tracker cross-check (off by
@@ -147,18 +151,30 @@ Flags:
                          only as a fail-soft cross-check)
   --rescan               (share) ignore the saved scan and assess again
   -o, --output PATH      (share) write the card to PATH (default ./hfai-card.png)
+  --yes                  (clean) do not ask for confirmation
+  --all                  (clean) delete the entire HFAI feed cache, not only NVD
   --version, -version    print version information
   --help, -h             show this help
 ```
 
+The intended flow is: install the binary → `hfai update` (downloads the NVD
+knowledge base once) → `hfai scan` (never downloads NVD; it enriches from the
+local database). A scan with no local NVD database still runs — it just leaves
+NVD-only findings at the uncertainty floor and, when run interactively, offers
+to fetch the database first.
+
 | Command | What it does |
 |---|---|
 | `hfai` | Equivalent to `hfai scan`: assesses the host and prints the score, level and verdict |
-| `hfai scan` | Runs the assessment explicitly |
-| `hfai scan --no-nvd` | Skips NVD CVSS severity enrichment for this scan. Scan-only — `hfai share --no-nvd` is rejected with a usage error (exit 1) |
-| `hfai scan --json` | Writes a single JSON object to stdout instead of the terminal summary, with two top-level keys: `result` (the score — see `internal/score.Result`) and `findings` (the correlation findings — see `internal/correlate.Finding`). `--recent` only narrows the *terminal* summary; `--json` always includes every finding regardless of `--recent`. Scan-only — `hfai share --json` is rejected with a usage error (exit 1) |
+| `hfai scan` | Runs the assessment explicitly. Never downloads NVD: it enriches from the local NVD database if present. If none is present and the terminal is interactive, it asks whether to run `hfai update` first; otherwise it continues without NVD and notes the gap |
+| `hfai scan --update` | If no local NVD database is present, run `hfai update` without asking, then scan. With a database already present it just scans (staleness is a warning, not an automatic refresh) |
+| `hfai scan --no-nvd` | Skips NVD CVSS severity enrichment for this scan (no prompt, no download). Scan-only — `hfai share --no-nvd` is rejected with a usage error (exit 1) |
+| `hfai scan --json` | Writes a single JSON object to stdout instead of the terminal summary, with two top-level keys: `result` (the score — see `internal/score.Result`) and `findings` (the correlation findings — see `internal/correlate.Finding`). In `--json` mode HFAI never prompts; a missing NVD database is reported in the result coverage/notes. `--recent` only narrows the *terminal* summary; `--json` always includes every finding regardless of `--recent`. Scan-only — `hfai share --json` is rejected with a usage error (exit 1) |
 | `hfai scan --recent 7d` | Narrows the *displayed* findings in the terminal summary to those disclosed in the last 7 days — the score itself is unchanged |
 | `hfai scan --tracker-cross-check` | Opt in to the Ubuntu CVE Tracker cross-check (see [below](#the---tracker-cross-check-flag)); off unless passed |
+| `hfai update` | Downloads or refreshes the local NVD JSON 2.0 yearly feeds. The only command that contacts `nvd.nist.gov`. See [Limitations](#limitations) for what it downloads and the incremental behaviour |
+| `hfai clean` | Deletes the local NVD database (`<cache>/nvd/`), reporting the space freed, after a confirmation prompt (skip with `--yes`) |
+| `hfai clean --all` | Deletes the entire HFAI feed cache (OSV, OVAL, KEV, NVD, …), not only NVD |
 | `hfai share` | Reuses the last scan (or runs a new one) and writes a shareable PNG card |
 | `hfai share --rescan` | Forces a fresh scan instead of reusing the saved one |
 | `hfai share -o PATH` | Writes the card to `PATH` instead of `./hfai-card.png` |
@@ -231,7 +247,7 @@ Canonical's data is the authority; everything else only enriches it.
 | Ubuntu OVAL | Primary: installed-vs-fixed version comparison | Always fetched |
 | Ubuntu CVE Tracker JSON API | Cross-check for status nuance OSV/OVAL don't carry (`ignored`, `deferred`, `needs-triage`, `pending`) | **Opt-in**, off by default — see [below](#the---tracker-cross-check-flag) |
 | CISA KEV | Flags CVEs known to be exploited in the wild | Enabled |
-| NVD | CVSS severity fallback / enrichment | Enabled for findings without vendor severity on every supported Ubuntu release; `--no-nvd` disables it |
+| NVD | CVSS severity fallback / enrichment | Read from the **local** NVD database for findings without vendor severity; `hfai scan` never downloads it (`hfai update` does), and `--no-nvd` disables the enrichment |
 | Launchpad (published-archive check) | Remediation evidence: is a fix actually live in a pocket right now | **Not enabled by the CLI.** Without it, remediation for a vulnerable finding usually reports as "fix path not verified" rather than confirming a specific `apt` source |
 | Host `apt-cache policy` candidate check | Remediation evidence: is a fix selectable on *this* host | Not implemented |
 | FIRST EPSS | Exploitation-probability score | **Not used in v0.1.0** |
@@ -276,17 +292,20 @@ policy.
 
 - **The scan is local.** HFAI reads your installed dpkg packages on your
   own machine. Outbound HTTP calls go only to the public feed endpoints in
-  `docs/data-sources.md`. By default that is the Ubuntu OSV and OVAL bulk
-  feeds, the CISA KEV catalog, and the NVD JSON 2.0 yearly feeds
-  (`https://nvd.nist.gov/feeds/json/cve/2.0/` — no API key; HFAI downloads
-  whole yearly files, not a query, so no package names, versions,
-  hostname, or inventory are sent) — the local package list, hostname,
-  and other host-identifying data are not sent. `--no-nvd` skips only the
-  NVD fetch; the OSV, OVAL and KEV feeds are still fetched. If you pass
-  `--tracker-cross-check`, HFAI also queries the Ubuntu CVE Tracker with
-  the *source package names* that a primary feed already reported as
-  `needed` (as the `package` query parameter). It still does not send
-  hostname, IP addresses, package versions, or the full inventory. The
+  `docs/data-sources.md`. A **`hfai scan`** fetches the Ubuntu OSV and OVAL
+  bulk feeds and the CISA KEV catalog, and enriches severity from the
+  **local** NVD database if one is present — it **never** contacts
+  `nvd.nist.gov`. Downloading the NVD database is a separate, explicit step:
+  **`hfai update`** is the only command that talks to
+  `https://nvd.nist.gov/feeds/json/cve/2.0/` (no API key; it downloads whole
+  yearly files, not a query, so no package names, versions, hostname or
+  inventory are ever sent). The local package list, hostname and other
+  host-identifying data are not sent by any command. `--no-nvd` skips the
+  local NVD enrichment for a scan; the OSV, OVAL and KEV feeds are still
+  fetched. If you pass `--tracker-cross-check`, HFAI also queries the Ubuntu
+  CVE Tracker with the *source package names* that a primary feed already
+  reported as `needed` (as the `package` query parameter). It still does not
+  send hostname, IP addresses, package versions, or the full inventory. The
   flag is off by default.
 - **The share card is safe to post.** `hfai share` writes a vertical
   1080×1350 PNG, charcoal background, titled "My score", with the header
@@ -342,16 +361,23 @@ and never changes the exit code — the scan itself still succeeded.
   *actually* selectable on your machine right now; it reports "fix path
   not verified" instead of guessing.
 - **FIRST EPSS (exploitation probability) is not used in v0.1.0.**
-- **A first scan with no NVD cache can download a meaningful amount of
-  data.** NVD feeds are fetched only for the years that contain a finding
-  with no vendor priority or CVSS (about 25 MB compressed / 300 MB
-  uncompressed per year; sizes vary; no API key). In one measured cold
-  fetch of 17 such yearly feeds (NVD cache empty), that took 2:21 and left
-  about 250 MB of NVD feeds on disk; which years are needed — and so the
-  size and time — depends on which finding years need a CVSS fallback. A
-  warm scan reuses the validated cache and compact per-year index and
-  does not re-download unchanged years. Use `--no-nvd` to skip NVD
-  entirely. See `docs/data-sources.md` §NVD JSON 2.0 yearly feeds.
+- **NVD is downloaded by `hfai update`, not by a scan.** The intended flow
+  is install → `hfai update` → `hfai scan`. A `hfai scan` never contacts
+  `nvd.nist.gov`: it enriches CVSS severity from the local NVD database if
+  one is present, and otherwise leaves those findings at the uncertainty
+  floor (noting the gap, and offering to run `update` when interactive).
+  `hfai update` downloads every published NVD JSON 2.0 yearly feed from 2002
+  through the current calendar year (plus any later year once NVD publishes
+  it). As a measurement on 2026-12-01 (an illustration, not a guarantee):
+  the 2002–2015 feeds were about 1–6 MB each compressed, 2024 about 25 MB,
+  2025 about 26 MB, 2026 about 51 MB, totalling about 254 MB compressed.
+  `update` prints the estimated download size before starting. After the
+  first download, `update` is incremental: within an 8-day window it applies
+  only the small NVD "modified"/"recent" feeds (and downloads nothing when
+  nothing changed); after that it re-downloads only the yearly feeds whose
+  content changed. `hfai clean` frees the local NVD database (and
+  `hfai clean --all` the whole cache). Use `hfai scan --no-nvd` to skip NVD
+  enrichment entirely. See `docs/data-sources.md` §NVD JSON 2.0 yearly feeds.
 - A low score is a score band, not a guarantee: it can still include real,
   unresolved findings (e.g. several `UNKNOWN` states). It says nothing
   about non-dpkg software (snaps, containers, manually built binaries) or
