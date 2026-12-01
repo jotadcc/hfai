@@ -24,7 +24,7 @@ import (
 // signed-wrapper mapping, a replaced image with and without sufficient
 // evidence, signed and unsigned images, binNMU suffixes, a missing image
 // package — are covered by fixture tests. Wiring real boot-time evidence into
-// the inventory is a follow-up (see docs/architecture.md).
+// the inventory is a follow-up (see docs/design/multi-distro.md §7).
 
 // DebianKernelEvidence is the structured input the §7 provenance check needs.
 // It is deliberately explicit about the boot-time binding because that is what

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/jotadcc/hfai/internal/correlate"
@@ -183,5 +184,9 @@ func TestDebianOSVOverridesTrackerNotAffected(t *testing.T) {
 	}
 	if f.Exposure != correlate.VulnerableFixAvailable {
 		t.Fatalf("exposure = %q, want VULNERABLE_FIX_AVAILABLE (OSV range overrides tracker not-affected)", f.Exposure)
+	}
+	wantConflict := "cross-source conflict, kept most conservative (debian-osv=VULNERABLE_FIX_AVAILABLE, debian-tracker=NOT_EXPOSED)"
+	if !slices.Contains(f.Annotations, wantConflict) {
+		t.Fatalf("missing disagreement annotation %q: %v", wantConflict, f.Annotations)
 	}
 }
