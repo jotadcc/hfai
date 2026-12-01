@@ -24,9 +24,11 @@ func cleanRoot() (string, error) {
 
 // cleanCommand implements `hfai clean`: by default it deletes only the NVD cache
 // subdirectory (the large knowledge base); with --all it deletes the whole HFAI
-// feed cache. It never deletes anything outside the resolved cache root, never
-// follows a symlink out of it, reports the freed space, and asks for
-// confirmation unless --yes is given.
+// feed cache. It takes an exclusive flock on nvd.lock first; if a scan holds
+// that lock it warns and exits with an error, even when --yes is given.
+// --yes only skips the confirmation prompt. It never deletes anything outside
+// the resolved cache root, never follows a symlink out of it, and reports the
+// freed space.
 func cleanCommand(stdout, stderr io.Writer, all, yes bool) int {
 	root, err := cleanRoot()
 	if err != nil {
@@ -58,31 +60,29 @@ func cleanCommand(stdout, stderr io.Writer, all, yes bool) int {
 		return 0
 	}
 
-	nvdDir := filepath.Join(root, "nvd")
-	exclusive := true
-	if _, err := os.Lstat(nvdDir); err == nil {
-		f, err := feeds.OpenNVDLock(nvdDir)
-		if err != nil {
-			fmt.Fprintf(stderr, "clean: %v\n", err)
-			return 4
-		}
-		ok, err := feeds.TryLockNVDExclusive(f)
-		if err != nil {
-			_ = f.Close()
-			fmt.Fprintf(stderr, "clean: %v\n", err)
-			return 4
-		}
-		if !ok {
-			_ = f.Close()
-			exclusive = false
-			if !yes {
-				fmt.Fprintf(stderr, "clean: the NVD database is in use by a scan; nothing was deleted. Retry later, or pass --yes to delete unused files while leaving the generation in use.\n")
-				return 4
-			}
-		} else {
-			defer func() { _ = feeds.UnlockNVD(f); _ = f.Close() }()
-		}
+	f, err := feeds.OpenNVDLock(root)
+	if err != nil {
+		fmt.Fprintf(stderr, "clean: %v\n", err)
+		return 4
 	}
+	ok, err := feeds.TryLockNVDExclusive(f)
+	if err != nil {
+		_ = f.Close()
+		fmt.Fprintf(stderr, "clean: %v\n", err)
+		return 4
+	}
+	if !ok {
+		_ = f.Close()
+		fmt.Fprintf(stderr, "clean: the NVD database is in use by a scan; nothing was deleted. Retry later.\n")
+		return 4
+	}
+	locked := true
+	defer func() {
+		if locked {
+			_ = feeds.UnlockNVD(f)
+			_ = f.Close()
+		}
+	}()
 
 	if !yes {
 		fmt.Fprintf(stderr, "This will delete %s at %s (%s, %d bytes).\nContinue? [y/N]: ", desc, target, humanSize(size), size)
@@ -94,63 +94,43 @@ func cleanCommand(stdout, stderr io.Writer, all, yes bool) int {
 		}
 	}
 
-	if exclusive {
-		if err := removeTree(root, target); err != nil {
+	if all {
+		if err := removeAllExcept(root, feeds.NVDLockName); err != nil {
 			fmt.Fprintf(stderr, "clean: %v\n", err)
 			return 4
 		}
-		fmt.Fprintf(stdout, "Deleted %s at %s; freed %s (%d bytes).\n", desc, target, humanSize(size), size)
-		return 0
-	}
-	freed, err := cleanKeepingNVDInUse(root, all)
-	if err != nil {
+		locked = false
+		_ = feeds.UnlockNVD(f)
+		_ = f.Close()
+		if err := os.RemoveAll(root); err != nil {
+			fmt.Fprintf(stderr, "clean: %v\n", err)
+			return 4
+		}
+	} else if err := removeTree(root, target); err != nil {
 		fmt.Fprintf(stderr, "clean: %v\n", err)
 		return 4
 	}
-	fmt.Fprintf(stdout, "Deleted unused files; left the NVD generation in use at %s; freed %s (%d bytes).\n", nvdDir, humanSize(freed), freed)
+	fmt.Fprintf(stdout, "Deleted %s at %s; freed %s (%d bytes).\n", desc, target, humanSize(size), size)
 	return 0
 }
 
-func cleanKeepingNVDInUse(root string, all bool) (int64, error) {
-	nvd := filepath.Join(root, "nvd")
-	var freed int64
-	if all {
-		es, err := os.ReadDir(root)
-		if err != nil {
-			return 0, err
-		}
-		for _, e := range es {
-			if e.Name() == "nvd" {
-				continue
-			}
-			p := filepath.Join(root, e.Name())
-			sz, _, _ := treeSize(p)
-			if err := removeTree(root, p); err != nil {
-				return freed, err
-			}
-			freed += sz
-		}
-	}
-	keep := feeds.NVDProtectedNames(nvd)
-	es, err := os.ReadDir(nvd)
+// removeAllExcept deletes every entry under root except name, which is the
+// flock file held by the caller. The lock itself is removed after it is
+// released, so the cache root can be removed completely.
+func removeAllExcept(root, name string) error {
+	es, err := os.ReadDir(root)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return freed, nil
-		}
-		return freed, err
+		return err
 	}
 	for _, e := range es {
-		if keep[e.Name()] {
+		if e.Name() == name {
 			continue
 		}
-		p := filepath.Join(nvd, e.Name())
-		sz, _, _ := treeSize(p)
-		if err := removeTree(root, p); err != nil {
-			return freed, err
+		if err := removeTree(root, filepath.Join(root, e.Name())); err != nil {
+			return err
 		}
-		freed += sz
 	}
-	return freed, nil
+	return nil
 }
 
 // refuseSymlinkRoot rejects a cache root if any path component is a symlink, so

@@ -9,17 +9,24 @@ import (
 )
 
 const (
-	nvdLockName     = "lock"
+	// NVDLockName is the flock file kept beside the nvd/ directory so clean
+	// can delete nvd/ without unlinking the lock it holds.
+	NVDLockName     = "nvd.lock"
 	nvdCurrentName  = "current"
 	nvdPreviousName = "previous"
 )
 
-// OpenNVDLock opens (and creates if needed) the NVD flock file under nvdDir.
-func OpenNVDLock(nvdDir string) (*os.File, error) {
-	if err := os.MkdirAll(nvdDir, 0o755); err != nil {
+// NVDLockPath returns the flock path beside nvd/ under the cache root.
+func NVDLockPath(cacheRoot string) string {
+	return filepath.Join(cacheRoot, NVDLockName)
+}
+
+// OpenNVDLock opens (and creates if needed) the NVD flock file beside nvd/.
+func OpenNVDLock(cacheRoot string) (*os.File, error) {
+	if err := os.MkdirAll(cacheRoot, 0o755); err != nil {
 		return nil, err
 	}
-	return os.OpenFile(filepath.Join(nvdDir, nvdLockName), os.O_CREATE|os.O_RDWR, 0o644)
+	return os.OpenFile(NVDLockPath(cacheRoot), os.O_CREATE|os.O_RDWR, 0o644)
 }
 
 // LockNVDShared takes a blocking shared lock, held while a scan reads a generation.
@@ -97,7 +104,7 @@ func (c *Client) nvdKeepGens() map[string]bool {
 }
 
 func (c *Client) tryLockNVDExclusive() (*os.File, bool) {
-	f, err := OpenNVDLock(c.nvdCachePath())
+	f, err := OpenNVDLock(c.cache.Root())
 	if err != nil {
 		return nil, false
 	}
@@ -110,7 +117,7 @@ func (c *Client) tryLockNVDExclusive() (*os.File, bool) {
 }
 
 func (c *Client) lockNVDShared() (*os.File, error) {
-	f, err := OpenNVDLock(c.nvdCachePath())
+	f, err := OpenNVDLock(c.cache.Root())
 	if err != nil {
 		return nil, err
 	}
@@ -119,21 +126,4 @@ func (c *Client) lockNVDShared() (*os.File, error) {
 		return nil, err
 	}
 	return f, nil
-}
-
-// NVDProtectedNames returns cache entries that must not be deleted while a
-// scan may still be reading a pinned generation: the lock and pointer files,
-// and every gen-* directory (GC may have skipped older ones).
-func NVDProtectedNames(nvdDir string) map[string]bool {
-	keep := map[string]bool{nvdLockName: true, nvdCurrentName: true, nvdPreviousName: true}
-	es, err := os.ReadDir(nvdDir)
-	if err != nil {
-		return keep
-	}
-	for _, x := range es {
-		if x.IsDir() && strings.HasPrefix(x.Name(), "gen-") {
-			keep[x.Name()] = true
-		}
-	}
-	return keep
 }
