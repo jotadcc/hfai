@@ -101,12 +101,22 @@ checksum, and installs `hfai` to `/usr/local/bin` when that directory is
 writable (including when you run as root), or to `~/.local/bin` otherwise,
 with a warning if that directory is not in your `PATH`. It never runs
 `sudo` on its own; if you want a system-wide install and cannot write to
-`/usr/local/bin`, re-run the same command prefixed with `sudo`.
+`/usr/local/bin`, elevate the shell on the right side of the pipe:
 
-Optional environment variables:
+```bash
+curl -fsSL https://raw.githubusercontent.com/jotadcc/hfai/main/install.sh | sudo sh
+```
 
-- `HFAI_VERSION=vX.Y.Z` pins a release instead of installing the latest.
-- `HFAI_INSTALL_DIR=/path` overrides the destination directory.
+Prefixing `curl` with `sudo` is not enough: that still runs `sh` as your
+user, so the binary would land in `~/.local/bin`.
+
+Optional environment variables must be set on the `sh` side of the pipe,
+or they never reach the installer:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/jotadcc/hfai/main/install.sh | HFAI_VERSION=vX.Y.Z sh
+curl -fsSL https://raw.githubusercontent.com/jotadcc/hfai/main/install.sh | HFAI_INSTALL_DIR=/opt/bin sh
+```
 
 If you prefer not to pipe a script to `sh`, use the manual tarball steps
 below.
@@ -149,7 +159,12 @@ curl -LO https://github.com/jotadcc/hfai/releases/download/vX.Y.Z/sha256sum.txt
 sha256sum -c --ignore-missing sha256sum.txt
 tar -xzf hfai_X.Y.Z_linux_amd64.tar.gz
 # The archive contains the hfai binary, LICENSE, NOTICE and README.md.
-install -m 0755 hfai ~/.local/bin/hfai   # or: sudo install -m 0755 hfai /usr/local/bin/hfai
+mkdir -p ~/.local/bin
+install -m 0755 hfai ~/.local/bin/hfai
+# or, for a system-wide install:
+#   sudo install -m 0755 hfai /usr/local/bin/hfai
+# If you installed to ~/.local/bin and it is not already on your PATH:
+#   export PATH="$HOME/.local/bin:$PATH"
 hfai --version
 hfai update
 hfai
