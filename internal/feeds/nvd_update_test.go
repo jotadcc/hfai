@@ -1020,3 +1020,70 @@ func TestUpdateNVDPendingPruneRetriedWhenYearNowUnchanged(t *testing.T) {
 		t.Fatalf("expected the yearly score after pending prune: %+v", res.Findings[0])
 	}
 }
+
+func TestEnrichNVDIgnoresPendingPruneOverlayEntries(t *testing.T) {
+	s := newNVDServer(t, map[string]string{
+		"nvdcve-2.0-2025": yearDoc("2025", "CVE-2025-0001", 9.0),
+	})
+	c := s.client(t)
+	ctx := context.Background()
+	if _, _, err := c.FetchNVDYearForUpdate(ctx, "2025", nil); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2025, 6, 10, 0, 0, 0, 0, time.UTC)
+	if err := c.saveNVDState(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: now.Add(-24 * time.Hour).Format(time.RFC3339), Years: []string{"2025"}, PendingPrune: []string{"2025"}}); err != nil {
+		t.Fatal(err)
+	}
+	old := NVDSeverity{Score: 4.0, Version: "3.1", Type: "Primary"}
+	if err := c.writeNVDOverlay(map[string]*NVDSeverity{"CVE-2025-0001": &old}); err != nil {
+		t.Fatal(err)
+	}
+	res := correlate.Result{Findings: []correlate.Finding{{CVE: "CVE-2025-0001", Exposure: correlate.VulnerableNoFix}}}
+	c.EnrichNVD(ctx, &res)
+	if res.Findings[0].CVSSBaseScore == nil || *res.Findings[0].CVSSBaseScore != 9.0 {
+		t.Fatalf("pending-prune overlay entry should not override the yearly score: %+v", res.Findings[0])
+	}
+}
+
+func TestUpdateNVDIncrementalAppliesPendingPrune(t *testing.T) {
+	s := newNVDServer(t, map[string]string{
+		"nvdcve-2.0-2025":     yearDoc("2025", "CVE-2025-0001", 9.0),
+		"nvdcve-2.0-modified": `{"vulnerabilities":[]}`,
+		"nvdcve-2.0-recent":   `{"vulnerabilities":[]}`,
+	})
+	c := s.client(t)
+	ctx := context.Background()
+	if _, _, err := c.FetchNVDYearForUpdate(ctx, "2025", nil); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2025, 6, 10, 0, 0, 0, 0, time.UTC)
+	if err := c.saveNVDState(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: now.Add(-24 * time.Hour).Format(time.RFC3339), Years: []string{"2025"}, ModifiedHash: "stale", PendingPrune: []string{"2025"}}); err != nil {
+		t.Fatal(err)
+	}
+	old := NVDSeverity{Score: 4.0, Version: "3.1", Type: "Primary"}
+	if err := c.writeNVDOverlay(map[string]*NVDSeverity{"CVE-2025-0001": &old}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.UpdateNVD(ctx, NVDUpdateOptions{Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := c.loadNVDState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.PendingPrune) != 0 {
+		t.Fatalf("pending prune should have been applied: %+v", st)
+	}
+	overlay, err := c.loadNVDOverlay()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := overlay["CVE-2025-0001"]; ok {
+		t.Fatalf("incremental path left the stale overlay entry: %+v", overlay)
+	}
+	res := correlate.Result{Findings: []correlate.Finding{{CVE: "CVE-2025-0001", Exposure: correlate.VulnerableNoFix}}}
+	c.EnrichNVD(ctx, &res)
+	if res.Findings[0].CVSSBaseScore == nil || *res.Findings[0].CVSSBaseScore != 9.0 {
+		t.Fatalf("expected the yearly score after pending prune: %+v", res.Findings[0])
+	}
+}
