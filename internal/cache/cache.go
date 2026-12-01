@@ -89,6 +89,11 @@ type Request struct {
 	// an io.ReaderAt / streaming decoder and never loaded whole into memory
 	// (design §4 memory budget). A blob that fails it is treated as corrupt.
 	ValidateFile func(path string) error
+	// Timeout overrides Config.RequestTimeout for this request when non-zero. It
+	// lets a large download (an NVD yearly feed, which can be tens of MB) use a
+	// generous per-request timeout without raising the default for every other
+	// feed. Retries and backoff are unchanged.
+	Timeout time.Duration
 }
 
 // Result is the outcome of a Fetch.
@@ -560,7 +565,7 @@ func (c *Cache) doRequestFile(ctx context.Context, r Request, existing *meta) (*
 }
 
 func (c *Cache) attemptFile(ctx context.Context, r Request, existing *meta) (*http.Response, string, string, int, error) {
-	reqCtx, cancel := context.WithTimeout(ctx, c.cfg.RequestTimeout)
+	reqCtx, cancel := context.WithTimeout(ctx, c.requestTimeout(r))
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, r.URL, nil)
@@ -616,6 +621,80 @@ func wrapFetchErr(err error) error {
 }
 
 func (c *Cache) now() time.Time { return c.cfg.Clock() }
+
+// requestTimeout returns the per-request timeout for r: its own Timeout when
+// set, otherwise the cache default.
+func (c *Cache) requestTimeout(r Request) time.Duration {
+	if r.Timeout > 0 {
+		return r.Timeout
+	}
+	return c.cfg.RequestTimeout
+}
+
+// Root returns the resolved cache root directory. It is exported so a cache
+// maintenance command (hfai clean) can locate the per-source subdirectories.
+func (c *Cache) Root() string { return c.cfg.Root }
+
+// DefaultRoot resolves the cache root HFAI would use ($XDG_CACHE_HOME/hfai,
+// falling back to ~/.cache/hfai) without creating it. A maintenance command
+// that must resolve the same root as a Cache (e.g. hfai clean) uses this.
+func DefaultRoot() (string, error) { return defaultRoot() }
+
+// Get performs a plain GET of url using the cache's HTTP client, retries,
+// backoff and per-request timeout (overridable via timeout; zero uses the
+// default), returning the response body and HTTP status. It reads and writes
+// no cached file. The HTTP status is reported even for a non-2xx outcome so a
+// caller can distinguish a 404 (e.g. probing for a not-yet-published NVD year)
+// from a transport failure. source only labels error messages.
+func (c *Cache) Get(ctx context.Context, source, url string, timeout time.Duration) ([]byte, int, error) {
+	_, body, status, err := c.doRequest(ctx, Request{Source: source, URL: url, Timeout: timeout}, nil)
+	if err != nil {
+		var se *StatusError
+		if status == 0 && errors.As(err, &se) {
+			status = se.Status
+		}
+		return body, status, err
+	}
+	return body, status, nil
+}
+
+// LoadCached returns the cached blob bytes and ContentHash for r using only the
+// cheap integrity checks (meta readability, source/URL identity, schema version
+// and checksum), with no network access. It falls back to the last-known-good
+// blob when the primary is absent or fails a cheap check. It returns
+// os.ErrNotExist when no usable cached blob is present. The full Validate parse
+// is left to the caller, which rebuilds any derived view from these bytes.
+func (c *Cache) LoadCached(r Request) ([]byte, string, error) {
+	if m, data, err := c.loadChecked(r, c.blobPath(r), c.metaPath(r)); err == nil {
+		return data, m.ContentHash, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		// Primary present but corrupt: fall through to the last-known-good copy.
+	}
+	if m, data, err := c.loadChecked(r, c.lkgBlobPath(r), c.lkgMetaPath(r)); err == nil {
+		return data, m.ContentHash, nil
+	}
+	return nil, "", os.ErrNotExist
+}
+
+// CachedContentHash returns the stored ContentHash for r's blob, read from the
+// meta sidecar alone (no blob read, no network). ok is false when there is no
+// matching meta. It lets a caller decide whether a versioned feed needs a fresh
+// download without loading a potentially large blob just to read its version.
+func (c *Cache) CachedContentHash(r Request) (string, bool) {
+	m, err := readMeta(c.metaPath(r))
+	if err != nil || m.Source != r.Source || m.URL != r.URL || m.SchemaVersion != r.SchemaVersion {
+		return "", false
+	}
+	return m.ContentHash, true
+}
+
+// HasPrimary reports whether r has a checksum-validated primary blob. It does
+// not fall back to the last-known-good copy, so a caller can tell a current
+// blob from an older fallback.
+func (c *Cache) HasPrimary(r Request) bool {
+	_, _, err := c.loadChecked(r, c.blobPath(r), c.metaPath(r))
+	return err == nil
+}
 
 // freshness classifies data fetched at fetchedAt relative to now.
 func (c *Cache) freshness(source string, fetchedAt time.Time) Freshness {
@@ -732,7 +811,7 @@ func (c *Cache) doRequest(ctx context.Context, r Request, existing *meta) (*http
 }
 
 func (c *Cache) attempt(ctx context.Context, r Request, existing *meta) (*http.Response, []byte, int, error) {
-	reqCtx, cancel := context.WithTimeout(ctx, c.cfg.RequestTimeout)
+	reqCtx, cancel := context.WithTimeout(ctx, c.requestTimeout(r))
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, r.URL, nil)

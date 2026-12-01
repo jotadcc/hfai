@@ -330,6 +330,12 @@ either scored or `UNKNOWN`.
 
 - **Location**: `$XDG_CACHE_HOME/hfai` (falls back to `~/.cache/hfai`). One
   subdirectory per source (`osv/`, `oval/`, `cve-tracker/`, `kev/`, `nvd/`).
+  NVD uses immutable `gen-<id>/` generations selected by the regular-file
+  `nvd/current`; a scan pins that path for the whole enrich. The previous
+  generation is retained; GC and `hfai clean` take a flock on `nvd.lock`
+  (beside `nvd/`). If `clean` cannot obtain the exclusive lock it exits
+  with an error even when `--yes` is passed. If a scan cannot take the
+  shared lock it still enriches and records an advisory coverage gap.
 - **Freshness metadata**: alongside each cached blob, a sidecar file
   records fetch time, the source URL, `ETag`/`Last-Modified` if the server
   sent one, and a schema/format version so a future HFAI version can
@@ -517,10 +523,13 @@ above closes that gap.
 
 - **No host data leaves the machine, with one opt-in exception.** HFAI
   makes outbound HTTP requests only to the public feed endpoints listed in
-  `docs/data-sources.md` (OSV/OVAL/CVE Tracker/Launchpad/KEV/NVD). The
-  default scan fetches bulk feeds (OSV, OVAL, CISA KEV, and the NVD JSON
-  2.0 yearly feeds, unless `--no-nvd` is given) and never sends the local
-  package list, hostname, or other host-identifying data. When the CLI
+  `docs/data-sources.md` (OSV/OVAL/CVE Tracker/Launchpad/KEV/NVD). A
+  `hfai scan` fetches the OSV, OVAL and CISA KEV bulk feeds and enriches
+  CVSS severity from the **local** NVD database if present; it never
+  contacts `nvd.nist.gov`. The NVD yearly feeds are downloaded only by the
+  explicit `hfai update` command (the sole NVD talker), and `hfai clean`
+  frees that local database. No command sends the local package list,
+  hostname, or other host-identifying data. When the CLI
   `--tracker-cross-check` flag is on, HFAI also queries the Ubuntu CVE
   Tracker with the source package names that a primary feed already
   reported as `needed` (query parameter `package=`). It still does not
@@ -580,4 +589,13 @@ These are not resolved here; implementation issues should re-visit them:
    sustained polling — informs the cache timeout/retry constants above (#6).
 6. Exact semantics of the `pending` status relative to `needed`/`deferred` (#7).
 
-After correlation and before scoring, eligible findings are enriched from the NVD yearly feeds, one year at a time. A failed refresh is advisory only; `--no-nvd` skips this step.
+After correlation and before scoring, eligible findings are enriched from the
+**local** NVD database, one year at a time, with no NVD network I/O: scan reads
+the compact per-year index (rebuilding it from the validated `.gz` if needed) and
+applies the modified/recent overlay. The database is populated and refreshed by
+the separate `hfai update` command (`internal/feeds/nvd_update.go`); `hfai clean`
+removes it. When no local base exists, scan leaves NVD-only findings at the
+uncertainty floor and records an advisory coverage notice — and, when stdin and
+stderr are terminals and the mode is not `--json`, first offers to run `update`
+(`hfai scan --update` runs it without asking). `--no-nvd` skips this step
+entirely. A stale or missing base is advisory only and never blocks the scan.

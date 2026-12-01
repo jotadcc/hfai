@@ -10,6 +10,25 @@ v0.1.0:
 
 ### Added
 
+- `hfai update`: explicit download and maintenance of the local NVD JSON
+  2.0 yearly feeds (no API key). A cold update downloads every published
+  yearly feed from 2002 through the current calendar year (discovering
+  later years by probing their `.meta`), prints the estimated download size
+  (sum of `gzSize`) before downloading, and keeps the existing per-year
+  guarantees (atomic validated replacement, last-known-good fallback,
+  compact index). Subsequent updates are incremental: within an 8-day
+  window they apply only the small `modified`/`recent` feeds as an overlay
+  (downloading nothing when unchanged), and after that re-download only the
+  yearly feeds whose content changed plus any newly published year. A
+  schema-versioned `update-state.json` records the last update time, the
+  years present, and the modified/recent hashes.
+- `hfai clean` deletes the local NVD database (`<cache>/nvd/`) and reports
+  the space freed, after a `[y/N]` confirmation (skip with `--yes`);
+  `hfai clean --all` deletes the entire HFAI feed cache. Deletion never
+  follows a symlink out of the resolved cache root.
+- `hfai scan --update`: when no local NVD database is present, run the
+  update without asking and then scan.
+
 - `hfai scan` / bare `hfai`: system and dpkg inventory collection,
   correlation against Ubuntu's own CVE data (OSV feed and OVAL as primary
   sources, CVE Tracker as an opt-in cross-check via `--tracker-cross-check`,
@@ -74,6 +93,18 @@ v0.1.0:
 
 ### Changed
 
+- `hfai scan` no longer downloads NVD. NVD severity enrichment now reads
+  only the local database built by `hfai update` (the compact per-year
+  index, rebuilt from the validated `.gz` if needed, plus the
+  modified/recent overlay) and makes no NVD network request. With no local
+  database, an interactive scan (stdin and stderr are terminals, not
+  `--json`) offers to run `hfai update` first; otherwise it continues
+  without NVD, leaving those findings at the uncertainty floor and noting
+  the gap in the summary, notes and `--json` coverage. A stale local base
+  (older than the 8-day window, or with no update-state) is enriched from
+  as-is with a staleness notice, never re-downloaded mid-scan. The
+  first-scan "~250 MB NVD download" cost is gone from the scan path; it now
+  belongs to the explicit `hfai update`.
 - The expanded product name is now "How Fragile Am I?". The `hfai`
   command, Go module, and repository name are unchanged. The share-card
   header and README banner use the new wording. Policy docs no longer
