@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -88,7 +87,7 @@ var now = time.Now
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 func usage(w io.Writer) {
-	fmt.Fprintln(w, "Usage: hfai [scan|share] [flags]\n\nCommands:\n  scan       assess this host (default)\n  share      create a share card\n\nFlags:\n  --no-nvd               (scan) skip NVD severity enrichment\n  --json                 (scan) output JSON\n  --recent DURATION      (scan) filter by a positive number of days or hours (e.g. 7d)\n  --tracker-cross-check  (scan) opt into the Ubuntu CVE Tracker cross-check (off by\n                         default; Canonical states that API is a work in progress,\n                         not intended for production/automated use — HFAI uses it\n                         only as a fail-soft cross-check)\n  --rescan               (share) ignore the saved scan and assess again\n  -o, --output PATH      (share) write the card to PATH (default ./hfai-card.png)\n  --version, -version    print version information\n  --help, -h             show this help")
+	fmt.Fprintln(w, "Usage: hfai [scan|share|update|clean] [flags]\n\nCommands:\n  scan       assess this host (default)\n  share      create a share card\n  update     download or refresh the local NVD vulnerability database\n  clean      delete the local NVD database (or the whole cache with --all)\n\nFlags:\n  --no-nvd               (scan) skip NVD severity enrichment\n  --update               (scan) if no local NVD database is present, run update\n                         without asking, then scan\n  --json                 (scan) output JSON\n  --recent DURATION      (scan) filter by a positive number of days or hours (e.g. 7d)\n  --tracker-cross-check  (scan) opt into the Ubuntu CVE Tracker cross-check (off by\n                         default; Canonical states that API is a work in progress,\n                         not intended for production/automated use — HFAI uses it\n                         only as a fail-soft cross-check)\n  --rescan               (share) ignore the saved scan and assess again\n  -o, --output PATH      (share) write the card to PATH (default ./hfai-card.png)\n  --yes                  (clean) do not ask for confirmation\n  --all                  (clean) delete the entire HFAI feed cache, not only NVD\n  --version, -version    print version information\n  --help, -h             show this help")
 }
 
 var recentPattern = regexp.MustCompile(`^[0-9]+[dh]$`)
@@ -100,7 +99,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	recentLabel := ""
 	rescan := false
 	trackerCrossCheck := false
-	noNVD, jsonOutput := false, false
+	noNVD, jsonOutput, updateOnMissing := false, false, false
+	cleanYes, cleanAll := false, false
 	output := ""
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -111,7 +111,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		case arg == "--version" || arg == "-version":
 			fmt.Fprintf(stdout, "hfai %s (commit %s, date %s)\n", version, commit, date)
 			return 0
-		case arg == "scan" || arg == "share":
+		case arg == "scan" || arg == "share" || arg == "update" || arg == "clean":
 			if seenCommand || i != 0 {
 				usage(stderr)
 				return 1
@@ -156,6 +156,24 @@ func run(args []string, stdout, stderr io.Writer) int {
 				return 1
 			}
 			noNVD = true
+		case arg == "--update":
+			if command != "scan" {
+				usage(stderr)
+				return 1
+			}
+			updateOnMissing = true
+		case arg == "--yes":
+			if command != "clean" {
+				usage(stderr)
+				return 1
+			}
+			cleanYes = true
+		case arg == "--all":
+			if command != "clean" {
+				usage(stderr)
+				return 1
+			}
+			cleanAll = true
 		case arg == "--json":
 			if command != "scan" {
 				usage(stderr)
@@ -204,10 +222,19 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
-	if command == "share" {
-		return shareCard(stdout, stderr, rescan, output)
+	if noNVD && updateOnMissing {
+		usage(stderr)
+		return 1
 	}
-	return scanWithOptions(stdout, stderr, recent, recentLabel, trackerCrossCheck, noNVD, jsonOutput)
+	switch command {
+	case "share":
+		return shareCard(stdout, stderr, rescan, output)
+	case "update":
+		return updateCommand(stdout, stderr)
+	case "clean":
+		return cleanCommand(stdout, stderr, cleanAll, cleanYes)
+	}
+	return scanWithOptions(stdout, stderr, recent, recentLabel, trackerCrossCheck, noNVD, jsonOutput, updateOnMissing)
 }
 
 // runScan runs the assessment pipeline (inventory, feeds, correlation,
@@ -216,18 +243,27 @@ func run(args []string, stdout, stderr io.Writer) int {
 // it writes a message to stderr and returns a non-negative exit code; on
 // success the returned code is -1. A save failure is only a warning and never
 // changes the exit code — the scan itself succeeded.
-func runScan(stderr io.Writer, trackerCrossCheck bool) (score.Result, correlate.Result, scanstore.Scan, int) {
-	return runScanOptions(stderr, trackerCrossCheck, false)
+func runScan(stdout, stderr io.Writer, trackerCrossCheck bool) (score.Result, correlate.Result, scanstore.Scan, int) {
+	return runScanOptions(stdout, stderr, scanNVDOptions{trackerCrossCheck: trackerCrossCheck})
 }
 
-func runScanOptions(stderr io.Writer, trackerCrossCheck, noNVD bool) (score.Result, correlate.Result, scanstore.Scan, int) {
+// scanNVDOptions carries the NVD-related scan flags that drive enrichment and
+// the missing-database prompt.
+type scanNVDOptions struct {
+	trackerCrossCheck bool
+	noNVD             bool
+	jsonOutput        bool
+	update            bool // --update: run update without asking when no base exists
+}
+
+func runScanOptions(stdout, stderr io.Writer, opts scanNVDOptions) (score.Result, correlate.Result, scanstore.Scan, int) {
 	ctx := context.Background()
 	inv, err := collect(ctx, inventory.Dependencies{})
 	if err != nil {
 		fmt.Fprintf(stderr, "system/inventory detection failed: %v\n", err)
 		return score.Result{}, correlate.Result{}, scanstore.Scan{}, 2
 	}
-	fs, err := buildFeeds(ctx, inv, trackerCrossCheck)
+	fs, err := buildFeeds(ctx, inv, opts.trackerCrossCheck)
 	if err != nil {
 		fmt.Fprintf(stderr, "feeds: %v\n", err)
 		return score.Result{}, correlate.Result{}, scanstore.Scan{}, 4
@@ -238,9 +274,8 @@ func runScanOptions(stderr io.Writer, trackerCrossCheck, noNVD bool) (score.Resu
 	// at the correlation peak instead of growing by the GC headroom.
 	enrich := fs.EnrichSeverity
 	fs = correlate.FeedSet{}
-	if !noNVD && enrich != nil {
-		runtime.GC()
-		enrich(ctx, &res)
+	if enrich != nil {
+		applyNVD(ctx, stdout, stderr, &res, enrich, opts)
 	}
 	result := score.Score(res)
 	sc := scanstore.Scan{
@@ -263,11 +298,11 @@ func runScanOptions(stderr io.Writer, trackerCrossCheck, noNVD bool) (score.Resu
 // docs/architecture.md: 0 scored, 2 inventory detection failed, 3 assessment
 // unavailable, 4 internal error.
 func scan(stdout, stderr io.Writer, recent time.Duration, recentLabel string, trackerCrossCheck bool) int {
-	return scanWithOptions(stdout, stderr, recent, recentLabel, trackerCrossCheck, false, false)
+	return scanWithOptions(stdout, stderr, recent, recentLabel, trackerCrossCheck, false, false, false)
 }
 
-func scanWithOptions(stdout, stderr io.Writer, recent time.Duration, recentLabel string, trackerCrossCheck, noNVD, jsonOutput bool) int {
-	result, res, _, code := runScanOptions(stderr, trackerCrossCheck, noNVD)
+func scanWithOptions(stdout, stderr io.Writer, recent time.Duration, recentLabel string, trackerCrossCheck, noNVD, jsonOutput, update bool) int {
+	result, res, _, code := runScanOptions(stdout, stderr, scanNVDOptions{trackerCrossCheck: trackerCrossCheck, noNVD: noNVD, jsonOutput: jsonOutput, update: update})
 	if code >= 0 {
 		return code
 	}
@@ -331,7 +366,7 @@ func shareCard(stdout, stderr io.Writer, rescan bool, output string) int {
 		// reloading would miss a result that failed to persist.
 		// share re-scans only to produce a card; the tracker cross-check is a
 		// scan-command opt-in and is not wired here.
-		_, _, freshScan, code := runScan(stderr, false)
+		_, _, freshScan, code := runScan(stdout, stderr, false)
 		if code >= 0 {
 			return code
 		}

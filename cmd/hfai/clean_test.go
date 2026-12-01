@@ -1,0 +1,300 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/jotadcc/hfai/internal/cache"
+	"github.com/jotadcc/hfai/internal/feeds"
+)
+
+// seedCache builds a cache root with an nvd/ subdir and a couple of other feed
+// dirs, returning the root. All contents are synthetic.
+func seedCache(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	write := func(parts ...string) {
+		p := filepath.Join(append([]string{root}, parts...)...)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, bytes.Repeat([]byte("x"), 1024), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("nvd", "nvdcve-2.0-2025.json.gz")
+	write("nvd", "update-state.json")
+	write("osv", "osv-all.tar.xz")
+	write("kev", "known_exploited_vulnerabilities.json")
+	return root
+}
+
+func useCleanRoot(t *testing.T, root string) {
+	t.Helper()
+	old := cacheConfig
+	oldReader := stdinReader
+	t.Cleanup(func() { cacheConfig, stdinReader = old, oldReader })
+	cacheConfig = cache.Config{Root: root}
+}
+
+func TestCleanDefaultRemovesOnlyNVD(t *testing.T) {
+	root := seedCache(t)
+	useCleanRoot(t, root)
+	var out, stderr bytes.Buffer
+	if code := cleanCommand(&out, &stderr, false, true); code != 0 {
+		t.Fatalf("code %d, stderr %q", code, stderr.String())
+	}
+	if _, err := os.Stat(filepath.Join(root, "nvd")); !os.IsNotExist(err) {
+		t.Fatalf("nvd dir not removed: %v", err)
+	}
+	for _, keep := range []string{"osv", "kev"} {
+		if _, err := os.Stat(filepath.Join(root, keep)); err != nil {
+			t.Fatalf("%s should remain: %v", keep, err)
+		}
+	}
+	if !strings.Contains(out.String(), "freed") || !strings.Contains(out.String(), "bytes") {
+		t.Fatalf("missing freed-size report: %q", out.String())
+	}
+}
+
+func TestCleanConfirmationPrompt(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		input   string
+		removed bool
+	}{
+		{"yes", "y\n", true},
+		{"no", "n\n", false},
+		{"empty", "\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := seedCache(t)
+			useCleanRoot(t, root)
+			stdinReader = strings.NewReader(tc.input)
+			var out, stderr bytes.Buffer
+			if code := cleanCommand(&out, &stderr, false, false); code != 0 {
+				t.Fatalf("code %d", code)
+			}
+			if !strings.Contains(stderr.String(), "Continue? [y/N]") {
+				t.Fatalf("no confirmation prompt: %q", stderr.String())
+			}
+			_, err := os.Stat(filepath.Join(root, "nvd"))
+			gone := os.IsNotExist(err)
+			if gone != tc.removed {
+				t.Fatalf("removed=%v, want %v (stderr %q, out %q)", gone, tc.removed, stderr.String(), out.String())
+			}
+		})
+	}
+}
+
+func TestCleanAllRemovesWholeCache(t *testing.T) {
+	root := seedCache(t)
+	useCleanRoot(t, root)
+	var out, stderr bytes.Buffer
+	if code := cleanCommand(&out, &stderr, true, true); code != 0 {
+		t.Fatalf("code %d, stderr %q", code, stderr.String())
+	}
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Fatalf("cache root not removed: %v", err)
+	}
+}
+
+func TestCleanNothingToDelete(t *testing.T) {
+	root := t.TempDir() // no nvd/ subdir
+	useCleanRoot(t, root)
+	var out, stderr bytes.Buffer
+	if code := cleanCommand(&out, &stderr, false, true); code != 0 {
+		t.Fatalf("code %d", code)
+	}
+	if !strings.Contains(out.String(), "Nothing to delete") {
+		t.Fatalf("unexpected output: %q", out.String())
+	}
+}
+
+// A symlink inside the NVD cache pointing outside the cache root must not be
+// followed: clean removes the link, never the external target.
+func TestCleanDoesNotFollowSymlinkOutsideRoot(t *testing.T) {
+	root := seedCache(t)
+	useCleanRoot(t, root)
+	outside := t.TempDir()
+	secret := filepath.Join(outside, "secret.txt")
+	if err := os.WriteFile(secret, []byte("do not delete"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "nvd", "escape")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	var out, stderr bytes.Buffer
+	if code := cleanCommand(&out, &stderr, false, true); code != 0 {
+		t.Fatalf("code %d, stderr %q", code, stderr.String())
+	}
+	if _, err := os.Stat(filepath.Join(root, "nvd")); !os.IsNotExist(err) {
+		t.Fatalf("nvd dir not removed")
+	}
+	if _, err := os.Stat(secret); err != nil {
+		t.Fatalf("external file was removed through the symlink: %v", err)
+	}
+	if _, err := os.Stat(outside); err != nil {
+		t.Fatalf("external directory was removed through the symlink: %v", err)
+	}
+}
+
+func TestCleanRejectsEscapeTarget(t *testing.T) {
+	// withinRoot must reject a target outside the resolved root.
+	root := filepath.Clean(t.TempDir())
+	if withinRoot(root, filepath.Join(root, "..", "elsewhere")) {
+		t.Fatal("withinRoot accepted a path outside the root")
+	}
+	if !withinRoot(root, filepath.Join(root, "nvd")) {
+		t.Fatal("withinRoot rejected a path inside the root")
+	}
+	if !withinRoot(root, root) {
+		t.Fatal("withinRoot rejected the root itself")
+	}
+}
+
+func TestCleanRefusesSymlinkRoot(t *testing.T) {
+	real := seedCache(t)
+	parent := t.TempDir()
+	link := filepath.Join(parent, "cache-link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	useCleanRoot(t, link)
+	var out, stderr bytes.Buffer
+	if code := cleanCommand(&out, &stderr, false, true); code != 4 {
+		t.Fatalf("code %d, want 4; out %q stderr %q", code, out.String(), stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "symlink") {
+		t.Fatalf("expected symlink refusal: %q", stderr.String())
+	}
+	if _, err := os.Stat(filepath.Join(real, "nvd")); err != nil {
+		t.Fatalf("nvd under the symlink target was deleted: %v", err)
+	}
+}
+
+func TestCleanRefusesSymlinkAncestor(t *testing.T) {
+	real := seedCache(t)
+	parent := t.TempDir()
+	link := filepath.Join(parent, "xdg-cache")
+	if err := os.Symlink(filepath.Dir(real), link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	// cache root is <symlink-parent>/<basename(real)>, so an ancestor is a symlink.
+	rooted := filepath.Join(link, filepath.Base(real))
+	useCleanRoot(t, rooted)
+	var out, stderr bytes.Buffer
+	if code := cleanCommand(&out, &stderr, false, true); code != 4 {
+		t.Fatalf("code %d, want 4; out %q stderr %q", code, out.String(), stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "symlink") {
+		t.Fatalf("expected ancestor symlink refusal: %q", stderr.String())
+	}
+	if _, err := os.Stat(filepath.Join(real, "nvd")); err != nil {
+		t.Fatalf("nvd under the symlink target was deleted: %v", err)
+	}
+}
+
+func seedGenerationCache(t *testing.T) string {
+	t.Helper()
+	root := seedCache(t)
+	nvd := filepath.Join(root, "nvd")
+	for _, gen := range []string{"gen-current", "gen-previous"} {
+		d := filepath.Join(nvd, gen)
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "manifest.json"), []byte("{}"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(nvd, "staging-old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nvd, "current"), []byte("gen-current\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nvd, "previous"), []byte("gen-previous\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+func holdNVDShared(t *testing.T, root string) *os.File {
+	t.Helper()
+	f, err := feeds.OpenNVDLock(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = feeds.LockNVDShared(f); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = feeds.UnlockNVD(f); _ = f.Close() })
+	return f
+}
+
+func TestCleanRefusesWhenScanHoldsLock(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		all  bool
+		yes  bool
+	}{
+		{"default", false, false},
+		{"yes", false, true},
+		{"all-yes", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := seedGenerationCache(t)
+			useCleanRoot(t, root)
+			holdNVDShared(t, root)
+			var out, stderr bytes.Buffer
+			if code := cleanCommand(&out, &stderr, tc.all, tc.yes); code != 4 {
+				t.Fatalf("code %d, want 4; out %q stderr %q", code, out.String(), stderr.String())
+			}
+			if !strings.Contains(stderr.String(), "in use") {
+				t.Fatalf("expected in-use warning: %q", stderr.String())
+			}
+			if _, err := os.Stat(filepath.Join(root, "nvd", "gen-current")); err != nil {
+				t.Fatalf("current generation was deleted: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(root, "osv")); err != nil {
+				t.Fatalf("osv was deleted: %v", err)
+			}
+		})
+	}
+}
+
+func TestCleanRemovesNVDButLeavesLock(t *testing.T) {
+	root := seedGenerationCache(t)
+	useCleanRoot(t, root)
+	var out, stderr bytes.Buffer
+	if code := cleanCommand(&out, &stderr, false, true); code != 0 {
+		t.Fatalf("code %d, stderr %q out %q", code, stderr.String(), out.String())
+	}
+	if _, err := os.Stat(filepath.Join(root, "nvd")); !os.IsNotExist(err) {
+		t.Fatalf("nvd dir not removed: %v", err)
+	}
+	if _, err := os.Stat(feeds.NVDLockPath(root)); err != nil {
+		t.Fatalf("nvd.lock beside nvd/ should remain: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "osv")); err != nil {
+		t.Fatalf("osv should remain on default clean: %v", err)
+	}
+}
+
+func TestCleanAllTakesLockThenRemovesRoot(t *testing.T) {
+	root := seedGenerationCache(t)
+	useCleanRoot(t, root)
+	var out, stderr bytes.Buffer
+	if code := cleanCommand(&out, &stderr, true, true); code != 0 {
+		t.Fatalf("code %d, stderr %q out %q", code, stderr.String(), out.String())
+	}
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Fatalf("cache root not removed: %v", err)
+	}
+}

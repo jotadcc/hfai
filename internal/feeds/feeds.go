@@ -20,6 +20,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/jotadcc/hfai/internal/cache"
 	"github.com/jotadcc/hfai/internal/correlate"
@@ -73,6 +74,12 @@ type Client struct {
 	DebianOSVURL     string
 	NVDFeedURL       string
 
+	// NVDUpdateTimeout bounds a single yearly/modified/recent NVD download
+	// during hfai update. A current-year feed can be tens of MB, which is tight
+	// for the 90s default; this raises it only for those bodies, never for the
+	// small descriptors or other feeds. Injectable for tests.
+	NVDUpdateTimeout time.Duration
+
 	// NVDAPIKey is sent as the apiKey header when non-empty. Read from the
 	// NVD_API_KEY environment variable by NewClient; never committed.
 	NVDAPIKey string
@@ -91,6 +98,7 @@ func NewClient(c *cache.Cache) *Client {
 		DebianTrackerURL: DefaultDebianTrackerURL,
 		DebianOSVURL:     DefaultDebianOSVURL,
 		NVDFeedURL:       DefaultNVDFeedURL,
+		NVDUpdateTimeout: DefaultNVDUpdateTimeout,
 		NVDAPIKey:        os.Getenv("NVD_API_KEY"),
 	}
 }
