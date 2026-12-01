@@ -36,23 +36,48 @@ func Correlate(inv inventory.Inventory, feeds FeedSet) Result {
 	// Primary-feed coverage gaps. A primary feed that is unavailable with no
 	// usable cache means some package's exposure was never learned, so it is
 	// recorded explicitly rather than silently scoring the covered subset.
-	if !feeds.OSV.Available {
-		res.Coverage = append(res.Coverage, CoverageGap{Source: "osv", Reason: reasonOr(feeds.OSV.Reason, "unavailable, no usable cache")})
+	//
+	// The rule is one line, generalized over the family's primaries (design
+	// §3): every listed primary must be available and there must be no blocking
+	// gap. A provider that fills FeedSet.Primary (e.g. Debian) uses that list;
+	// otherwise the legacy OSV/OVAL pair is used, so Ubuntu is identical.
+	allPrimaryAvailable := true
+	if len(feeds.Primary) > 0 {
+		for _, p := range feeds.Primary {
+			res.PrimarySources = append(res.PrimarySources, p.Name)
+			if !p.Status.Available {
+				res.Coverage = append(res.Coverage, CoverageGap{Source: p.Name, Reason: reasonOr(p.Status.Reason, "unavailable, no usable cache")})
+				allPrimaryAvailable = false
+			}
+		}
+	} else {
+		res.PrimarySources = []string{"osv", "oval"}
+		if !feeds.OSV.Available {
+			res.Coverage = append(res.Coverage, CoverageGap{Source: "osv", Reason: reasonOr(feeds.OSV.Reason, "unavailable, no usable cache")})
+			allPrimaryAvailable = false
+		}
+		if !feeds.OVAL.Available {
+			res.Coverage = append(res.Coverage, CoverageGap{Source: "oval", Reason: reasonOr(feeds.OVAL.Reason, "unavailable, no usable cache")})
+			allPrimaryAvailable = false
+		}
 	}
-	if !feeds.OVAL.Available {
-		res.Coverage = append(res.Coverage, CoverageGap{Source: "oval", Reason: reasonOr(feeds.OVAL.Reason, "unavailable, no usable cache")})
-	}
-	// Both primary feeds are required for an assessable result. Advisory-only
-	// gaps (e.g. a failed CVE Tracker cross-check) are surfaced but never block:
-	// only a blocking gap leaves the scan unassessable.
+	// Advisory-only gaps (e.g. a failed CVE Tracker cross-check) are surfaced
+	// but never block: only a blocking gap leaves the scan unassessable.
 	res.Coverage = append(res.Coverage, feeds.Coverage...)
-	res.Assessable = feeds.OSV.Available && feeds.OVAL.Available && !HasBlockingGap(res.Coverage)
+	res.Assessable = allPrimaryAvailable && !HasBlockingGap(res.Coverage)
 	for _, p := range inv.Packages {
 		if p.SourcePackage == "" || p.SourceVersion == "" {
 			res.Coverage = append(res.Coverage, CoverageGap{Source: "inventory", Reason: "unresolved source for " + p.BinaryPackage})
 			res.Assessable = false
 		}
 	}
+
+	// Debian's running-kernel logic is handled separately and fail-closed
+	// (debianKernelFindings): the Ubuntu ABI/OVAL machinery below assumes
+	// Canonical's kernel packaging, and §7 requires boot-time provenance HFAI
+	// cannot establish from the inventory, so a Debian kernel is a single
+	// UNKNOWN finding rather than scored against a name/version match.
+	debian := inv.Release.ID == "debian"
 
 	kernelSrc := inv.Kernel.ResolvedSourcePackage
 	kernelVer := inv.Kernel.ResolvedSourceVersion
@@ -136,6 +161,21 @@ func Correlate(inv inventory.Inventory, feeds FeedSet) Result {
 			continue
 		}
 
+		if debian {
+			// Debian kernel CVEs are handled by debianKernelFindings below,
+			// fail-closed per §7. Skip kernel-family sources here so a stale
+			// userspace leftover (linux-libc-dev, linux-headers-*) never produces
+			// an ordinary exposure finding against a kernel source version.
+			if isKernelFamilySource(sv.pkg) {
+				continue
+			}
+			byCVE, order := candidatesForPackage(sv.pkg, sv.ver, advisories)
+			for _, cve := range order {
+				res.Findings = append(res.Findings, mergeCandidates(cve, sv.pkg, sv.ver, byCVE[cve], feeds))
+			}
+			continue
+		}
+
 		// Kernel CVEs attach to installed kernel image packages, never to
 		// residual userspace packages (linux-libc-dev, linux-tools-*,
 		// linux-headers-*) built from a kernel source. A kernel-family
@@ -207,6 +247,25 @@ func Correlate(inv inventory.Inventory, feeds FeedSet) Result {
 		for _, cve := range order {
 			res.Findings = append(res.Findings, mergeCandidates(cve, sv.pkg, sv.ver, byCVE[cve], feeds))
 		}
+	}
+
+	if debian {
+		// Debian running kernel: fail-closed to a single UNKNOWN finding (§7),
+		// every installed image listed informationally only.
+		df, imgs := debianKernelFindings(inv)
+		res.Findings = append(res.Findings, df...)
+		res.NonRunningKernelImages = append(res.NonRunningKernelImages, imgs...)
+		sort.SliceStable(res.Findings, func(i, j int) bool {
+			a, b := res.Findings[i], res.Findings[j]
+			if a.CVE != b.CVE {
+				return a.CVE < b.CVE
+			}
+			if a.SourcePackage != b.SourcePackage {
+				return a.SourcePackage < b.SourcePackage
+			}
+			return a.InstalledVersion < b.InstalledVersion
+		})
+		return res
 	}
 
 	// Installed kernel images. Only the running kernel image is scored
@@ -370,7 +429,11 @@ func candidatesForPackage(pkg, installed string, advisories []Advisory) (map[str
 			version = adv.BinaryVersion
 		}
 		cls := classify(adv.Status, adv.FixedVersion, version)
-		if adv.Source == "osv" && adv.Ranges != nil {
+		// Any advisory carrying OSV ranges is evaluated with the full range
+		// evaluation, not its Status shortcut — Canonical OSV ("osv") and Debian
+		// OSV ("debian-osv") alike (design §5.4). Ubuntu OVAL/tracker readings
+		// carry no Ranges, so their classification is unchanged.
+		if adv.Ranges != nil {
 			cls = classifyOSVRanges(adv.Ranges, version)
 		}
 		if _, ok := byCVE[adv.CVE]; !ok {
@@ -447,10 +510,16 @@ func mergeCandidates(cve, pkg, installed string, cands []candidate, feeds FeedSe
 		Priority:         pickPriority(cands),
 		Source:           joinSources(cands),
 		DisclosureDate:   pickDisclosure(cands),
+		Informational:    conservativeInformational(cands),
 
 		fixUnverifiable: anyKernelFixUnresolved(cands) || !fixedComparable(best, cands),
 	}
 
+	// Provider annotations (e.g. Debian DSA/DLA ids, "release-level verdict
+	// (Debian tracker)", "debian: package out of security support") are merged
+	// first, then the cross-source conflict note. Ubuntu OSV/OVAL readings carry
+	// none, so an Ubuntu finding's annotations are unchanged.
+	f.Annotations = append(f.Annotations, mergedAnnotations(cands)...)
 	if conflict {
 		f.Annotations = append(f.Annotations, conflictDetail("", cands))
 	}
@@ -471,7 +540,62 @@ func mergeCandidates(cve, pkg, installed string, cands []candidate, feeds FeedSe
 	}
 
 	f.Remediation = remediationFor(f.Exposure, f.fixTarget(), cands, feeds.Remediation[pkg])
+	// Debian end-of-life (bullseye past its security-support window, §5.5/§6):
+	// an exposed Debian finding with no fix path has no verified remediation and,
+	// with Freexian ELTS deliberately not used (maintainer decision 2026-11-29),
+	// never will through standard channels — so it is NO_VERIFIED_PATH rather
+	// than the generic UNKNOWN. Scoped to Debian readings on an end-of-life
+	// release, so Ubuntu (including 25.10 EOL, whose Launchpad remediation is
+	// wired) is unaffected.
+	if feeds.EndOfLife && anyDebianReading(cands) && openNoFixState(f.Exposure) && f.Remediation.Status == RemediationUnknown {
+		f.Remediation = Remediation{Status: RemediationNoVerifiedPath, Detail: "release is end of life; no verified fix path (ELTS not used)"}
+	}
+	// Debian tracker publication evidence (design §5.5): the repositories map
+	// proves only that Debian published a fix, never that the host can install
+	// it, so host apt evidence (unwired) is still required for AVAILABLE_APT.
+	// Surface it as the detail of the UNKNOWN remediation an exposed Debian
+	// finding carries, without changing the status. It never overrides a
+	// NO_VERIFIED_PATH (e.g. bullseye end of life) or a non-UNKNOWN status.
+	if f.Exposure != NotExposed && f.Remediation.Status == RemediationUnknown {
+		if note := debianPublicationNote(cands); note != "" {
+			f.Remediation.Detail = note
+		}
+	}
 	return f
+}
+
+// anyDebianReading reports whether any candidate came from a Debian primary
+// (debian-osv / debian-tracker), used to scope Debian-only remediation rules so
+// Ubuntu findings are never affected.
+func anyDebianReading(cands []candidate) bool {
+	for _, c := range cands {
+		if strings.HasPrefix(c.adv.Source, "debian") {
+			return true
+		}
+	}
+	return false
+}
+
+// openNoFixState reports the exposed states with no fix available (the Debian
+// "open" CVEs of §5.5): still vulnerable, no released fix to move to.
+func openNoFixState(s ExposureState) bool {
+	switch s {
+	case VulnerableNoFix, VulnerableDeferred, IgnoredNoFix, Pending:
+		return true
+	}
+	return false
+}
+
+// debianPublicationNote returns the first Debian tracker publication note across
+// the candidates (design §5.5). Only a tracker reading of a resolved row with a
+// valid published fix carries one, so at most one candidate sets it.
+func debianPublicationNote(cands []candidate) string {
+	for _, c := range cands {
+		if c.adv.PublicationNote != "" {
+			return c.adv.PublicationNote
+		}
+	}
+	return ""
 }
 
 // unresolvedKernelFinding fails closed to UNKNOWN for a kernel-family package
@@ -642,6 +766,47 @@ func pickPriority(cands []candidate) string {
 		}
 	}
 	return ""
+}
+
+// conservativeInformational reports whether a merged (CVE, source package)
+// finding may be treated as a Debian "unimportant" informational reading.
+// Design §5.3 requires this to be decided conservatively across sources: the
+// zero-weight treatment is only safe when *every* reading for the pair agrees
+// it is unimportant. A single reading that is not flagged unimportant — a
+// tracker row or OSV range with a real urgency, or any other non-unimportant
+// reading — outweighs an unimportant one, so the finding keeps normal weight
+// and never has a higher-severity reading silently zeroed. With no
+// informational reading at all (every Ubuntu finding, any Debian finding with a
+// real urgency) it is false, so no such finding is ever discounted. The scorer
+// applies the remaining §5.3 guards (known affected state, KEV checked).
+func conservativeInformational(cands []candidate) bool {
+	if len(cands) == 0 {
+		return false
+	}
+	for _, c := range cands {
+		if !c.adv.Informational {
+			return false
+		}
+	}
+	return true
+}
+
+// mergedAnnotations collects every provider annotation across the candidates,
+// deduplicated and sorted so the result never depends on candidate order.
+func mergedAnnotations(cands []candidate) []string {
+	seen := make(map[string]bool)
+	var out []string
+	for _, c := range cands {
+		for _, a := range c.adv.Annotations {
+			if a == "" || seen[a] {
+				continue
+			}
+			seen[a] = true
+			out = append(out, a)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func pickDisclosure(cands []candidate) *string {

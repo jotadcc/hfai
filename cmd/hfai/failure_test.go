@@ -17,6 +17,7 @@ import (
 
 	"github.com/jotadcc/hfai/internal/cache"
 	"github.com/jotadcc/hfai/internal/correlate"
+	"github.com/jotadcc/hfai/internal/distro"
 	"github.com/jotadcc/hfai/internal/inventory"
 	"github.com/jotadcc/hfai/internal/system"
 )
@@ -383,11 +384,11 @@ func TestExitCodeTable(t *testing.T) {
 // hostOSRelease reads /etc/os-release for the real-binary smoke test's skip
 // decision; it is deliberately separate from internal/system's parser so the
 // test exercises no production code path, only a skip/run decision.
-func hostOSRelease(t *testing.T) (id, versionID string) {
+func hostOSRelease(t *testing.T) (id, versionID, codename string) {
 	t.Helper()
 	data, err := os.ReadFile("/etc/os-release")
 	if err != nil {
-		return "", ""
+		return "", "", ""
 	}
 	for _, line := range strings.Split(string(data), "\n") {
 		line = strings.TrimSpace(line)
@@ -401,23 +402,25 @@ func hostOSRelease(t *testing.T) (id, versionID string) {
 			id = v
 		case "VERSION_ID":
 			versionID = v
+		case "VERSION_CODENAME":
+			codename = v
 		}
 	}
-	return id, versionID
+	return id, versionID, codename
 }
 
-// TestRealBinarySmokeNonUbuntu2404 builds the actual hfai binary and executes
-// it for real (no stubs at all) with HOME/XDG_* pointed at fresh temp
-// directories. On a host that is not Ubuntu 24.04 — true for this sandbox,
-// and expected to be true for most CI runners — system.Detect must reject it,
-// so the real binary should exit 2 with the documented clean message and
-// write nothing to stdout. On an actual Ubuntu 24.04 host the test is skipped
-// with a stated reason, since this binary would then proceed into the real
+// TestRealBinarySmokeNonUbuntuSupported builds the actual hfai binary and
+// executes it for real (no stubs at all) with HOME/XDG_* pointed at fresh temp
+// directories. On a host whose release is not in the registry — expected to be
+// true for most CI runners — system.Detect must reject it, so the real binary
+// should exit 2 with the documented clean message and write nothing to stdout.
+// On any supported registry release (Ubuntu or Debian) the test is skipped with
+// a stated reason, since this binary would then proceed into the real
 // feeds/dpkg pipeline, which this test is not set up to sandbox.
-func TestRealBinarySmokeNonUbuntu2404(t *testing.T) {
-	id, versionID := hostOSRelease(t)
-	if id == "ubuntu" && versionID == "24.04" {
-		t.Skip("host is Ubuntu 24.04: the real binary would proceed into the live feeds/dpkg pipeline, which this test does not sandbox")
+func TestRealBinarySmokeNonUbuntuSupported(t *testing.T) {
+	id, versionID, codename := hostOSRelease(t)
+	if rel, ok := distro.Lookup(id, versionID, codename); ok && !rel.Rejected {
+		t.Skipf("host is a supported release (%s %s): the real binary would proceed into the live feeds/dpkg pipeline, which this test does not sandbox", id, versionID)
 	}
 
 	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))

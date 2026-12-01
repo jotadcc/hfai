@@ -42,6 +42,33 @@ type Advisory struct {
 	// FixedKernelABI is the OVAL running-kernel ABI threshold (see
 	// Finding.FixedKernelABI). "" for every non-kernel advisory.
 	FixedKernelABI string
+	// Annotations are free-form notes the provider attached to this reading
+	// (e.g. a Debian DSA/DLA id, "release-level verdict (Debian tracker)", or
+	// "debian: package out of security support"). They are merged, deduplicated,
+	// onto the resulting Finding. Empty for Ubuntu OSV/OVAL readings.
+	Annotations []string
+	// Informational marks a Debian "unimportant" reading (design §5.3): the
+	// finding keeps its real exposure state but may be scored at zero weight
+	// under the guarded conditions in internal/score. Never set for Ubuntu.
+	Informational bool
+	// PublicationNote is the Debian tracker's verified publication evidence for
+	// this reading (design §5.5): "fix published in <suite> <version>", set only
+	// for a resolved row when the host suite or <codename>-security carries a
+	// version at or above the row's valid fixed version. It proves only that
+	// Debian published a fix, never that the host can install it, so it surfaces
+	// as the detail of an UNKNOWN remediation and never as AVAILABLE_APT. Empty
+	// for every other reading and for Ubuntu.
+	PublicationNote string
+}
+
+// PrimarySource is one feed a family treats as establishing exposure. The
+// provider fills one entry per primary (Ubuntu: osv, oval; Debian 12/13:
+// debian-tracker, debian-osv; Debian 11: debian-osv only). Any listed primary
+// unavailable is a blocking CoverageGap, so a partial outage is not
+// assessable. See FeedSet.Primary.
+type PrimarySource struct {
+	Name   string
+	Status SourceStatus
 }
 
 // PublishedSource is one Launchpad getPublishedSources entry, reduced to the
@@ -90,8 +117,17 @@ type FeedSet struct {
 
 	// OSV and OVAL report the two primary bulk feeds' availability. If either
 	// is unavailable with no usable cache, correlation records a CoverageGap.
+	// They are the Ubuntu view: a provider that fills Primary (e.g. Debian)
+	// leaves these zero and lists its primaries there instead.
 	OSV  SourceStatus
 	OVAL SourceStatus
+
+	// Primary generalizes the OSV/OVAL pair to a per-family list of
+	// exposure-establishing feeds (design §3). When non-empty it replaces the
+	// OSV/OVAL fields for the gap/assessability decision: every listed primary
+	// must be available and there must be no blocking gap, exactly as the
+	// Ubuntu rule. Empty keeps the legacy OSV/OVAL behaviour unchanged.
+	Primary []PrimarySource
 
 	// Coverage contains gaps identified while parsing primary feeds.
 	Coverage []CoverageGap

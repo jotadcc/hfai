@@ -451,7 +451,16 @@ func TestPrivacyPattern(t *testing.T) {
 // edit required.
 func TestPrivacyPatternCoversRegistry(t *testing.T) {
 	for _, r := range distro.All() {
-		for _, value := range []string{r.ID, r.Codename, r.VersionID, "prefix-" + r.Codename + "-suffix", "host running " + r.ID + " " + r.VersionID} {
+		values := []string{r.ID, r.Codename, "prefix-" + r.Codename + "-suffix", "host running " + r.ID + " " + r.VersionID}
+		// A dotted release version (Ubuntu's "24.04") is blocked on its own; a
+		// bare numeric major (Debian's "11") is intentionally not, since it is
+		// indistinguishable from the numeric score the card legitimately shows
+		// (see buildPrivacyPattern). The "host running ..." value still covers
+		// the release via its ID in either case.
+		if strings.Contains(r.VersionID, ".") {
+			values = append(values, r.VersionID)
+		}
+		for _, value := range values {
 			if !privacyPattern.MatchString(value) {
 				t.Errorf("release %s %s (%s): did not detect %q", r.ID, r.VersionID, r.Codename, value)
 			}

@@ -42,9 +42,30 @@ v0.1.0:
   `VERSION_CODENAME` match, `ID_LIKE` ignored). 24.10 (oracular) and 25.04
   (plucky) are recognized and explicitly rejected: Canonical no longer
   publishes usable OSV/OVAL data for either. 25.10 is past standard
-  security support; every scan of it carries an unsupported-release notice
-  and a MODERATE score floor rather than a blocking coverage gap. Ubuntu
-  24.04 behaviour (states, weights, score) is unchanged.
+  security support; it is scanned normally (not a coverage gap) and every
+  scan of it carries an unsupported-release notice and a MODERATE score
+  floor (see below). Ubuntu 24.04 behaviour (states, weights, score) is
+  unchanged.
+- Debian 11 (bullseye), 12 (bookworm) and 13 (trixie) support on
+  amd64/arm64. A family-aware feed provider (`internal/feeds`) assesses
+  Debian from Debian's own data: the security-tracker JSON (status of
+  record, streamed from the cache file keeping only the host codename and
+  installed source packages) and the Debian OSV archive (`Debian:<major>`
+  ecosystems, read from the zip through `io.ReaderAt` and filtered by
+  package before decode). The two are reconciled like Ubuntu's OSV and
+  OVAL: the more exposed reading wins, `not-affected` is a release-level
+  verdict an affected OSV range can override, and DSA/DLA ids are kept as
+  annotations. Debian `unimportant` findings are listed as informational
+  with zero weight only under the guarded conditions in `docs/scoring.md`.
+  Debian OVAL and Freexian ELTS are not used in v0.1.0.
+- End-of-life score floor: a release past its standard support window
+  (Ubuntu 25.10, Debian 11) is scanned normally and its final score is
+  `max(computed, 25)` — the lowest MODERATE score — recorded in
+  `Explain.eol_floor` and applied after the KEV floor. A score already at
+  or above MODERATE (including one the KEV floor raised) is unchanged. The
+  result carries an unsupported-release notice (terminal and JSON) and the
+  share card shows a generic "unsupported release" marker with no release
+  name, version or date.
 - The OSV loader (`internal/feeds/osv.go`) matches each record against the
   target release's exact OSV ecosystem(s) from `internal/distro`'s
   registry instead of the two noble ecosystem literals it used to

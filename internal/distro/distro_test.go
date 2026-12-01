@@ -21,6 +21,12 @@ func TestLookupSupportedReleases(t *testing.T) {
 		{"ubuntu", "25.10", "questing", "Ubuntu:25.10", "Ubuntu:Pro:25.10", "com.ubuntu.questing.cve.oval.xml.bz2", "2026-07-09"},
 		{"ubuntu", "26.04", "resolute", "Ubuntu:26.04:LTS", "Ubuntu:Pro:26.04:LTS", "com.ubuntu.resolute.cve.oval.xml.bz2", ""},
 		{"ubuntu", "26.10", "stonking", "Ubuntu:26.10", "", "com.ubuntu.stonking.cve.oval.xml.bz2", ""},
+		// Debian: OSV ecosystem "Debian:<major>", no Pro stream, no OVAL file
+		// (Debian OVAL is not used, design §4). Bullseye carries the end-of-life
+		// coverage-gap date; bookworm/trixie are in standard support.
+		{"debian", "11", "bullseye", "Debian:11", "", "", "2026-08-31"},
+		{"debian", "12", "bookworm", "Debian:12", "", "", ""},
+		{"debian", "13", "trixie", "Debian:13", "", "", ""},
 	} {
 		t.Run(tc.codename, func(t *testing.T) {
 			rel, found := Lookup(tc.id, tc.versionID, tc.codename)
@@ -30,8 +36,12 @@ func TestLookupSupportedReleases(t *testing.T) {
 			if rel.Rejected {
 				t.Fatalf("Lookup(%q, %q, %q): unexpectedly rejected: %s", tc.id, tc.versionID, tc.codename, rel.RejectReason)
 			}
-			if rel.Family != "ubuntu" {
-				t.Errorf("Family = %q, want %q", rel.Family, "ubuntu")
+			wantFamily := "ubuntu"
+			if tc.id == "debian" {
+				wantFamily = "debian"
+			}
+			if rel.Family != wantFamily {
+				t.Errorf("Family = %q, want %q", rel.Family, wantFamily)
 			}
 			if rel.OSVEcosystem != tc.osv || rel.OSVProEcosystem != tc.osvPro {
 				t.Errorf("ecosystems = (%q, %q), want (%q, %q)", rel.OSVEcosystem, rel.OSVProEcosystem, tc.osv, tc.osvPro)
@@ -46,22 +56,29 @@ func TestLookupSupportedReleases(t *testing.T) {
 	}
 }
 
-// TestLookupEndOfLifeCoverageGapFlag confirms exactly one release (25.10) is
-// marked past standard support, so internal/feeds and internal/score can key
+// TestLookupEndOfLifeCoverageGapFlag confirms exactly the releases past
+// standard support (25.10 questing and 11 bullseye) are marked, so
+// internal/feeds and internal/score can key
 // the end-of-life notice and MODERATE score floor off this single field
 // without a second "which releases are EOL-but-supported" list to keep in sync.
 func TestLookupEndOfLifeCoverageGapFlag(t *testing.T) {
-	var withGap []string
+	withGap := map[string]bool{}
 	for _, r := range All() {
 		if r.Rejected {
 			continue
 		}
 		if r.EndOfStandardSupport != "" {
-			withGap = append(withGap, r.Codename)
+			withGap[r.Codename] = true
 		}
 	}
-	if len(withGap) != 1 || withGap[0] != "questing" {
-		t.Fatalf("releases with an end-of-standard-support date = %v, want [questing]", withGap)
+	want := map[string]bool{"questing": true, "bullseye": true}
+	if len(withGap) != len(want) {
+		t.Fatalf("releases with an end-of-standard-support date = %v, want %v", withGap, want)
+	}
+	for c := range want {
+		if !withGap[c] {
+			t.Fatalf("releases with an end-of-standard-support date = %v, want %v", withGap, want)
+		}
 	}
 }
 
@@ -157,6 +174,9 @@ func TestOSVEcosystems(t *testing.T) {
 		{"resolute", []string{"Ubuntu:26.04:LTS", "Ubuntu:Pro:26.04:LTS"}},
 		{"stonking", []string{"Ubuntu:26.10"}},
 		{"oracular", []string{"Ubuntu:24.10"}},
+		{"bullseye", []string{"Debian:11"}},
+		{"bookworm", []string{"Debian:12"}},
+		{"trixie", []string{"Debian:13"}},
 		{"sid", nil},
 		{"", nil},
 	} {
@@ -178,7 +198,7 @@ func TestOSVEcosystems(t *testing.T) {
 // alike) is represented exactly once, sorted.
 func TestAllCodenames(t *testing.T) {
 	got := AllCodenames()
-	want := []string{"noble", "oracular", "plucky", "questing", "resolute", "stonking"}
+	want := []string{"bookworm", "bullseye", "noble", "oracular", "plucky", "questing", "resolute", "stonking", "trixie"}
 	if len(got) != len(want) {
 		t.Fatalf("AllCodenames() = %v, want %v", got, want)
 	}
@@ -204,7 +224,7 @@ func TestAllCodenames(t *testing.T) {
 // distribution" error can never recommend a release with no usable data.
 func TestSupportedListExcludesRejected(t *testing.T) {
 	list := SupportedList()
-	for _, codename := range []string{"noble", "questing", "resolute", "stonking"} {
+	for _, codename := range []string{"noble", "questing", "resolute", "stonking", "bullseye", "bookworm", "trixie"} {
 		if !strings.Contains(list, codename) {
 			t.Errorf("SupportedList() = %q, missing supported codename %q", list, codename)
 		}
