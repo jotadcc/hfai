@@ -538,7 +538,7 @@ func (c *Client) gcNVD(legacy bool) {
 		if x.IsDir() && (strings.HasPrefix(n, "staging-") || (strings.HasPrefix(n, "gen-") && !keep[n])) {
 			_ = os.RemoveAll(filepath.Join(r, n))
 		}
-		if legacy && !x.IsDir() && n != nvdCurrentName && n != nvdPreviousName && n != nvdLockName && (strings.HasPrefix(n, "nvdcve-2.0-") || n == "update-state.json" || n == nvdOverlayName) {
+		if legacy && !x.IsDir() && n != nvdCurrentName && n != nvdPreviousName && (strings.HasPrefix(n, "nvdcve-2.0-") || n == "update-state.json" || n == nvdOverlayName) {
 			_ = os.Remove(filepath.Join(r, n))
 		}
 	}

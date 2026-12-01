@@ -226,7 +226,7 @@ func seedGenerationCache(t *testing.T) string {
 
 func holdNVDShared(t *testing.T, root string) *os.File {
 	t.Helper()
-	f, err := feeds.OpenNVDLock(filepath.Join(root, "nvd"))
+	f, err := feeds.OpenNVDLock(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,47 +239,62 @@ func holdNVDShared(t *testing.T, root string) *os.File {
 }
 
 func TestCleanRefusesWhenScanHoldsLock(t *testing.T) {
-	root := seedGenerationCache(t)
-	useCleanRoot(t, root)
-	holdNVDShared(t, root)
-	var out, stderr bytes.Buffer
-	if code := cleanCommand(&out, &stderr, false, false); code != 4 {
-		t.Fatalf("code %d, want 4; out %q stderr %q", code, out.String(), stderr.String())
-	}
-	if !strings.Contains(stderr.String(), "in use") {
-		t.Fatalf("expected in-use warning: %q", stderr.String())
-	}
-	if _, err := os.Stat(filepath.Join(root, "nvd", "gen-current")); err != nil {
-		t.Fatalf("current generation was deleted: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(root, "nvd", "staging-old")); err != nil {
-		t.Fatalf("staging was deleted without --yes: %v", err)
+	for _, tc := range []struct {
+		name string
+		all  bool
+		yes  bool
+	}{
+		{"default", false, false},
+		{"yes", false, true},
+		{"all-yes", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := seedGenerationCache(t)
+			useCleanRoot(t, root)
+			holdNVDShared(t, root)
+			var out, stderr bytes.Buffer
+			if code := cleanCommand(&out, &stderr, tc.all, tc.yes); code != 4 {
+				t.Fatalf("code %d, want 4; out %q stderr %q", code, out.String(), stderr.String())
+			}
+			if !strings.Contains(stderr.String(), "in use") {
+				t.Fatalf("expected in-use warning: %q", stderr.String())
+			}
+			if _, err := os.Stat(filepath.Join(root, "nvd", "gen-current")); err != nil {
+				t.Fatalf("current generation was deleted: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(root, "osv")); err != nil {
+				t.Fatalf("osv was deleted: %v", err)
+			}
+		})
 	}
 }
 
-func TestCleanYesKeepsInUseGeneration(t *testing.T) {
+func TestCleanRemovesNVDButLeavesLock(t *testing.T) {
 	root := seedGenerationCache(t)
 	useCleanRoot(t, root)
-	holdNVDShared(t, root)
 	var out, stderr bytes.Buffer
 	if code := cleanCommand(&out, &stderr, false, true); code != 0 {
 		t.Fatalf("code %d, stderr %q out %q", code, stderr.String(), out.String())
 	}
-	if !strings.Contains(out.String(), "left the NVD generation in use") {
-		t.Fatalf("expected kept-generation report: %q", out.String())
+	if _, err := os.Stat(filepath.Join(root, "nvd")); !os.IsNotExist(err) {
+		t.Fatalf("nvd dir not removed: %v", err)
 	}
-	for _, keep := range []string{"gen-current", "gen-previous", "current", "previous", "lock"} {
-		if _, err := os.Stat(filepath.Join(root, "nvd", keep)); err != nil {
-			t.Fatalf("%s was deleted: %v", keep, err)
-		}
-	}
-	if _, err := os.Stat(filepath.Join(root, "nvd", "staging-old")); !os.IsNotExist(err) {
-		t.Fatal("staging was not deleted with --yes")
-	}
-	if _, err := os.Stat(filepath.Join(root, "nvd", "nvdcve-2.0-2025.json.gz")); !os.IsNotExist(err) {
-		t.Fatal("legacy flat file was not deleted with --yes")
+	if _, err := os.Stat(feeds.NVDLockPath(root)); err != nil {
+		t.Fatalf("nvd.lock beside nvd/ should remain: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "osv")); err != nil {
 		t.Fatalf("osv should remain on default clean: %v", err)
+	}
+}
+
+func TestCleanAllTakesLockThenRemovesRoot(t *testing.T) {
+	root := seedGenerationCache(t)
+	useCleanRoot(t, root)
+	var out, stderr bytes.Buffer
+	if code := cleanCommand(&out, &stderr, true, true); code != 0 {
+		t.Fatalf("code %d, stderr %q out %q", code, stderr.String(), out.String())
+	}
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Fatalf("cache root not removed: %v", err)
 	}
 }

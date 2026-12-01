@@ -332,8 +332,10 @@ either scored or `UNKNOWN`.
   subdirectory per source (`osv/`, `oval/`, `cve-tracker/`, `kev/`, `nvd/`).
   NVD uses immutable `gen-<id>/` generations selected by the regular-file
   `nvd/current`; a scan pins that path for the whole enrich. The previous
-  generation is retained; GC and `hfai clean` take a flock on `nvd/lock`
-  and do not delete a generation a scan may still be reading.
+  generation is retained; GC and `hfai clean` take a flock on `nvd.lock`
+  (beside `nvd/`). If `clean` cannot obtain the exclusive lock it exits
+  with an error even when `--yes` is passed. If a scan cannot take the
+  shared lock it still enriches and records an advisory coverage gap.
 - **Freshness metadata**: alongside each cached blob, a sidecar file
   records fetch time, the source URL, `ETag`/`Last-Modified` if the server
   sent one, and a schema/format version so a future HFAI version can

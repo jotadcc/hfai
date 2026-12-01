@@ -45,6 +45,8 @@ func (c *Client) EnrichNVD(ctx context.Context, res *correlate.Result) {
 	}
 	if lk, err := c.lockNVDShared(); err == nil {
 		defer func() { _ = UnlockNVD(lk); _ = lk.Close() }()
+	} else {
+		res.Coverage = append(res.Coverage, correlate.CoverageGap{Source: "nvd", Reason: fmt.Sprintf("could not lock the local NVD database (%v); severity may be incomplete if an update runs at the same time", err), Advisory: true})
 	}
 	dir, gen := c.nvdPublishedDir()
 	c.enrichNVDAt(dir, gen, years, res)

@@ -346,17 +346,17 @@ func TestGCSkipsWhenLockHeld(t *testing.T) {
 	c := s.client(t)
 	now := time.Date(2002, 6, 1, 0, 0, 0, 0, time.UTC)
 	runUpdate(t, c, now)
-	root := c.nvdCachePath()
+	nvd := c.nvdCachePath()
 	cur, _ := c.nvdPublishedDir()
-	stage := filepath.Join(root, "staging-held")
-	extra := filepath.Join(root, "gen-extra")
+	stage := filepath.Join(nvd, "staging-held")
+	extra := filepath.Join(nvd, "gen-extra")
 	if e := os.Mkdir(stage, 0o755); e != nil {
 		t.Fatal(e)
 	}
 	if e := os.Mkdir(extra, 0o755); e != nil {
 		t.Fatal(e)
 	}
-	lk, e := OpenNVDLock(root)
+	lk, e := OpenNVDLock(c.cache.Root())
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -383,5 +383,33 @@ func TestGCSkipsWhenLockHeld(t *testing.T) {
 	}
 	if _, e = os.Stat(cur); e != nil {
 		t.Fatal("current generation was collected")
+	}
+}
+
+func TestEnrichNVDReportsLockFailure(t *testing.T) {
+	s := newNVDServer(t, updateDocs())
+	c := s.client(t)
+	now := time.Date(2002, 6, 1, 0, 0, 0, 0, time.UTC)
+	runUpdate(t, c, now)
+	lock := NVDLockPath(c.cache.Root())
+	_ = os.Remove(lock)
+	if e := os.Mkdir(lock, 0o755); e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(lock) })
+	res := correlate.Result{Findings: []correlate.Finding{{CVE: "CVE-2002-0001", Exposure: correlate.VulnerableNoFix}}}
+	c.EnrichNVD(context.Background(), &res)
+	if res.Findings[0].CVSSBaseScore == nil || *res.Findings[0].CVSSBaseScore != 5 {
+		t.Fatalf("enrich should still apply scores when the lock cannot be taken: %+v", res.Findings[0])
+	}
+	found := false
+	for _, g := range res.Coverage {
+		if g.Source == "nvd" && g.Advisory && strings.Contains(g.Reason, "could not lock") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected lock-failure coverage gap, got %+v", res.Coverage)
 	}
 }

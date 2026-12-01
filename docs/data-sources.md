@@ -190,12 +190,15 @@ whole enrich, so the overlay and yearly files come from the same path even if
 an update publishes a new generation mid-scan. Scans never read staging.
 Startup and successful publication collect abandoned staging and generations
 other than current and previous, taking an exclusive non-blocking flock on
-`nvd/lock`. A scan holds a shared lock while it reads; if GC cannot obtain the
-lock it is skipped until the next update or clean. `hfai clean` also respects
-the lock: without `--yes` it exits with an error if a scan is running; with
-`--yes` it still leaves any generation that may be in use. The manifest records
-the last successful update, years, their descriptor hashes, and the
-modified/recent hashes.
+`nvd.lock` (beside the `nvd/` directory). A scan holds a shared lock while it
+reads; if GC cannot obtain the lock it is skipped until the next update or
+clean. If a scan cannot take the shared lock, enrichment still proceeds and
+records an advisory coverage gap; a concurrent update could then collect the
+pinned generation (a known limitation). `hfai clean` and `hfai clean --all`
+take the same exclusive lock before deleting; if a scan holds it they warn and
+exit with an error, even when `--yes` is passed (`--yes` only skips the
+confirmation prompt). The manifest records the last successful update, years,
+their descriptor hashes, and the modified/recent hashes.
 
 Records marked Rejected are ignored (and dropped by an incremental update). NVD
 supplies severity only, never exposure or remediation.
