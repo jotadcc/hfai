@@ -156,8 +156,13 @@ func (c *Client) FetchNVDYearForUpdate(ctx context.Context, year string, wanted 
 // floor rather than reaching for the network (docs/architecture.md: scan never
 // fetches NVD).
 func (c *Client) LocalNVDYear(year string, wanted map[string]bool) (map[string]NVDSeverity, bool, error) {
+	dir, generation := c.nvdPublishedDir()
+	return c.localNVDYearAt(dir, generation, year, wanted)
+}
+
+func (c *Client) localNVDYearAt(dir string, generation bool, year string, wanted map[string]bool) (map[string]NVDSeverity, bool, error) {
 	name := "nvdcve-2.0-" + year
-	if dir, generation := c.nvdPublishedDir(); generation {
+	if generation {
 		body, err := os.ReadFile(filepath.Join(dir, name+".json.gz"))
 		if err != nil {
 			return nil, false, err

@@ -331,7 +331,9 @@ either scored or `UNKNOWN`.
 - **Location**: `$XDG_CACHE_HOME/hfai` (falls back to `~/.cache/hfai`). One
   subdirectory per source (`osv/`, `oval/`, `cve-tracker/`, `kev/`, `nvd/`).
   NVD uses immutable `gen-<id>/` generations selected by the regular-file
-  `nvd/current`; scans never read `staging-<id>/` or unselected generations.
+  `nvd/current`; a scan pins that path for the whole enrich. The previous
+  generation is retained; GC and `hfai clean` take a flock on `nvd/lock`
+  and do not delete a generation a scan may still be reading.
 - **Freshness metadata**: alongside each cached blob, a sidecar file
   records fetch time, the source URL, `ETag`/`Last-Modified` if the server
   sent one, and a schema/format version so a future HFAI version can

@@ -193,8 +193,16 @@ func TestNVDStagingAndOldGenerationAreNeverRead(t *testing.T) {
 	if _, e := os.Stat(stage); !os.IsNotExist(e) {
 		t.Fatal("staging not collected")
 	}
+	if _, e := os.Stat(old); e != nil {
+		t.Fatal("previous generation was collected too early")
+	}
+	if readPointer(root, nvdPreviousName) != filepath.Base(old) {
+		t.Fatalf("previous pointer: %q, want %s", readPointer(root, nvdPreviousName), filepath.Base(old))
+	}
+	s.set("nvdcve-2.0-modified", `{"vulnerabilities":[{"cve":{"id":"CVE-2002-0001","metrics":{"cvssMetricV31":[{"type":"Primary","cvssData":{"baseScore":8.0}}]}}}]}`)
+	runUpdate(t, c, now.Add(2*time.Hour))
 	if _, e := os.Stat(old); !os.IsNotExist(e) {
-		t.Fatal("old generation not collected")
+		t.Fatal("old generation not collected after the next update")
 	}
 }
 
@@ -264,27 +272,29 @@ func TestUpdateNVDLeftoverGenerationIgnoredUntilGC(t *testing.T) {
 	s.set("nvdcve-2.0-modified", `{"vulnerabilities":[{"cve":{"id":"CVE-2002-0001","metrics":{"cvssMetricV31":[{"type":"Primary","cvssData":{"baseScore":9.0}}]}}}]}`)
 	runUpdate(t, c, now.Add(time.Hour))
 	cur, _ := c.nvdPublishedDir()
-	// Simulate a crash during GC: put the old generation back beside current.
-	if e := os.Mkdir(first, 0o755); e != nil && !os.IsExist(e) {
-		// first was collected; recreate a decoy with a stale overlay score
-		if e = os.MkdirAll(first, 0o755); e != nil {
-			t.Fatal(e)
-		}
+	// first is retained as previous; add a leftover generation that is neither.
+	decoy := filepath.Join(c.nvdCachePath(), "gen-leftover")
+	if e := os.MkdirAll(decoy, 0o755); e != nil {
+		t.Fatal(e)
 	}
-	_ = os.WriteFile(filepath.Join(first, nvdOverlayName), []byte("not-an-overlay\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(decoy, nvdOverlayName), []byte("not-an-overlay\n"), 0o644)
 	res := correlate.Result{Findings: []correlate.Finding{{CVE: "CVE-2002-0001", Exposure: correlate.VulnerableNoFix}}}
 	c.EnrichNVD(context.Background(), &res)
 	if res.Findings[0].CVSSBaseScore == nil || *res.Findings[0].CVSSBaseScore != 9 {
 		t.Fatalf("enrich must use current, not a leftover generation: %+v", res.Findings[0])
 	}
+	if first == cur {
+		t.Fatal("expected a new current generation")
+	}
+	if _, e := os.Stat(first); e != nil {
+		t.Fatal("previous generation should still be kept")
+	}
 	runUpdate(t, c, now.Add(2*time.Hour))
-	if _, e := os.Stat(first); !os.IsNotExist(e) && first != cur {
-		// If first path was recreated as a leftover gen dir, GC on the no-op update should remove it.
-		if filepath.Base(first) != filepath.Base(cur) {
-			if _, e = os.Stat(first); !os.IsNotExist(e) {
-				t.Fatal("leftover generation was not collected")
-			}
-		}
+	if _, e := os.Stat(decoy); !os.IsNotExist(e) {
+		t.Fatal("leftover generation was not collected")
+	}
+	if _, e := os.Stat(first); e != nil {
+		t.Fatal("previous generation was collected")
 	}
 }
 
@@ -303,5 +313,75 @@ func TestUpdateNVDColdFailureLeavesNoBase(t *testing.T) {
 	}
 	if _, e := os.Stat(filepath.Join(c.nvdCachePath(), "current")); !os.IsNotExist(e) {
 		t.Fatal("failed cold update published current")
+	}
+}
+
+func TestEnrichNVDUsesPinnedGeneration(t *testing.T) {
+	s := newNVDServer(t, updateDocs())
+	c := s.client(t)
+	now := time.Date(2002, 6, 1, 0, 0, 0, 0, time.UTC)
+	runUpdate(t, c, now)
+	pinned, _ := c.nvdPublishedDir()
+	s.set("nvdcve-2.0-modified", `{"vulnerabilities":[{"cve":{"id":"CVE-2002-0001","metrics":{"cvssMetricV31":[{"type":"Primary","cvssData":{"baseScore":9.0}}]}}}]}`)
+	runUpdate(t, c, now.Add(time.Hour))
+	cur, _ := c.nvdPublishedDir()
+	if cur == pinned {
+		t.Fatal("update did not publish a new generation")
+	}
+	years := map[string]map[string]bool{"2002": {"CVE-2002-0001": true}}
+	res := correlate.Result{Findings: []correlate.Finding{{CVE: "CVE-2002-0001", Exposure: correlate.VulnerableNoFix}}}
+	c.enrichNVDAt(pinned, true, years, &res)
+	if res.Findings[0].CVSSBaseScore == nil || *res.Findings[0].CVSSBaseScore != 5 {
+		t.Fatalf("pinned generation mixed with the new overlay: %+v", res.Findings[0])
+	}
+	curRes := correlate.Result{Findings: []correlate.Finding{{CVE: "CVE-2002-0001", Exposure: correlate.VulnerableNoFix}}}
+	c.EnrichNVD(context.Background(), &curRes)
+	if curRes.Findings[0].CVSSBaseScore == nil || *curRes.Findings[0].CVSSBaseScore != 9 {
+		t.Fatalf("current generation should apply the new overlay: %+v", curRes.Findings[0])
+	}
+}
+
+func TestGCSkipsWhenLockHeld(t *testing.T) {
+	s := newNVDServer(t, updateDocs())
+	c := s.client(t)
+	now := time.Date(2002, 6, 1, 0, 0, 0, 0, time.UTC)
+	runUpdate(t, c, now)
+	root := c.nvdCachePath()
+	cur, _ := c.nvdPublishedDir()
+	stage := filepath.Join(root, "staging-held")
+	extra := filepath.Join(root, "gen-extra")
+	if e := os.Mkdir(stage, 0o755); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.Mkdir(extra, 0o755); e != nil {
+		t.Fatal(e)
+	}
+	lk, e := OpenNVDLock(root)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = LockNVDShared(lk); e != nil {
+		t.Fatal(e)
+	}
+	c.gcNVD(true)
+	if _, e = os.Stat(stage); e != nil {
+		t.Fatal("GC collected staging while the shared lock was held")
+	}
+	if _, e = os.Stat(extra); e != nil {
+		t.Fatal("GC collected an extra generation while the shared lock was held")
+	}
+	if e = UnlockNVD(lk); e != nil {
+		t.Fatal(e)
+	}
+	lk.Close()
+	c.gcNVD(true)
+	if _, e = os.Stat(stage); !os.IsNotExist(e) {
+		t.Fatal("staging not collected after unlock")
+	}
+	if _, e = os.Stat(extra); !os.IsNotExist(e) {
+		t.Fatal("extra generation not collected after unlock")
+	}
+	if _, e = os.Stat(cur); e != nil {
+		t.Fatal("current generation was collected")
 	}
 }

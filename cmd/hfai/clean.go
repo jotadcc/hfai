@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/jotadcc/hfai/internal/cache"
+	"github.com/jotadcc/hfai/internal/feeds"
 )
 
 // cleanRoot resolves the same cache root a Cache would use, honoring a test
@@ -57,6 +58,32 @@ func cleanCommand(stdout, stderr io.Writer, all, yes bool) int {
 		return 0
 	}
 
+	nvdDir := filepath.Join(root, "nvd")
+	exclusive := true
+	if _, err := os.Lstat(nvdDir); err == nil {
+		f, err := feeds.OpenNVDLock(nvdDir)
+		if err != nil {
+			fmt.Fprintf(stderr, "clean: %v\n", err)
+			return 4
+		}
+		ok, err := feeds.TryLockNVDExclusive(f)
+		if err != nil {
+			_ = f.Close()
+			fmt.Fprintf(stderr, "clean: %v\n", err)
+			return 4
+		}
+		if !ok {
+			_ = f.Close()
+			exclusive = false
+			if !yes {
+				fmt.Fprintf(stderr, "clean: the NVD database is in use by a scan; nothing was deleted. Retry later, or pass --yes to delete unused files while leaving the generation in use.\n")
+				return 4
+			}
+		} else {
+			defer func() { _ = feeds.UnlockNVD(f); _ = f.Close() }()
+		}
+	}
+
 	if !yes {
 		fmt.Fprintf(stderr, "This will delete %s at %s (%s, %d bytes).\nContinue? [y/N]: ", desc, target, humanSize(size), size)
 		line, _ := bufio.NewReader(stdinReader).ReadString('\n')
@@ -67,12 +94,63 @@ func cleanCommand(stdout, stderr io.Writer, all, yes bool) int {
 		}
 	}
 
-	if err := removeTree(root, target); err != nil {
+	if exclusive {
+		if err := removeTree(root, target); err != nil {
+			fmt.Fprintf(stderr, "clean: %v\n", err)
+			return 4
+		}
+		fmt.Fprintf(stdout, "Deleted %s at %s; freed %s (%d bytes).\n", desc, target, humanSize(size), size)
+		return 0
+	}
+	freed, err := cleanKeepingNVDInUse(root, all)
+	if err != nil {
 		fmt.Fprintf(stderr, "clean: %v\n", err)
 		return 4
 	}
-	fmt.Fprintf(stdout, "Deleted %s at %s; freed %s (%d bytes).\n", desc, target, humanSize(size), size)
+	fmt.Fprintf(stdout, "Deleted unused files; left the NVD generation in use at %s; freed %s (%d bytes).\n", nvdDir, humanSize(freed), freed)
 	return 0
+}
+
+func cleanKeepingNVDInUse(root string, all bool) (int64, error) {
+	nvd := filepath.Join(root, "nvd")
+	var freed int64
+	if all {
+		es, err := os.ReadDir(root)
+		if err != nil {
+			return 0, err
+		}
+		for _, e := range es {
+			if e.Name() == "nvd" {
+				continue
+			}
+			p := filepath.Join(root, e.Name())
+			sz, _, _ := treeSize(p)
+			if err := removeTree(root, p); err != nil {
+				return freed, err
+			}
+			freed += sz
+		}
+	}
+	keep := feeds.NVDProtectedNames(nvd)
+	es, err := os.ReadDir(nvd)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return freed, nil
+		}
+		return freed, err
+	}
+	for _, e := range es {
+		if keep[e.Name()] {
+			continue
+		}
+		p := filepath.Join(nvd, e.Name())
+		sz, _, _ := treeSize(p)
+		if err := removeTree(root, p); err != nil {
+			return freed, err
+		}
+		freed += sz
+	}
+	return freed, nil
 }
 
 // refuseSymlinkRoot rejects a cache root if any path component is a symlink, so
