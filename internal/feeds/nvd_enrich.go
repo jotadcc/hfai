@@ -55,10 +55,6 @@ func (c *Client) EnrichNVD(ctx context.Context, res *correlate.Result) {
 		res.Coverage = append(res.Coverage, correlate.CoverageGap{Source: "nvd", Reason: "incremental overlay is missing; not applying cached NVD severity. Run 'hfai update' to rebuild it", Advisory: true})
 		return
 	}
-	pendingPrune := map[string]bool{}
-	for _, y := range c.pendingPruneDue(st) {
-		pendingPrune[y] = true
-	}
 	keys := make([]string, 0, len(years))
 	for y := range years {
 		keys = append(keys, y)
@@ -93,20 +89,11 @@ func (c *Client) EnrichNVD(ctx context.Context, res *correlate.Result) {
 			continue
 		}
 		if ov, ok := overlay[f.CVE]; ok {
-			year := ""
-			if m := nvdCVEYear.FindStringSubmatch(f.CVE); m != nil {
-				year = m[1]
-			}
-			if year == "" || !pendingPrune[year] {
-				if ov == nil {
-					// Rejected by the modified feed: carries no severity.
-					continue
-				}
-				applyNVDScore(f, *ov)
+			if ov == nil {
 				continue
 			}
-			// PendingPrune: this overlay entry may predate a yearly blob that
-			// was already replaced; fall through to the yearly score.
+			applyNVDScore(f, *ov)
+			continue
 		}
 		m := nvdCVEYear.FindStringSubmatch(f.CVE)
 		if m == nil {

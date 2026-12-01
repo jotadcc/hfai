@@ -157,11 +157,12 @@ about 250 MB — under the previous "scan downloads NVD" behaviour, now removed.
 **Cold update.** Discover the year list, fetch every needed tiny `.meta` first,
 print the estimated download size (the sum of `gzSize` from those `.meta` files)
 and the year count, then download each `nvdcve-2.0-<YEAR>.json.gz` with progress.
-Each year keeps the existing guarantees: atomic validated replacement (gzip size,
-uncompressed size, SHA-256 and a complete JSON parse all checked before a blob is
-promoted), a last-known-good fallback on a failed refresh, and the compact
-per-year index rebuilt the same way. No more than one uncompressed year is held
-in memory at a time.
+Each year is validated by gzip size, uncompressed size, SHA-256 and a complete
+JSON parse before it enters a staged generation. The exact `.meta` bytes used
+for that validation are stored beside the blob and its bound compact index. A
+generation is published only after every required year succeeds, so failure
+leaves the previous generation selected. No more than one uncompressed year is
+held in memory at a time.
 
 **Incremental update.** If the last successful update is within the NVD
 "modified" feed window of **8 days**, `update` fetches `nvdcve-2.0-modified`
@@ -174,14 +175,19 @@ base is intact, `update` reports the database already up to date and downloads
 essentially nothing. If the last update is older than 8 days (the modified feed
 no longer covers the gap), `update` re-checks every year's `.meta` and
 re-downloads only the years whose SHA-256 changed, plus any newly published year.
-An apply/refresh that fails keeps the previous validated cache/index
-(last-known-good) and is reported. A longer per-request timeout is used for the
+An apply/refresh that fails keeps the previous immutable generation selected and
+is reported. A longer per-request timeout is used for the
 yearly/modified/recent bodies (the current-year feed is large), without changing
 the default timeout for the other feeds.
 
-**State.** `update` writes a schema-versioned `update-state.json` under the NVD
-cache dir recording the last successful update time, the years present, and the
-modified/recent feed hashes used to decide the incremental path.
+**State and publication.** Each update is assembled under `nvd/staging-<id>/`
+and renamed to an immutable `nvd/gen-<id>/` only after its yearly blobs,
+descriptors, indexes, overlay and `manifest.json` have been written and synced.
+The regular file `nvd/current` contains the selected generation directory name
+and is replaced atomically. Scans read only that directory and never staging or
+an unselected generation. The manifest records the last successful update,
+years, their descriptor hashes, and the modified/recent hashes. Startup and
+successful publication collect abandoned staging and unselected generations.
 
 Records marked Rejected are ignored (and dropped by an incremental update). NVD
 supplies severity only, never exposure or remediation.
@@ -230,12 +236,11 @@ fixed-version/installed-version pairs (from this assessment's fixtures) against
 `dpkg --compare-versions` output to catch any edge-case divergence before relying on
 it.
 
-The `nvd/` cache holds, per processed year, the validated `nvdcve-2.0-<YEAR>.json.gz`
-blob (with its `.meta.json` sidecar and `.lkg` last-known-good copies) and a
-compact `nvdcve-2.0-<YEAR>.index.jsonl`. The index's schema, source hash, sizes
-and checksum are checked before use; a missing or damaged index is rebuilt from
-the validated cached feed with no network access. The dir also holds
-`update-state.json` (the update bookkeeping above) and, after an incremental
-update, `modified-overlay.jsonl` (the modified/recent CVSS upserts and rejections
-layered over the year indexes at enrichment time). `hfai clean` deletes this
-whole `nvd/` subdirectory; `hfai clean --all` deletes the entire feed cache.
+The `nvd/` cache holds `current` and immutable `gen-<id>/` directories. A
+generation contains `manifest.json`, each validated
+`nvdcve-2.0-<YEAR>.json.gz`, the exact matching `.meta`, its bound
+`.index.jsonl`, and `modified-overlay.jsonl` (header-only when empty). The
+index's schema, source hash, sizes and checksum are checked before use. Legacy
+flat files from older releases remain readable until the next successful update
+migrates matching years by hardlink (or copy). `hfai clean` deletes this whole
+`nvd/` subdirectory; `hfai clean --all` deletes the entire feed cache.
