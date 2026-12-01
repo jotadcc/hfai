@@ -14,6 +14,7 @@ import (
 
 	"github.com/jotadcc/hfai/internal/cache"
 	"github.com/jotadcc/hfai/internal/correlate"
+	"io"
 )
 
 // nvdServer is a synthetic NVD feed origin: it serves a gzip body and matching
@@ -824,5 +825,79 @@ func TestUpdateNVDModifiedWinsOverRecent(t *testing.T) {
 	}
 	if res.Findings[2].CVSSBaseScore != nil {
 		t.Fatalf("modified rejection should beat a recent score: %+v", res.Findings[2])
+	}
+}
+
+func TestReconcileOverlayKeepsUnchangedYearEntries(t *testing.T) {
+	s := newNVDServer(t, map[string]string{
+		"nvdcve-2.0-2025":     yearDoc("2025", "CVE-2025-0001", 7.5),
+		"nvdcve-2.0-modified": `{"vulnerabilities":[]}`,
+		"nvdcve-2.0-recent":   `{"vulnerabilities":[]}`,
+	})
+	c := s.client(t)
+	ctx := context.Background()
+	if _, _, err := c.FetchNVDYearForUpdate(ctx, "2025", nil); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2025, 6, 10, 0, 0, 0, 0, time.UTC)
+	if err := c.writeNVDOverlay(map[string]*NVDSeverity{"CVE-2025-0001": nil}); err != nil {
+		t.Fatal(err)
+	}
+	// Complete refresh of the already-cached year: the yearly blob is unchanged,
+	// so the withdrawal in the overlay must be kept. The current modified feed
+	// no longer contains that CVE (it has aged out of the 8-day window).
+	summary, err := c.refreshNVDYearList(ctx, io.Discard, now, []string{"2025"}, c.nvdCachePath(), false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(summary.YearsFailed) != 0 {
+		t.Fatalf("refresh should be complete: %+v", summary)
+	}
+	overlay, err := c.loadNVDOverlay()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec, ok := overlay["CVE-2025-0001"]; !ok || rec != nil {
+		t.Fatalf("unchanged-year overlay withdrawal was dropped: %+v", overlay)
+	}
+	res := correlate.Result{Findings: []correlate.Finding{{CVE: "CVE-2025-0001", Exposure: correlate.VulnerableNoFix}}}
+	c.EnrichNVD(ctx, &res)
+	if res.Findings[0].CVSSBaseScore != nil {
+		t.Fatalf("stale yearly refresh restored an older score: %+v", res.Findings[0])
+	}
+}
+
+func TestReconcileOverlayDropsEntriesForRedownloadedYears(t *testing.T) {
+	s := newNVDServer(t, map[string]string{
+		"nvdcve-2.0-2025":     yearDoc("2025", "CVE-2025-0001", 7.5),
+		"nvdcve-2.0-modified": `{"vulnerabilities":[]}`,
+		"nvdcve-2.0-recent":   `{"vulnerabilities":[]}`,
+	})
+	c := s.client(t)
+	ctx := context.Background()
+	if _, _, err := c.FetchNVDYearForUpdate(ctx, "2025", nil); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2025, 6, 10, 0, 0, 0, 0, time.UTC)
+	// Overlay still has the old 7.5; the re-downloaded yearly feed is 9.0.
+	old := NVDSeverity{Score: 7.5, Version: "3.1", Type: "Primary"}
+	if err := c.writeNVDOverlay(map[string]*NVDSeverity{"CVE-2025-0001": &old}); err != nil {
+		t.Fatal(err)
+	}
+	s.set("nvdcve-2.0-2025", yearDoc("2025", "CVE-2025-0001", 9.0))
+	if _, err := c.refreshNVDYearList(ctx, io.Discard, now, []string{"2025"}, c.nvdCachePath(), false, true); err != nil {
+		t.Fatal(err)
+	}
+	overlay, err := c.loadNVDOverlay()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := overlay["CVE-2025-0001"]; ok {
+		t.Fatalf("re-downloaded year should drop the stale overlay entry: %+v", overlay)
+	}
+	res := correlate.Result{Findings: []correlate.Finding{{CVE: "CVE-2025-0001", Exposure: correlate.VulnerableNoFix}}}
+	c.EnrichNVD(ctx, &res)
+	if res.Findings[0].CVSSBaseScore == nil || *res.Findings[0].CVSSBaseScore != 9.0 {
+		t.Fatalf("expected the refreshed yearly score: %+v", res.Findings[0])
 	}
 }
