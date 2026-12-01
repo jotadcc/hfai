@@ -98,7 +98,10 @@ The script's contract with a release is:
   `sha256sum.txt`. A mismatch aborts the install.
 - Install the `hfai` binary from the archive root to `/usr/local/bin` when
   that directory is writable, otherwise `~/.local/bin`, or
-  `HFAI_INSTALL_DIR` if set. The script never invokes `sudo`.
+  `HFAI_INSTALL_DIR` if set. The script never invokes `sudo`. A
+  system-wide re-run must elevate `sh` (`curl ... | sudo sh`), not
+  `curl`. Environment variables such as `HFAI_VERSION` and
+  `HFAI_INSTALL_DIR` must be set on the `sh` side of the pipe.
 - After a successful install, suggest running `hfai update` and then
   `hfai`.
 

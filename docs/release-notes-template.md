@@ -43,7 +43,7 @@ One-line installer (Linux amd64/arm64; verifies `sha256sum.txt`):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/jotadcc/hfai/main/install.sh | sh
-# optional: HFAI_VERSION=vX.Y.Z curl -fsSL ... | sh
+# optional: curl -fsSL ... | HFAI_VERSION=vX.Y.Z sh
 hfai update
 hfai
 ```
