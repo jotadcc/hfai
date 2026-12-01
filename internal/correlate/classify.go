@@ -100,6 +100,13 @@ func validateDebianVersion(ver string) error {
 	return nil
 }
 
+// ValidateDebianVersion reports whether ver is a syntactically valid Debian
+// package version (Debian Policy §5.6.12). It is the exported entry point to
+// validateDebianVersion for callers outside this package — the Debian feed
+// provider validates a tracker row's fixed_version with it before mapping
+// (design §5.1), so both sides share one strict parse and can never diverge.
+func ValidateDebianVersion(ver string) error { return validateDebianVersion(ver) }
+
 // compareVersions returns the sign of a - b using full Debian EVR semantics,
 // after validating both strings. It returns an error if either string fails
 // the strict §5.6.12 check so callers can fail closed to UNKNOWN rather than

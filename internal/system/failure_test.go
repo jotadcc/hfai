@@ -35,7 +35,7 @@ func TestDetectUnsupportedDistros(t *testing.T) {
 	for _, tc := range []struct {
 		name, osRelease, arch, wantContains string
 	}{
-		{"debian 12", "ID=debian\nVERSION_ID=\"12\"\nVERSION_CODENAME=bookworm\n", "amd64", "ubuntu 24.04 (noble)"},
+		{"debian 10 (buster, not in registry)", "ID=debian\nVERSION_ID=\"10\"\nVERSION_CODENAME=buster\n", "amd64", "ubuntu 24.04 (noble)"},
 		{"ubuntu 22.04 (not in registry)", "ID=ubuntu\nVERSION_ID=\"22.04\"\nVERSION_CODENAME=jammy\n", "amd64", "ubuntu 24.04 (noble)"},
 		{"ubuntu 24.10 (rejected, end of life)", "ID=ubuntu\nVERSION_ID=\"24.10\"\nVERSION_CODENAME=oracular\n", "amd64", "end of life"},
 	} {

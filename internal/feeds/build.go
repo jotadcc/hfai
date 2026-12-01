@@ -48,14 +48,15 @@ type BuildOptions struct {
 	Inventory inventory.Inventory
 }
 
-// BuildFeedSet fetches the configured feeds and assembles a correlate.FeedSet.
-// Primary-feed outages are recorded as SourceStatus{Available:false} so the
-// engine records a blocking CoverageGap. Enrichment failures (KEV, NVD,
-// Launchpad) are swallowed (fail-soft). A CVE Tracker cross-check failure is
-// fail-soft too — it never aborts the scan — but is recorded as an
-// advisory-only CoverageGap so the skipped cross-check is visible rather than
-// silent.
-func (c *Client) BuildFeedSet(ctx context.Context, opts BuildOptions) correlate.FeedSet {
+// buildUbuntu fetches the configured Canonical feeds and assembles a
+// correlate.FeedSet. It is the Ubuntu provider's Build body (see provider.go;
+// BuildFeedSet selects a provider by family). Primary-feed outages are recorded
+// as SourceStatus{Available:false} so the engine records a blocking CoverageGap.
+// Enrichment failures (KEV, NVD, Launchpad) are swallowed (fail-soft). A CVE
+// Tracker cross-check failure is fail-soft too — it never aborts the scan — but
+// is recorded as an advisory-only CoverageGap so the skipped cross-check is
+// visible rather than silent.
+func (c *Client) buildUbuntu(ctx context.Context, opts BuildOptions) correlate.FeedSet {
 	fs := correlate.FeedSet{
 		Advisories:  map[string][]correlate.Advisory{},
 		Remediation: map[string]correlate.RemediationEvidence{},
@@ -163,25 +164,8 @@ func (c *Client) BuildFeedSet(ctx context.Context, opts BuildOptions) correlate.
 		}
 	}
 
-	// Enrichment: CISA KEV.
-	if opts.EnableKEV {
-		if set, fr, err := c.FetchKEV(ctx); err == nil {
-			fs.KEV = set
-			fs.Freshness = append(fs.Freshness, freshnessToShared(fr))
-		}
-	}
-
-	// Enrichment: NVD (per CVE).
-	for _, cve := range opts.NVDCVEs {
-		if m, _, err := c.FetchNVD(ctx, cve); err == nil {
-			if fs.NVD == nil {
-				fs.NVD = map[string]float64{}
-			}
-			for k, v := range m {
-				fs.NVD[k] = v
-			}
-		}
-	}
+	// Enrichment: CISA KEV and NVD (family-independent, shared with Debian).
+	c.enrichShared(ctx, &fs, opts)
 
 	// Remediation evidence: Launchpad (fail-soft; absence => UNKNOWN later).
 	if opts.EnableLaunchpad {

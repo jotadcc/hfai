@@ -163,7 +163,39 @@ func Summary(w io.Writer, res score.Result, findings []correlate.Finding, nonRun
 	}
 	actions(p, res)
 	findingsList(p, res, findings, opts)
+	informationalFindings(p, res)
 	return p.err
+}
+
+// informationalFindings lists the Debian "unimportant" findings scored at zero
+// weight (§5.3). They do not contribute to the score, but they are shown here
+// with their real exposure state so they never silently disappear or read as
+// clean.
+func informationalFindings(p *writer, res score.Result) {
+	if len(res.Informational) == 0 {
+		return
+	}
+	p.printf("\n%s\n", p.paint(colorBold, fmt.Sprintf("Informational (%d, not scored)", len(res.Informational))))
+	for _, l := range wrap("marked unimportant by Debian; shown with their real exposure, not counted toward the score", p.width-2) {
+		p.printf("  %s\n", p.paint(colorDim, l))
+	}
+	const maxShown = 15
+	for i, inf := range res.Informational {
+		if i == maxShown {
+			p.printf("  ... and %d more\n", len(res.Informational)-maxShown)
+			break
+		}
+		cve := inf.CVE
+		if cve == "" {
+			cve = "(no CVE)"
+		}
+		pri := inf.Priority
+		if pri == "" {
+			pri = "no priority"
+		}
+		line := fmt.Sprintf("%-16s %-18s %-24s %s", cve, inf.Component, strings.ToLower(strings.ReplaceAll(inf.Exposure, "_", " ")), pri)
+		p.printWrapped("  ", line)
+	}
 }
 
 // otherKernels lists installed kernel images other than the running one. Only

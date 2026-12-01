@@ -327,13 +327,15 @@ and never changes the exit code — the scan itself still succeeded.
 
 ## Limitations
 
-- **Supported Ubuntu releases only (amd64/arm64).** Any other distro, an
-  Ubuntu release outside the registry (including end-of-life releases
-  Canonical no longer publishes usable data for), or an unsupported
+- **Supported Ubuntu and Debian releases only (amd64/arm64).** Any other
+  distro, a release outside the registry (including end-of-life releases
+  a vendor no longer publishes usable data for), or an unsupported
   architecture fails system detection (exit code 2). An unknown distro or
   release gets a message naming every currently supported release, a
   rejected release gets its rejection reason, and an unsupported
-  architecture is named in the error. See
+  architecture is named in the error. Derivatives (Linux Mint, Pop!_OS,
+  Kali, Raspberry Pi OS, ...) are not matched against their parent's feeds:
+  `ID_LIKE` is ignored. See
   [Supported distros and roadmap](#supported-distros-and-roadmap).
 - **Remediation evidence is incomplete.** Without Launchpad or a host
   `apt-cache policy` check, HFAI usually can't confirm that a fix is
@@ -360,10 +362,11 @@ and never changes the exit code — the scan itself still succeeded.
 | Order | Distro | Status |
 |---|---|---|
 | 1 | **Ubuntu 24.04**, 25.10, 26.04 and 26.10 (amd64, arm64) | Supported |
-| 2 | Debian 11, 12 and 13 | Planned |
-| 3 | RHEL, Rocky Linux, AlmaLinux | Planned |
-| 4 | Amazon Linux 2023 | Planned |
-| 5 | Fedora, Arch Linux | Planned |
+| 2 | **Debian 12 (bookworm) and 13 (trixie)** (amd64, arm64) | Supported |
+| 3 | **Debian 11 (bullseye)** (amd64, arm64) | Supported, end-of-life |
+| 4 | RHEL, Rocky Linux, AlmaLinux | Planned |
+| 5 | Amazon Linux 2023 | Planned |
+| 6 | Fedora, Arch Linux | Planned |
 
 Ubuntu 25.10, 26.04 and 26.10 are fully assessed the same way as 24.04:
 both OSV and OVAL are fetched and matched against the exact ecosystem
@@ -371,6 +374,20 @@ strings and file names `internal/distro`'s registry lists for each release.
 Ubuntu 25.10 is past its standard support window and carries an
 unsupported-release notice with a MODERATE score floor (`docs/scoring.md`
 §End-of-life releases).
+
+Debian 12 (bookworm) and 13 (trixie) are assessed from Debian's own data:
+the security-tracker JSON (status of record) and the Debian OSV archive are
+the two primary sources, reconciled the same way Ubuntu's OSV and OVAL are.
+Debian OVAL is not used (it is generated from the same tracker data and
+carries no DLAs), and Freexian ELTS is not used in v0.1.0. Debian 11
+(bullseye) reached end of standard security support on 2026-08-31: it is
+still scanned (from the Debian OSV `Debian:11` records, since the tracker
+dropped bullseye), every finding is shown, and the result carries an
+unsupported-release notice and a MODERATE score floor
+(`docs/scoring.md` §End-of-life releases) — it is not treated as a coverage
+gap. On Debian the running kernel is always reported as a single `UNKNOWN`
+kernel finding in v0.1.0: HFAI does not yet collect the boot-time evidence
+needed to prove which package-owned image is running.
 
 Ubuntu releases Canonical no longer publishes usable vendor data for
 (24.10, 25.04 at the time of writing) are rejected with a clear reason
@@ -384,7 +401,7 @@ Order and timing may change.
 
 ## How it compares
 
-HFAI doesn't try to replace general-purpose scanners such as [Trivy](https://github.com/aquasecurity/trivy), [Grype](https://github.com/anchore/grype) or [debsecan](https://salsa.debian.org/security-tools-team/debsecan). They are mature tools with a much wider scope. HFAI has a narrower aim: a vendor-authoritative, backport-aware answer to "how exposed is *this Ubuntu host*?", with an explainable score and uncertain states kept visible. If you need to scan container images, SBOMs or many ecosystems, use those tools. They can sit alongside HFAI.
+HFAI doesn't try to replace general-purpose scanners such as [Trivy](https://github.com/aquasecurity/trivy), [Grype](https://github.com/anchore/grype) or [debsecan](https://salsa.debian.org/security-tools-team/debsecan). They are mature tools with a much wider scope. HFAI has a narrower aim: a vendor-authoritative, backport-aware answer to "how exposed is *this Ubuntu or Debian host*?", with an explainable score and uncertain states kept visible. If you need to scan container images, SBOMs or many ecosystems, use those tools. They can sit alongside HFAI.
 
 ## Contributing
 
