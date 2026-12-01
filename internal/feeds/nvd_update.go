@@ -103,19 +103,27 @@ func (c *Client) UpdateNVD(ctx context.Context, opts NVDUpdateOptions) (NVDUpdat
 
 	if len(cachedYears) > 0 && state != nil && state.LastUpdate != "" && c.nvdStatedYearsPresent(state.Years) {
 		if last, err := time.Parse(time.RFC3339, state.LastUpdate); err == nil && now.Sub(last) <= nvdModifiedWindow {
-			if _, oerr := c.loadNVDOverlay(); oerr != nil {
-				// A corrupt overlay cannot be rebuilt from the 8-day modified
-				// feed alone; older incremental changes may have aged out of it.
-				// Refresh yearly feeds first (re-downloading any that changed or
-				// whose primary blob is missing), then rebuild the overlay from
-				// the current modified feed.
-				fmt.Fprintf(out, "NVD database: incremental overlay unreadable (%v); refreshing yearly feeds and rebuilding it\n", oerr)
+			_, oerr := c.loadNVDOverlay()
+			missingAppliedOverlay := state.ModifiedHash != "" && !c.nvdOverlayPresent()
+			commitState := true
+			if oerr != nil || missingAppliedOverlay {
+				// A missing or corrupt overlay cannot be rebuilt from the 8-day
+				// modified feed alone; older incremental changes may have aged out
+				// of it. Refresh yearly feeds first, then rebuild the overlay.
+				// If the yearly refresh is incomplete, do not stamp LastUpdate.
+				reason := "is missing"
+				if oerr != nil {
+					reason = oerr.Error()
+				}
+				fmt.Fprintf(out, "NVD database: incremental overlay %s; refreshing yearly feeds and rebuilding it\n", reason)
 				_ = c.clearNVDOverlay()
-				if summary, _ := c.fullNVD(ctx, out, now, cachedYears, cachePath, false); len(c.presentNVDYears()) == 0 {
+				summary, _ := c.refreshNVDYearList(ctx, out, now, cachedYears, cachePath, false, false)
+				if len(c.presentNVDYears()) == 0 {
 					return summary, fmt.Errorf("feeds: NVD update left no usable database")
 				}
+				commitState = len(summary.YearsFailed) == 0
 			}
-			return c.incrementalNVD(ctx, out, now, state, cachedYears, cachePath)
+			return c.incrementalNVD(ctx, out, now, state, cachedYears, cachePath, commitState)
 		}
 	}
 	return c.fullNVD(ctx, out, now, cachedYears, cachePath, len(cachedYears) == 0)
@@ -138,6 +146,15 @@ func (c *Client) fullNVD(ctx context.Context, out io.Writer, now time.Time, cach
 		}
 		return summary, fmt.Errorf("feeds: NVD update: no years to download: %w", derr)
 	}
+	return c.refreshNVDYearList(ctx, out, now, years, cachePath, cold, true)
+}
+
+// refreshNVDYearList confirms each listed year via a fresh .meta and
+// re-downloads those that are new or whose primary blob is missing or stale.
+// Overlay recovery passes only already-cached years so it does not treat
+// unpublished (or not-yet-cached) years as a failed refresh.
+func (c *Client) refreshNVDYearList(ctx context.Context, out io.Writer, now time.Time, years []string, cachePath string, cold bool, commitState bool) (NVDUpdateSummary, error) {
+	summary := NVDUpdateSummary{CachePath: cachePath}
 
 	metas := map[string]nvdMeta{}
 	var toDownload []string
@@ -182,7 +199,7 @@ func (c *Client) fullNVD(ctx context.Context, out io.Writer, now time.Time, cach
 	if len(present) == 0 {
 		return summary, fmt.Errorf("feeds: NVD update left no usable database")
 	}
-	if len(summary.YearsFailed) == 0 {
+	if commitState && len(summary.YearsFailed) == 0 {
 		// Only a complete refresh — every discovered year confirmed via a fresh
 		// .meta, and every download stored a newly validated blob — may drop the
 		// overlay and advance LastUpdate. A partial run keeps both so the next
@@ -200,7 +217,7 @@ func (c *Client) fullNVD(ctx context.Context, out io.Writer, now time.Time, cach
 // without re-downloading unchanged yearly feeds. If the descriptors are
 // unchanged and the local indexes are intact it downloads nothing and reports
 // the database already up to date.
-func (c *Client) incrementalNVD(ctx context.Context, out io.Writer, now time.Time, state *NVDUpdateState, cachedYears []string, cachePath string) (NVDUpdateSummary, error) {
+func (c *Client) incrementalNVD(ctx context.Context, out io.Writer, now time.Time, state *NVDUpdateState, cachedYears []string, cachePath string, commitState bool) (NVDUpdateSummary, error) {
 	summary := NVDUpdateSummary{Incremental: true, CachePath: cachePath, YearsUnchanged: cachedYears}
 
 	modMeta, ok := c.fetchNVDMeta(ctx, "nvdcve-2.0-modified")
@@ -215,7 +232,9 @@ func (c *Client) incrementalNVD(ctx context.Context, out io.Writer, now time.Tim
 	if unchanged && c.nvdBaseIntact(cachedYears) && c.nvdOverlayPresent() {
 		summary.UpToDate = true
 		fmt.Fprintf(out, "NVD database is already up to date; nothing to download (%s).\n", cachePath)
-		_ = c.saveNVDState(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: now.UTC().Format(time.RFC3339), Years: cachedYears, ModifiedHash: modMeta.hash, RecentHash: nvdRecentHash(recOK, recMeta)})
+		if commitState {
+			_ = c.saveNVDState(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: now.UTC().Format(time.RFC3339), Years: cachedYears, ModifiedHash: modMeta.hash, RecentHash: nvdRecentHash(recOK, recMeta)})
+		}
 		return summary, nil
 	}
 
@@ -263,6 +282,7 @@ func (c *Client) incrementalNVD(ctx context.Context, out io.Writer, now time.Tim
 			fmt.Fprintf(out, "  [%d/%d] %s (%s) ... ", i+1, len(missingYears), y, humanBytes(missingMeta[y].gzSize))
 			_, _, e := c.FetchNVDYearForUpdate(ctx, y, nil)
 			if e != nil {
+				summary.YearsFailed = append(summary.YearsFailed, y)
 				fmt.Fprintf(out, "failed: %v\n", e)
 				continue
 			}
@@ -295,7 +315,7 @@ func (c *Client) incrementalNVD(ctx context.Context, out io.Writer, now time.Tim
 	present := c.presentNVDYears()
 	summary.YearsUnchanged = present
 	fmt.Fprintf(out, "Applied %d severity updates and %d rejections from the modified feed.\n", len(ups), len(rej))
-	if len(summary.YearsFailed) == 0 {
+	if commitState && len(summary.YearsFailed) == 0 {
 		_ = c.saveNVDState(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: now.UTC().Format(time.RFC3339), Years: present, ModifiedHash: modMeta.hash, RecentHash: nvdRecentHash(recOK, recMeta)})
 	} else {
 		fmt.Fprintf(out, "  warning: refresh incomplete; not updating the last-update timestamp\n")
