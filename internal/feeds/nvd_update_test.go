@@ -1,0 +1,300 @@
+package feeds
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jotadcc/hfai/internal/cache"
+	"github.com/jotadcc/hfai/internal/correlate"
+)
+
+// nvdServer is a synthetic NVD feed origin: it serves a gzip body and matching
+// .meta for each configured feed base (e.g. "nvdcve-2.0-2003"), 404s everything
+// else (so year probing stops), and records request paths. All CVE records are
+// synthetic.
+type nvdServer struct {
+	mu    sync.Mutex
+	feeds map[string]nvdServerFeed
+	hits  map[string]int
+	srv   *httptest.Server
+}
+
+type nvdServerFeed struct {
+	body []byte
+	meta string
+}
+
+func newNVDServer(t *testing.T, docs map[string]string) *nvdServer {
+	t.Helper()
+	s := &nvdServer{feeds: map[string]nvdServerFeed{}, hits: map[string]int{}}
+	for base, doc := range docs {
+		s.set(base, doc)
+	}
+	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		s.hits[r.URL.Path]++
+		path := strings.TrimPrefix(r.URL.Path, "/")
+		var base, kind string
+		switch {
+		case strings.HasSuffix(path, ".meta"):
+			base, kind = strings.TrimSuffix(path, ".meta"), "meta"
+		case strings.HasSuffix(path, ".json.gz"):
+			base, kind = strings.TrimSuffix(path, ".json.gz"), "gz"
+		}
+		f, ok := s.feeds[base]
+		s.mu.Unlock()
+		if kind == "" || !ok {
+			http.NotFound(w, r)
+			return
+		}
+		if kind == "meta" {
+			_, _ = w.Write([]byte(f.meta))
+		} else {
+			_, _ = w.Write(f.body)
+		}
+	}))
+	t.Cleanup(s.srv.Close)
+	return s
+}
+
+func (s *nvdServer) set(base, doc string) {
+	body, meta := gzipFeed(doc)
+	s.mu.Lock()
+	s.feeds[base] = nvdServerFeed{body, meta}
+	s.mu.Unlock()
+}
+
+func (s *nvdServer) hit(path string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.hits[path]
+}
+
+func (s *nvdServer) client(t *testing.T) *Client {
+	t.Helper()
+	ch, err := cache.New(cache.Config{Root: t.TempDir(), HTTPClient: s.srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := NewClient(ch)
+	c.NVDFeedURL = s.srv.URL
+	return c
+}
+
+func yearDoc(year, cve string, score float64) string {
+	return `{"vulnerabilities":[{"cve":{"id":"` + cve + `","metrics":{"cvssMetricV31":[{"type":"Primary","cvssData":{"baseScore":` + ftoa(score) + `}}]}}}]}`
+}
+
+func ftoa(f float64) string {
+	switch f {
+	case 3:
+		return "3.0"
+	case 5:
+		return "5.0"
+	case 6:
+		return "6.0"
+	case 7.5:
+		return "7.5"
+	case 9:
+		return "9.0"
+	}
+	return "7.5"
+}
+
+func TestUpdateNVDColdDownloadsEveryYear(t *testing.T) {
+	docs := map[string]string{
+		"nvdcve-2.0-2002": yearDoc("2002", "CVE-2002-0001", 3),
+		"nvdcve-2.0-2003": yearDoc("2003", "CVE-2003-0001", 7.5),
+		"nvdcve-2.0-2004": yearDoc("2004", "CVE-2004-0001", 9),
+	}
+	s := newNVDServer(t, docs)
+	c := s.client(t)
+
+	now := time.Date(2004, 6, 1, 0, 0, 0, 0, time.UTC)
+	summary, err := c.UpdateNVD(context.Background(), NVDUpdateOptions{Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var wantEstimate int64
+	for base := range docs {
+		m, ok := c.fetchNVDMeta(context.Background(), base)
+		if !ok {
+			t.Fatalf("meta for %s", base)
+		}
+		wantEstimate += m.gzSize
+	}
+	if summary.EstimatedBytes != wantEstimate {
+		t.Fatalf("estimate %d, want %d (sum of meta gzSize)", summary.EstimatedBytes, wantEstimate)
+	}
+	if len(summary.YearsUpdated) != 3 {
+		t.Fatalf("years updated: %v", summary.YearsUpdated)
+	}
+	for y := range docs {
+		if s.hit("/"+y+".json.gz") != 1 {
+			t.Fatalf("%s downloaded %d times", y, s.hit("/"+y+".json.gz"))
+		}
+	}
+
+	// State and indexes are written; enrichment then works offline.
+	st, err := c.loadNVDState()
+	if err != nil || len(st.Years) != 3 {
+		t.Fatalf("state: %+v %v", st, err)
+	}
+	res := correlate.Result{Findings: []correlate.Finding{{CVE: "CVE-2003-0001", Exposure: correlate.VulnerableNoFix}}}
+	before := s.hit("/nvdcve-2.0-2003.json.gz") + s.hit("/nvdcve-2.0-2003.meta")
+	c.EnrichNVD(context.Background(), &res)
+	if res.Findings[0].CVSSBaseScore == nil || *res.Findings[0].CVSSBaseScore != 7.5 {
+		t.Fatalf("offline enrichment: %+v", res.Findings[0])
+	}
+	if after := s.hit("/nvdcve-2.0-2003.json.gz") + s.hit("/nvdcve-2.0-2003.meta"); after != before {
+		t.Fatalf("enrichment hit the network: %d != %d", after, before)
+	}
+}
+
+func TestUpdateNVDIncrementalAppliesModified(t *testing.T) {
+	s := newNVDServer(t, map[string]string{
+		"nvdcve-2.0-2025": yearDoc("2025", "CVE-2025-0001", 5),
+		// modified changes CVE-2025-0001 to 9.0, rejects CVE-2025-0009, adds 0002.
+		"nvdcve-2.0-modified": `{"vulnerabilities":[{"cve":{"id":"CVE-2025-0001","metrics":{"cvssMetricV31":[{"type":"Primary","cvssData":{"baseScore":9.0}}]}}},{"cve":{"id":"CVE-2025-0009","vulnStatus":"Rejected"}},{"cve":{"id":"CVE-2025-0002","metrics":{"cvssMetricV31":[{"type":"Primary","cvssData":{"baseScore":6.0}}]}}}]}`,
+		"nvdcve-2.0-recent":   `{"vulnerabilities":[]}`,
+	})
+	c := s.client(t)
+	ctx := context.Background()
+
+	// Seed a base and an update-state dated one day ago (inside the 8-day window).
+	if _, _, err := c.FetchNVDYearForUpdate(ctx, "2025", nil); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2025, 6, 10, 0, 0, 0, 0, time.UTC)
+	if err := c.saveNVDState(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: now.Add(-24 * time.Hour).Format(time.RFC3339), Years: []string{"2025"}, ModifiedHash: "stale"}); err != nil {
+		t.Fatal(err)
+	}
+	gzBefore := s.hit("/nvdcve-2.0-2025.json.gz")
+
+	summary, err := c.UpdateNVD(ctx, NVDUpdateOptions{Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !summary.Incremental {
+		t.Fatalf("expected incremental update: %+v", summary)
+	}
+	if s.hit("/nvdcve-2.0-2025.json.gz") != gzBefore {
+		t.Fatalf("yearly feed re-downloaded during incremental update")
+	}
+	if s.hit("/nvdcve-2.0-modified.json.gz") != 1 {
+		t.Fatalf("modified feed not applied: %v", s.hits)
+	}
+
+	res := correlate.Result{Findings: []correlate.Finding{
+		{CVE: "CVE-2025-0001", Exposure: correlate.VulnerableNoFix}, // overlay overrides 5.0 -> 9.0
+		{CVE: "CVE-2025-0002", Exposure: correlate.VulnerableNoFix}, // new via overlay -> 6.0
+		{CVE: "CVE-2025-0009", Exposure: correlate.VulnerableNoFix}, // rejected -> no severity
+	}}
+	c.EnrichNVD(ctx, &res)
+	if res.Findings[0].CVSSBaseScore == nil || *res.Findings[0].CVSSBaseScore != 9.0 {
+		t.Fatalf("score update not applied: %+v", res.Findings[0])
+	}
+	if res.Findings[1].CVSSBaseScore == nil || *res.Findings[1].CVSSBaseScore != 6.0 {
+		t.Fatalf("new CVE not applied: %+v", res.Findings[1])
+	}
+	if res.Findings[2].CVSSBaseScore != nil {
+		t.Fatalf("rejected CVE should not be enriched: %+v", res.Findings[2])
+	}
+
+	// Running again with the modified feed unchanged downloads essentially nothing.
+	modBefore := s.hit("/nvdcve-2.0-modified.json.gz")
+	again, err := c.UpdateNVD(ctx, NVDUpdateOptions{Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !again.UpToDate {
+		t.Fatalf("expected up-to-date: %+v", again)
+	}
+	if s.hit("/nvdcve-2.0-modified.json.gz") != modBefore {
+		t.Fatalf("modified feed re-downloaded when unchanged")
+	}
+}
+
+func TestUpdateNVDAfterWindowReDownloadsOnlyChanged(t *testing.T) {
+	s := newNVDServer(t, map[string]string{
+		"nvdcve-2.0-2024": yearDoc("2024", "CVE-2024-0001", 5),
+		"nvdcve-2.0-2025": yearDoc("2025", "CVE-2025-0001", 5),
+	})
+	c := s.client(t)
+	ctx := context.Background()
+
+	for _, y := range []string{"2024", "2025"} {
+		if _, _, err := c.FetchNVDYearForUpdate(ctx, y, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Date(2025, 6, 10, 0, 0, 0, 0, time.UTC)
+	// Last update 9 days ago: outside the 8-day modified window.
+	if err := c.saveNVDState(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: now.Add(-9 * 24 * time.Hour).Format(time.RFC3339), Years: []string{"2024", "2025"}}); err != nil {
+		t.Fatal(err)
+	}
+	// 2025 changes; 2024 does not; a new 2026 is published (found by probing).
+	s.set("nvdcve-2.0-2025", yearDoc("2025", "CVE-2025-0001", 9))
+	s.set("nvdcve-2.0-2026", yearDoc("2026", "CVE-2026-0001", 7.5))
+
+	gz24, gz25 := s.hit("/nvdcve-2.0-2024.json.gz"), s.hit("/nvdcve-2.0-2025.json.gz")
+	if _, err := c.UpdateNVD(ctx, NVDUpdateOptions{Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	if s.hit("/nvdcve-2.0-2024.json.gz") != gz24 {
+		t.Fatalf("unchanged 2024 was re-downloaded")
+	}
+	if s.hit("/nvdcve-2.0-2025.json.gz") != gz25+1 {
+		t.Fatalf("changed 2025 was not re-downloaded exactly once")
+	}
+	if s.hit("/nvdcve-2.0-2026.json.gz") != 1 {
+		t.Fatalf("newly published 2026 was not downloaded: %v", s.hits)
+	}
+
+	// The refreshed 2025 score is visible offline.
+	res := correlate.Result{Findings: []correlate.Finding{{CVE: "CVE-2025-0001", Exposure: correlate.VulnerableNoFix}}}
+	c.EnrichNVD(ctx, &res)
+	if res.Findings[0].CVSSBaseScore == nil || *res.Findings[0].CVSSBaseScore != 9.0 {
+		t.Fatalf("refreshed score not visible: %+v", res.Findings[0])
+	}
+}
+
+func TestUpdateNVDFallbackKeepsPreviousCache(t *testing.T) {
+	s := newNVDServer(t, map[string]string{
+		"nvdcve-2.0-2025": yearDoc("2025", "CVE-2025-0001", 7.5),
+	})
+	c := s.client(t)
+	ctx := context.Background()
+
+	if _, _, err := c.FetchNVDYearForUpdate(ctx, "2025", nil); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2025, 6, 10, 0, 0, 0, 0, time.UTC)
+	if err := c.saveNVDState(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: now.Add(-30 * 24 * time.Hour).Format(time.RFC3339), Years: []string{"2025"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Serve a changed descriptor (so a download is attempted) whose body does not
+	// match it: the validated download is rejected and the previous cache is kept.
+	oldBody, _ := gzipFeed(yearDoc("2025", "CVE-2025-0001", 7.5))
+	_, newMeta := gzipFeed(yearDoc("2025", "CVE-2025-0001", 9))
+	s.mu.Lock()
+	s.feeds["nvdcve-2.0-2025"] = nvdServerFeed{body: oldBody, meta: newMeta}
+	s.mu.Unlock()
+
+	if _, err := c.UpdateNVD(ctx, NVDUpdateOptions{Now: now}); err != nil {
+		t.Fatalf("update should keep a usable base, got %v", err)
+	}
+	// The old, validated score is still what enrichment sees.
+	res := correlate.Result{Findings: []correlate.Finding{{CVE: "CVE-2025-0001", Exposure: correlate.VulnerableNoFix}}}
+	c.EnrichNVD(ctx, &res)
+	if res.Findings[0].CVSSBaseScore == nil || *res.Findings[0].CVSSBaseScore != 7.5 {
+		t.Fatalf("fallback lost the previous data: %+v", res.Findings[0])
+	}
+}

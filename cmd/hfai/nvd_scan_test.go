@@ -1,0 +1,258 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jotadcc/hfai/internal/correlate"
+	"github.com/jotadcc/hfai/internal/dpkg"
+	"github.com/jotadcc/hfai/internal/inventory"
+)
+
+var errSyntheticUpdate = errors.New("synthetic update failure")
+
+// failReader fails on any read, proving a path did not consult stdin.
+type failReader struct{ t *testing.T }
+
+func (f failReader) Read([]byte) (int, error) {
+	f.t.Fatal("stdin was read when it should not have been")
+	return 0, io.EOF
+}
+
+// scanNVDHarness wires a synthetic scan pipeline whose NVD enrichment is a stub
+// counting its calls, and lets a test control the local-base status, the update
+// seam, the terminal checks and stdin. Everything is synthetic.
+type scanNVDHarness struct {
+	enrichCalls int
+	updateCalls int
+}
+
+func newScanNVDHarness(t *testing.T) *scanNVDHarness {
+	t.Helper()
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	h := &scanNVDHarness{}
+	oldCollect, oldFeeds, oldNow := collect, buildFeeds, now
+	oldStatus, oldUpdate := nvdBaseStatus, updateNVD
+	oldSin, oldSerr, oldReader := stdinIsTerminal, stderrIsTerminal, stdinReader
+	t.Cleanup(func() {
+		collect, buildFeeds, now = oldCollect, oldFeeds, oldNow
+		nvdBaseStatus, updateNVD = oldStatus, oldUpdate
+		stdinIsTerminal, stderrIsTerminal, stdinReader = oldSin, oldSerr, oldReader
+	})
+	collect = func(context.Context, inventory.Dependencies) (inventory.Inventory, error) {
+		return inventory.Inventory{Packages: []dpkg.ResolvedPackage{{BinaryPackage: "sample", BinaryVersion: "1.0", SourcePackage: "sample", SourceVersion: "1.0"}}}, nil
+	}
+	buildFeeds = func(context.Context, inventory.Inventory, bool) (correlate.FeedSet, error) {
+		return correlate.FeedSet{
+			OSV:        correlate.SourceStatus{Available: true},
+			OVAL:       correlate.SourceStatus{Available: true},
+			Advisories: map[string][]correlate.Advisory{"sample": {{CVE: "CVE-2025-1234", SourcePackage: "sample", Status: "needed", Source: "osv"}}},
+			EnrichSeverity: func(_ context.Context, r *correlate.Result) {
+				h.enrichCalls++
+				for i := range r.Findings {
+					if r.Findings[i].CVE == "" {
+						continue
+					}
+					v := 7.5
+					r.Findings[i].CVSSBaseScore = &v
+					r.Findings[i].CVSSSource = "nvd"
+					r.Findings[i].CVSSVersion = "3.1"
+				}
+			},
+		}, nil
+	}
+	now = func() time.Time { return time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC) }
+	updateNVD = func(_ context.Context, out io.Writer) error {
+		h.updateCalls++
+		_, _ = io.WriteString(out, "NVD update complete\n")
+		return nil
+	}
+	// Default: no local base, not a terminal.
+	nvdBaseStatus = func() (bool, bool) { return false, true }
+	stdinIsTerminal = func() bool { return false }
+	stderrIsTerminal = func() bool { return false }
+	return h
+}
+
+func (h *scanNVDHarness) setTTY(in string) {
+	stdinIsTerminal = func() bool { return true }
+	stderrIsTerminal = func() bool { return true }
+	stdinReader = strings.NewReader(in)
+}
+
+func TestScanNoBaseInteractiveYesRunsUpdate(t *testing.T) {
+	h := newScanNVDHarness(t)
+	h.setTTY("y\n")
+	var out, stderr bytes.Buffer
+	if code := run([]string{"scan"}, &out, &stderr); code != 0 {
+		t.Fatalf("code %d, stderr %q", code, stderr.String())
+	}
+	if h.updateCalls != 1 || h.enrichCalls != 1 {
+		t.Fatalf("update=%d enrich=%d", h.updateCalls, h.enrichCalls)
+	}
+	if !strings.Contains(stderr.String(), "Run it now? [y/N]") {
+		t.Fatalf("missing prompt: %q", stderr.String())
+	}
+	if !strings.Contains(out.String(), "NVD CVSS") {
+		t.Fatalf("finding not enriched: %q", out.String())
+	}
+}
+
+func TestScanNoBaseInteractiveNoSkipsNVD(t *testing.T) {
+	for _, in := range []string{"n\n", "\n"} {
+		h := newScanNVDHarness(t)
+		h.setTTY(in)
+		var out, stderr bytes.Buffer
+		if code := run([]string{"scan"}, &out, &stderr); code != 0 {
+			t.Fatalf("code %d", code)
+		}
+		if h.updateCalls != 0 || h.enrichCalls != 0 {
+			t.Fatalf("update=%d enrich=%d for input %q", h.updateCalls, h.enrichCalls, in)
+		}
+		if !strings.Contains(stderr.String(), "Run it now? [y/N]") {
+			t.Fatalf("missing prompt: %q", stderr.String())
+		}
+		if !strings.Contains(out.String(), "no local database") {
+			t.Fatalf("missing coverage notice in summary: %q", out.String())
+		}
+	}
+}
+
+func TestScanNoBaseNonInteractiveNoPrompt(t *testing.T) {
+	h := newScanNVDHarness(t)
+	var out, stderr bytes.Buffer
+	if code := run([]string{"scan"}, &out, &stderr); code != 0 {
+		t.Fatalf("code %d", code)
+	}
+	if h.updateCalls != 0 || h.enrichCalls != 0 {
+		t.Fatalf("update=%d enrich=%d", h.updateCalls, h.enrichCalls)
+	}
+	if strings.Contains(stderr.String(), "Run it now?") {
+		t.Fatalf("prompted without a TTY: %q", stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "No local NVD database") {
+		t.Fatalf("missing stderr notice: %q", stderr.String())
+	}
+	if !strings.Contains(out.String(), "no local database") {
+		t.Fatalf("missing coverage notice in summary: %q", out.String())
+	}
+}
+
+func TestScanJSONNoBaseNoPromptNoticeInCoverage(t *testing.T) {
+	h := newScanNVDHarness(t)
+	h.setTTY("y\n") // even with a "TTY", --json must not prompt
+	var out, stderr bytes.Buffer
+	if code := run([]string{"scan", "--json"}, &out, &stderr); code != 0 {
+		t.Fatalf("code %d", code)
+	}
+	if h.updateCalls != 0 || h.enrichCalls != 0 {
+		t.Fatalf("update=%d enrich=%d", h.updateCalls, h.enrichCalls)
+	}
+	if strings.Contains(stderr.String(), "Run it now?") {
+		t.Fatalf("prompted in --json mode: %q", stderr.String())
+	}
+	if !strings.Contains(out.String(), "no local database") {
+		t.Fatalf("missing notice in JSON: %q", out.String())
+	}
+}
+
+func TestScanNoNVDSkipsEverything(t *testing.T) {
+	h := newScanNVDHarness(t)
+	h.setTTY("y\n")
+	var out, stderr bytes.Buffer
+	if code := run([]string{"scan", "--no-nvd"}, &out, &stderr); code != 0 {
+		t.Fatalf("code %d", code)
+	}
+	if h.updateCalls != 0 || h.enrichCalls != 0 {
+		t.Fatalf("update=%d enrich=%d", h.updateCalls, h.enrichCalls)
+	}
+	if strings.Contains(stderr.String(), "Run it now?") || strings.Contains(out.String(), "no local database") {
+		t.Fatalf("--no-nvd should not prompt or add the missing-base notice: %q / %q", stderr.String(), out.String())
+	}
+}
+
+func TestScanUpdateFlagRunsUpdateWithoutStdin(t *testing.T) {
+	h := newScanNVDHarness(t)
+	stdinReader = failReader{t}
+	var out, stderr bytes.Buffer
+	if code := run([]string{"scan", "--update"}, &out, &stderr); code != 0 {
+		t.Fatalf("code %d, stderr %q", code, stderr.String())
+	}
+	if h.updateCalls != 1 || h.enrichCalls != 1 {
+		t.Fatalf("update=%d enrich=%d", h.updateCalls, h.enrichCalls)
+	}
+	if !strings.Contains(out.String(), "NVD CVSS") {
+		t.Fatalf("finding not enriched after --update: %q", out.String())
+	}
+}
+
+func TestScanStaleBaseEnrichesWithNotice(t *testing.T) {
+	h := newScanNVDHarness(t)
+	nvdBaseStatus = func() (bool, bool) { return true, true } // present but stale
+	var out, stderr bytes.Buffer
+	if code := run([]string{"scan"}, &out, &stderr); code != 0 {
+		t.Fatalf("code %d", code)
+	}
+	if h.updateCalls != 0 || h.enrichCalls != 1 {
+		t.Fatalf("update=%d enrich=%d", h.updateCalls, h.enrichCalls)
+	}
+	if !strings.Contains(stderr.String(), "stale") {
+		t.Fatalf("missing staleness notice on stderr: %q", stderr.String())
+	}
+	if !strings.Contains(out.String(), "stale") {
+		t.Fatalf("missing staleness notice in summary: %q", out.String())
+	}
+}
+
+func TestUpdateCommand(t *testing.T) {
+	oldUpdate := updateNVD
+	t.Cleanup(func() { updateNVD = oldUpdate })
+
+	// Success: progress goes to stdout, exit 0.
+	updateNVD = func(_ context.Context, out io.Writer) error {
+		_, _ = io.WriteString(out, "NVD update complete\n")
+		return nil
+	}
+	var out, stderr bytes.Buffer
+	if code := run([]string{"update"}, &out, &stderr); code != 0 {
+		t.Fatalf("code %d, stderr %q", code, stderr.String())
+	}
+	if !strings.Contains(out.String(), "NVD update complete") {
+		t.Fatalf("missing summary on stdout: %q", out.String())
+	}
+
+	// Failure with no usable base: exit non-zero, message on stderr.
+	updateNVD = func(context.Context, io.Writer) error { return errSyntheticUpdate }
+	out.Reset()
+	stderr.Reset()
+	if code := run([]string{"update"}, &out, &stderr); code == 0 {
+		t.Fatalf("expected non-zero exit on update failure")
+	}
+	if !strings.Contains(stderr.String(), "update:") {
+		t.Fatalf("missing update error on stderr: %q", stderr.String())
+	}
+}
+
+func TestScanUpdateShareFlagsAreUsageErrors(t *testing.T) {
+	for _, args := range [][]string{
+		{"share", "--update"},
+		{"share", "--no-nvd"},
+		{"update", "--json"},
+		{"clean", "--json"},
+		{"scan", "--all"},
+		{"scan", "--yes"},
+	} {
+		var out, stderr bytes.Buffer
+		if code := run(args, &out, &stderr); code != 1 {
+			t.Fatalf("%v: code %d, want 1", args, code)
+		}
+		if !strings.Contains(stderr.String(), "Usage:") {
+			t.Fatalf("%v: missing usage: %q", args, stderr.String())
+		}
+	}
+}

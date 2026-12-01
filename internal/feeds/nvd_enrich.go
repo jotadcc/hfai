@@ -5,17 +5,30 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"time"
 
 	"github.com/jotadcc/hfai/internal/correlate"
 )
 
 var nvdCVEYear = regexp.MustCompile(`^CVE-([0-9]{4})-[0-9]{4,}$`)
 
-// EnrichNVD adds severity only where the correlated finding lacks vendor data.
+// nvdEnrichable reports whether a finding is a candidate for NVD severity: it is
+// exposed, has no Canonical priority and no CVSS score yet.
+func nvdEnrichable(f correlate.Finding) bool {
+	return f.Exposure != correlate.NotExposed && f.Priority == "" && f.CVSSBaseScore == nil
+}
+
+// EnrichNVD adds CVSS severity to findings that lack vendor data, reading only
+// the local NVD base built by hfai update — it performs no NVD network I/O
+// (docs/architecture.md: scan never fetches NVD). Each year's scores come from
+// the local compact index (rebuilt from the validated .gz if needed); the
+// modified/recent overlay built by an incremental update overrides them. A year
+// with no usable local data is reported as an advisory-only coverage gap and its
+// findings stay at the uncertainty floor.
 func (c *Client) EnrichNVD(ctx context.Context, res *correlate.Result) {
 	years := map[string]map[string]bool{}
 	for _, f := range res.Findings {
-		if f.Exposure == correlate.NotExposed || f.Priority != "" || f.CVSSBaseScore != nil {
+		if !nvdEnrichable(f) {
 			continue
 		}
 		m := nvdCVEYear.FindStringSubmatch(f.CVE)
@@ -27,40 +40,86 @@ func (c *Client) EnrichNVD(ctx context.Context, res *correlate.Result) {
 		}
 		years[m[1]][f.CVE] = true
 	}
+	if len(years) == 0 {
+		return
+	}
+	overlay, _ := c.loadNVDOverlay()
 	keys := make([]string, 0, len(years))
 	for y := range years {
 		keys = append(keys, y)
 	}
 	sort.Strings(keys)
+	scoresByYear := map[string]map[string]NVDSeverity{}
 	for _, y := range keys {
-		scores, fr, err := c.FetchNVDYear(ctx, y, years[y])
-		shared := fr.ToFeedFreshness()
-		res.Freshness = append(res.Freshness, correlate.FeedFreshness{Source: shared.Source + "-" + y, FetchedAt: shared.FetchedAt, Stale: shared.Stale})
-		if !fr.Available || scores == nil {
+		scores, ok, err := c.LocalNVDYear(y, years[y])
+		if !ok {
+			// Overlay entries can still cover some of this year's findings even
+			// when the yearly base is missing; only count the ones nothing covers.
 			count := 0
-			for _, f := range res.Findings {
-				if years[y][f.CVE] && f.Exposure != correlate.NotExposed && f.Priority == "" && f.CVSSBaseScore == nil {
+			for cve := range years[y] {
+				if _, has := overlay[cve]; !has {
 					count++
 				}
 			}
-			res.Coverage = append(res.Coverage, correlate.CoverageGap{Source: "nvd", Reason: fmt.Sprintf("severity unavailable for %d findings (%v); they stay at the uncertainty floor", count, err), Advisory: true})
+			if count > 0 {
+				reason := err
+				if reason == nil {
+					reason = errNoLocalNVDBase
+				}
+				res.Coverage = append(res.Coverage, correlate.CoverageGap{Source: "nvd", Reason: fmt.Sprintf("severity unavailable for %d findings (%v); they stay at the uncertainty floor", count, reason), Advisory: true})
+			}
 			continue
 		}
-		if err != nil {
-			res.Coverage = append(res.Coverage, correlate.CoverageGap{Source: "nvd", Reason: fmt.Sprintf("refresh failed; using cached %s data: %v", y, err), Advisory: true})
+		scoresByYear[y] = scores
+	}
+	for i := range res.Findings {
+		f := &res.Findings[i]
+		if !nvdEnrichable(*f) {
+			continue
 		}
-		for i := range res.Findings {
-			f := &res.Findings[i]
-			if f.Exposure == correlate.NotExposed || f.Priority != "" || f.CVSSBaseScore != nil {
+		if ov, ok := overlay[f.CVE]; ok {
+			if ov == nil {
+				// Rejected by the modified feed: carries no severity.
 				continue
 			}
-			if s, ok := scores[f.CVE]; ok {
-				v := s.Score
-				f.CVSSBaseScore = &v
-				f.CVSSSource = "nvd"
-				f.CVSSVersion = s.Version
-				f.CVSSMetricType = s.Type
-			}
+			applyNVDScore(f, *ov)
+			continue
+		}
+		m := nvdCVEYear.FindStringSubmatch(f.CVE)
+		if m == nil {
+			continue
+		}
+		if s, ok := scoresByYear[m[1]][f.CVE]; ok {
+			applyNVDScore(f, s)
 		}
 	}
+}
+
+func applyNVDScore(f *correlate.Finding, s NVDSeverity) {
+	v := s.Score
+	f.CVSSBaseScore = &v
+	f.CVSSSource = "nvd"
+	f.CVSSVersion = s.Version
+	f.CVSSMetricType = s.Type
+}
+
+// NVDLocalBaseStatus reports whether a usable local NVD base exists and whether
+// it is stale (no update-state file, or the last successful update is older than
+// the 8-day modified-feed window). It performs no network I/O. A base exists
+// when at least one validated yearly feed is present, so leftover cache from the
+// previous "scan downloads NVD" behaviour still counts.
+func (c *Client) NVDLocalBaseStatus(now time.Time) (exists, stale bool) {
+	exists = len(c.presentNVDYears()) > 0
+	if !exists {
+		return false, true
+	}
+	state, err := c.loadNVDState()
+	if err != nil || state == nil || state.LastUpdate == "" {
+		return true, true
+	}
+	last, perr := time.Parse(time.RFC3339, state.LastUpdate)
+	if perr != nil {
+		return true, true
+	}
+	return true, now.Sub(last) > nvdModifiedWindow
 }

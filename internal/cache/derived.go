@@ -31,3 +31,12 @@ func (c *Cache) WriteDerived(source, name string, write func(io.Writer) error) e
 	}
 	return os.Rename(f.Name(), filepath.Join(dir, name))
 }
+
+// RemoveDerived deletes a derived cache entry. A missing entry is not an error.
+func (c *Cache) RemoveDerived(source, name string) error {
+	err := os.Remove(filepath.Join(c.cfg.Root, source, name))
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}

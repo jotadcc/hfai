@@ -6,15 +6,25 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jotadcc/hfai/internal/cache"
 )
 
 const DefaultNVDFeedURL = "https://nvd.nist.gov/feeds/json/cve/2.0"
+
+// DefaultNVDUpdateTimeout bounds a single yearly/modified/recent NVD download
+// during hfai update. The current-year feed was about 51 MB compressed on
+// 2026-12-01; the 90s default request timeout can be tight for it.
+const DefaultNVDUpdateTimeout = 10 * time.Minute
 
 type nvdMeta struct {
 	size, gzSize int64
@@ -66,11 +76,22 @@ type countReader struct {
 
 func (c *countReader) Read(b []byte) (int, error) { n, e := c.r.Read(b); c.n += int64(n); return n, e }
 
-// FetchNVDYear returns selected scores from one fully validated yearly feed.
-func (c *Client) FetchNVDYear(ctx context.Context, year string, wanted map[string]bool) (map[string]NVDSeverity, cache.Freshness, error) {
+func nvdYearRequest(c *Client, year string) cache.Request {
 	name := "nvdcve-2.0-" + year
 	url := strings.TrimRight(c.NVDFeedURL, "/") + "/" + name
 	validateCached := func(b []byte) error { _, err := parseNVDGzip(b, map[string]bool{}, nil); return err }
+	return cache.Request{Source: "nvd", Name: name + ".json.gz", URL: url + ".json.gz", SchemaVersion: schemaNVD, Timeout: c.NVDUpdateTimeout, Validate: validateCached}
+}
+
+// FetchNVDYearForUpdate downloads, validates and caches one yearly feed, (re)building
+// its compact per-year index, and returns the selected scores. It is the only
+// NVD path that performs network I/O for yearly feeds; hfai update drives it,
+// and hfai scan never does (scan enrichment reads locally via LocalNVDYear). An
+// unchanged descriptor avoids the gzip download; a failed refresh keeps the
+// previous validated cache/index as last-known-good.
+func (c *Client) FetchNVDYearForUpdate(ctx context.Context, year string, wanted map[string]bool) (map[string]NVDSeverity, cache.Freshness, error) {
+	name := "nvdcve-2.0-" + year
+	url := strings.TrimRight(c.NVDFeedURL, "/") + "/" + name
 	var scores map[string]NVDSeverity
 	indexName := name + ".index.jsonl"
 	useIndex := func(descriptor, body []byte, tag string) error {
@@ -103,7 +124,7 @@ func (c *Client) FetchNVDYear(ctx context.Context, year string, wanted map[strin
 		}
 		return nil
 	}
-	res, err := c.cache.FetchValidatedVersionIndexed(ctx, cache.Request{Source: "nvd", Name: name + ".json.gz", URL: url + ".json.gz", SchemaVersion: 1, Validate: validateCached}, url+".meta", func(b []byte) (string, error) { m, e := parseNVDMeta(b); return m.hash, e }, func(meta, body []byte) error {
+	res, err := c.cache.FetchValidatedVersionIndexed(ctx, nvdYearRequest(c, year), url+".meta", func(b []byte) (string, error) { m, e := parseNVDMeta(b); return m.hash, e }, func(meta, body []byte) error {
 		m, e := parseNVDMeta(meta)
 		if e != nil {
 			return e
@@ -126,3 +147,90 @@ func (c *Client) FetchNVDYear(ctx context.Context, year string, wanted map[strin
 	}
 	return scores, res.Freshness, err
 }
+
+// LocalNVDYear reads the selected scores for one year from the local cache with
+// no network I/O: it reads the compact per-year index when present and valid,
+// otherwise rebuilds it from the locally validated .gz blob (last-known-good
+// included). It returns ok=false when there is no usable local base for the
+// year, so scan enrichment can fail soft and leave findings at the uncertainty
+// floor rather than reaching for the network (docs/architecture.md: scan never
+// fetches NVD).
+func (c *Client) LocalNVDYear(year string, wanted map[string]bool) (map[string]NVDSeverity, bool, error) {
+	name := "nvdcve-2.0-" + year
+	data, tag, err := c.cache.LoadCached(nvdYearRequest(c, year))
+	if err != nil {
+		return nil, false, err
+	}
+	gzSize := len(data)
+	indexName := name + ".index.jsonl"
+	if f, e := c.cache.ReadDerived("nvd", indexName); e == nil {
+		scores, readErr := readNVDIndex(f, tag, nil, gzSize, wanted)
+		f.Close()
+		if readErr == nil {
+			return scores, true, nil
+		}
+	}
+	// Index missing or corrupt: rebuild it from the validated blob.
+	var scores map[string]NVDSeverity
+	writeErr := c.cache.WriteDerived("nvd", indexName, func(w io.Writer) error {
+		var e error
+		scores, e = writeNVDIndex(w, data, nil, tag, wanted)
+		return e
+	})
+	if writeErr != nil {
+		// Could not persist an index (e.g. read-only cache): parse the blob
+		// directly so enrichment still works, without the on-disk index.
+		s, e := parseNVDGzip(data, wanted, nil)
+		if e != nil {
+			return nil, false, e
+		}
+		return s, true, nil
+	}
+	return scores, true, nil
+}
+
+// hasNVDYearBlob reports whether a validated yearly .gz blob is present locally.
+func (c *Client) hasNVDYearBlob(year string) bool {
+	_, _, err := c.cache.LoadCached(nvdYearRequest(c, year))
+	return err == nil
+}
+
+// presentNVDYears lists the yearly feeds present in the local cache, sorted.
+func (c *Client) presentNVDYears() []string {
+	dir := filepath.Join(c.cache.Root(), "nvd")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var years []string
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		y, ok := nvdYearFromBlobName(e.Name())
+		if ok {
+			years = append(years, y)
+		}
+	}
+	sort.Strings(years)
+	return years
+}
+
+// nvdYearFromBlobName extracts "YYYY" from "nvdcve-2.0-YYYY.json.gz", rejecting
+// the modified/recent feeds and every sidecar (.meta.json, .lkg, .index.jsonl).
+func nvdYearFromBlobName(name string) (string, bool) {
+	const prefix, suffix = "nvdcve-2.0-", ".json.gz"
+	if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, suffix) {
+		return "", false
+	}
+	y := name[len(prefix) : len(name)-len(suffix)]
+	if len(y) != 4 {
+		return "", false
+	}
+	if _, err := strconv.Atoi(y); err != nil {
+		return "", false
+	}
+	return y, true
+}
+
+var errNoLocalNVDBase = errors.New("no local NVD database")
