@@ -901,3 +901,122 @@ func TestReconcileOverlayDropsEntriesForRedownloadedYears(t *testing.T) {
 		t.Fatalf("expected the refreshed yearly score: %+v", res.Findings[0])
 	}
 }
+
+func TestUpdateNVDPartialRefreshPrunesUpdatedYearOverlay(t *testing.T) {
+	s := newNVDServer(t, map[string]string{
+		"nvdcve-2.0-2024":     yearDoc("2024", "CVE-2024-0001", 5),
+		"nvdcve-2.0-2025":     yearDoc("2025", "CVE-2025-0001", 5),
+		"nvdcve-2.0-modified": `{"vulnerabilities":[]}`,
+		"nvdcve-2.0-recent":   `{"vulnerabilities":[]}`,
+	})
+	c := s.client(t)
+	ctx := context.Background()
+	for _, y := range []string{"2024", "2025"} {
+		if _, _, err := c.FetchNVDYearForUpdate(ctx, y, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Date(2025, 6, 10, 0, 0, 0, 0, time.UTC)
+	oldStamp := now.Add(-9 * 24 * time.Hour).Format(time.RFC3339)
+	if err := c.saveNVDState(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: oldStamp, Years: []string{"2024", "2025"}}); err != nil {
+		t.Fatal(err)
+	}
+	old24 := NVDSeverity{Score: 4.0, Version: "3.1", Type: "Primary"}
+	old25 := NVDSeverity{Score: 4.0, Version: "3.1", Type: "Primary"}
+	if err := c.writeNVDOverlay(map[string]*NVDSeverity{"CVE-2024-0001": &old24, "CVE-2025-0001": &old25}); err != nil {
+		t.Fatal(err)
+	}
+	// 2025 is replaced; 2024 cannot be confirmed. The 2025 overlay entry must
+	// be dropped even though LastUpdate is not advanced, so a later retry
+	// does not keep overriding the new yearly score.
+	s.set("nvdcve-2.0-2025", yearDoc("2025", "CVE-2025-0001", 9.0))
+	oldBody, _ := gzipFeed(yearDoc("2024", "CVE-2024-0001", 5))
+	_, newMeta := gzipFeed(yearDoc("2024", "CVE-2024-0001", 8))
+	s.mu.Lock()
+	s.feeds["nvdcve-2.0-2024"] = nvdServerFeed{body: oldBody, meta: newMeta}
+	s.mu.Unlock()
+
+	summary, err := c.refreshNVDYearList(ctx, io.Discard, now, []string{"2024", "2025"}, c.nvdCachePath(), false, true)
+	if err != nil {
+		t.Fatalf("usable base should be kept: %v", err)
+	}
+	if len(summary.YearsFailed) == 0 || len(summary.YearsUpdated) == 0 {
+		t.Fatalf("expected a mixed refresh: %+v", summary)
+	}
+	st, err := c.loadNVDState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.LastUpdate != oldStamp {
+		t.Fatalf("partial refresh advanced LastUpdate: %+v", st)
+	}
+	overlay, err := c.loadNVDOverlay()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := overlay["CVE-2025-0001"]; ok {
+		t.Fatalf("updated year overlay entry was kept: %+v", overlay)
+	}
+	if overlay["CVE-2024-0001"] == nil || overlay["CVE-2024-0001"].Score != 4.0 {
+		t.Fatalf("failed year overlay entry was dropped: %+v", overlay)
+	}
+	res := correlate.Result{Findings: []correlate.Finding{{CVE: "CVE-2025-0001", Exposure: correlate.VulnerableNoFix}}}
+	c.EnrichNVD(ctx, &res)
+	if res.Findings[0].CVSSBaseScore == nil || *res.Findings[0].CVSSBaseScore != 9.0 {
+		t.Fatalf("expected the refreshed yearly score: %+v", res.Findings[0])
+	}
+
+	// A retry must still prune 2025 if the first write had been recorded as
+	// pending (here the first write succeeded, so 2025 stays absent).
+	summary, err = c.refreshNVDYearList(ctx, io.Discard, now, []string{"2024", "2025"}, c.nvdCachePath(), false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(summary.YearsFailed) == 0 {
+		t.Fatalf("2024 should still fail: %+v", summary)
+	}
+	overlay, err = c.loadNVDOverlay()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := overlay["CVE-2025-0001"]; ok {
+		t.Fatalf("retry restored the stale 2025 overlay entry: %+v", overlay)
+	}
+}
+
+func TestUpdateNVDPendingPruneRetriedWhenYearNowUnchanged(t *testing.T) {
+	s := newNVDServer(t, map[string]string{
+		"nvdcve-2.0-2025":     yearDoc("2025", "CVE-2025-0001", 9.0),
+		"nvdcve-2.0-modified": `{"vulnerabilities":[]}`,
+		"nvdcve-2.0-recent":   `{"vulnerabilities":[]}`,
+	})
+	c := s.client(t)
+	ctx := context.Background()
+	if _, _, err := c.FetchNVDYearForUpdate(ctx, "2025", nil); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2025, 6, 10, 0, 0, 0, 0, time.UTC)
+	oldStamp := now.Add(-9 * 24 * time.Hour).Format(time.RFC3339)
+	if err := c.saveNVDState(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: oldStamp, Years: []string{"2025"}, PendingPrune: []string{"2025"}}); err != nil {
+		t.Fatal(err)
+	}
+	old := NVDSeverity{Score: 4.0, Version: "3.1", Type: "Primary"}
+	if err := c.writeNVDOverlay(map[string]*NVDSeverity{"CVE-2025-0001": &old}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.refreshNVDYearList(ctx, io.Discard, now, []string{"2025"}, c.nvdCachePath(), false, true); err != nil {
+		t.Fatal(err)
+	}
+	overlay, err := c.loadNVDOverlay()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := overlay["CVE-2025-0001"]; ok {
+		t.Fatalf("pending prune was not retried for an unchanged year: %+v", overlay)
+	}
+	res := correlate.Result{Findings: []correlate.Finding{{CVE: "CVE-2025-0001", Exposure: correlate.VulnerableNoFix}}}
+	c.EnrichNVD(ctx, &res)
+	if res.Findings[0].CVSSBaseScore == nil || *res.Findings[0].CVSSBaseScore != 9.0 {
+		t.Fatalf("expected the yearly score after pending prune: %+v", res.Findings[0])
+	}
+}

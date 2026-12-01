@@ -49,6 +49,7 @@ type NVDUpdateState struct {
 	Years         []string `json:"years"`
 	ModifiedHash  string   `json:"modified_hash,omitempty"`
 	RecentHash    string   `json:"recent_hash,omitempty"`
+	PendingPrune  []string `json:"pending_prune,omitempty"`
 }
 
 // NVDUpdateOptions configures UpdateNVD. Now is injected so updates are testable
@@ -206,42 +207,56 @@ func (c *Client) refreshNVDYearList(ctx context.Context, out io.Writer, now time
 	if len(present) == 0 {
 		return summary, fmt.Errorf("feeds: NVD update left no usable database")
 	}
-	if commitState && len(summary.YearsFailed) == 0 {
-		// A complete refresh may advance LastUpdate, but it must not drop
-		// overlay entries whose yearly feed was left unchanged: that snapshot
-		// may predate incrementals that have already aged out of the 8-day
-		// modified feed. Re-downloaded years are covered by the new yearly
-		// data; remaining overlay entries are kept and the current modified
-		// feed is reapplied on top.
-		modHash, recHash := c.reconcileOverlayAfterYearlyRefresh(ctx, out, summary.YearsUpdated)
-		st := &NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: now.UTC().Format(time.RFC3339), Years: present}
-		if modHash != "" {
-			st.ModifiedHash = modHash
-			st.RecentHash = recHash
+	prev, _ := c.loadNVDState()
+	toPrune := nvdUniqueYears(summary.YearsUpdated)
+	if prev != nil {
+		toPrune = nvdUniqueYears(append(toPrune, prev.PendingPrune...))
+	}
+	complete := commitState && len(summary.YearsFailed) == 0
+	if len(toPrune) > 0 || complete {
+		// Always drop overlay entries for years whose blob was replaced
+		// (including a previous partial run recorded in PendingPrune). A
+		// complete refresh then reapplies the current modified feed and may
+		// advance LastUpdate. A write failure is persisted as PendingPrune
+		// without moving LastUpdate, so the next run retries the prune.
+		modHash, recHash, werr := c.reconcileOverlayAfterYearlyRefresh(ctx, out, toPrune, complete)
+		if werr != nil {
+			fmt.Fprintf(out, "  warning: could not update the incremental overlay (%v); not updating the last-update timestamp\n", werr)
+			_ = c.saveNVDStateKeepingStamp(prev, present, toPrune)
+		} else if complete {
+			st := &NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: now.UTC().Format(time.RFC3339), Years: present}
+			if modHash != "" {
+				st.ModifiedHash = modHash
+				st.RecentHash = recHash
+			}
+			_ = c.saveNVDState(st)
+		} else {
+			fmt.Fprintf(out, "  warning: refresh incomplete; keeping the previous update timestamp\n")
+			_ = c.saveNVDStateKeepingStamp(prev, present, nil)
 		}
-		_ = c.saveNVDState(st)
-	} else {
+	} else if !complete {
 		fmt.Fprintf(out, "  warning: refresh incomplete; keeping the previous update timestamp and incremental overlay\n")
 	}
 	c.printNVDSummary(out, summary)
 	return summary, nil
 }
 
-// reconcileOverlayAfterYearlyRefresh keeps incremental overlay entries for
-// years that were not re-downloaded, drops entries for years that were, and
+// reconcileOverlayAfterYearlyRefresh drops incremental overlay entries for
+// years in pruneYears (replaced yearly blobs). When reapply is true it also
 // reapplies the current modified (and recent) feed. It returns the applied
-// feed hashes when the modified feed could be fetched.
-func (c *Client) reconcileOverlayAfterYearlyRefresh(ctx context.Context, out io.Writer, updatedYears []string) (modHash, recHash string) {
-	overlay, err := c.loadNVDOverlay()
-	if err != nil {
-		fmt.Fprintf(out, "  existing overlay unreadable (%v); rebuilding from the modified feed\n", err)
+// feed hashes when the modified feed could be fetched, and a non-nil error
+// if the overlay could not be persisted.
+func (c *Client) reconcileOverlayAfterYearlyRefresh(ctx context.Context, out io.Writer, pruneYears []string, reapply bool) (modHash, recHash string, err error) {
+	overlay, oerr := c.loadNVDOverlay()
+	if oerr != nil {
+		fmt.Fprintf(out, "  existing overlay unreadable (%v); rebuilding from the modified feed\n", oerr)
 		overlay = map[string]*NVDSeverity{}
 	}
 	if overlay == nil {
 		overlay = map[string]*NVDSeverity{}
 	}
 	drop := map[string]bool{}
-	for _, y := range updatedYears {
+	for _, y := range pruneYears {
 		drop[y] = true
 	}
 	for id := range overlay {
@@ -249,37 +264,68 @@ func (c *Client) reconcileOverlayAfterYearlyRefresh(ctx context.Context, out io.
 			delete(overlay, id)
 		}
 	}
-	modMeta, ok := c.fetchNVDMeta(ctx, "nvdcve-2.0-modified")
-	if ok {
-		if ups, rej, err := c.fetchNVDModified(ctx, "nvdcve-2.0-modified", modMeta); err == nil {
-			recMeta, recOK := c.fetchNVDMeta(ctx, "nvdcve-2.0-recent")
-			if recOK {
-				if rups, rrej, rerr := c.fetchNVDModified(ctx, "nvdcve-2.0-recent", recMeta); rerr == nil {
-					ups, rej = mergeNVDOverlayDeltas(rups, rrej, ups, rej)
+	if reapply {
+		modMeta, ok := c.fetchNVDMeta(ctx, "nvdcve-2.0-modified")
+		if ok {
+			if ups, rej, ferr := c.fetchNVDModified(ctx, "nvdcve-2.0-modified", modMeta); ferr == nil {
+				recMeta, recOK := c.fetchNVDMeta(ctx, "nvdcve-2.0-recent")
+				if recOK {
+					if rups, rrej, rerr := c.fetchNVDModified(ctx, "nvdcve-2.0-recent", recMeta); rerr == nil {
+						ups, rej = mergeNVDOverlayDeltas(rups, rrej, ups, rej)
+					}
 				}
+				for cve, s := range ups {
+					score := s
+					overlay[cve] = &score
+				}
+				for _, cve := range rej {
+					overlay[cve] = nil
+				}
+				modHash = modMeta.hash
+				recHash = nvdRecentHash(recOK, recMeta)
 			}
-			for cve, s := range ups {
-				score := s
-				overlay[cve] = &score
-			}
-			for _, cve := range rej {
-				overlay[cve] = nil
-			}
-			modHash = modMeta.hash
-			recHash = nvdRecentHash(recOK, recMeta)
 		}
 	}
 	// An empty overlay is still written when the modified feed was applied, so
 	// a present file with ModifiedHash means "nothing to layer", not "missing
 	// applied overlay" (which would skip yearly scores on scan).
 	if len(overlay) == 0 && modHash == "" {
-		_ = c.clearNVDOverlay()
-		return "", ""
+		if cerr := c.clearNVDOverlay(); cerr != nil && !errors.Is(cerr, os.ErrNotExist) {
+			return "", "", cerr
+		}
+		return "", "", nil
 	}
 	if werr := c.writeNVDOverlay(overlay); werr != nil {
 		fmt.Fprintf(out, "  could not persist the overlay (%v)\n", werr)
+		return modHash, recHash, werr
 	}
-	return modHash, recHash
+	return modHash, recHash, nil
+}
+
+// saveNVDStateKeepingStamp rewrites state without advancing LastUpdate, used
+// after a partial yearly refresh or a failed overlay write.
+func (c *Client) saveNVDStateKeepingStamp(prev *NVDUpdateState, years, pending []string) error {
+	st := &NVDUpdateState{SchemaVersion: nvdStateSchema, Years: years, PendingPrune: nvdUniqueYears(pending)}
+	if prev != nil {
+		st.LastUpdate = prev.LastUpdate
+		st.ModifiedHash = prev.ModifiedHash
+		st.RecentHash = prev.RecentHash
+	}
+	return c.saveNVDState(st)
+}
+
+func nvdUniqueYears(years []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, y := range years {
+		if y == "" || seen[y] {
+			continue
+		}
+		seen[y] = true
+		out = append(out, y)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // incrementalNVD applies the modified (and recent) feed onto the local base
