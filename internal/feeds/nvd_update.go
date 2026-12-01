@@ -103,6 +103,18 @@ func (c *Client) UpdateNVD(ctx context.Context, opts NVDUpdateOptions) (NVDUpdat
 
 	if len(cachedYears) > 0 && state != nil && state.LastUpdate != "" && c.nvdStatedYearsPresent(state.Years) {
 		if last, err := time.Parse(time.RFC3339, state.LastUpdate); err == nil && now.Sub(last) <= nvdModifiedWindow {
+			if _, oerr := c.loadNVDOverlay(); oerr != nil {
+				// A corrupt overlay cannot be rebuilt from the 8-day modified
+				// feed alone; older incremental changes may have aged out of it.
+				// Refresh yearly feeds first (re-downloading any that changed or
+				// whose primary blob is missing), then rebuild the overlay from
+				// the current modified feed.
+				fmt.Fprintf(out, "NVD database: incremental overlay unreadable (%v); refreshing yearly feeds and rebuilding it\n", oerr)
+				_ = c.clearNVDOverlay()
+				if summary, _ := c.fullNVD(ctx, out, now, cachedYears, cachePath, false); len(c.presentNVDYears()) == 0 {
+					return summary, fmt.Errorf("feeds: NVD update left no usable database")
+				}
+			}
 			return c.incrementalNVD(ctx, out, now, state, cachedYears, cachePath)
 		}
 	}
@@ -142,7 +154,7 @@ func (c *Client) fullNVD(ctx context.Context, out io.Writer, now time.Time, cach
 		stored, have := c.cache.CachedContentHash(nvdYearRequest(c, y))
 		// A matching sidecar is not enough: a missing or corrupt blob must be
 		// re-downloaded, not treated as unchanged.
-		if cold || !have || stored != m.hash || !c.hasNVDYearBlob(y) {
+		if cold || !have || stored != m.hash || !c.cache.HasPrimary(nvdYearRequest(c, y)) {
 			toDownload = append(toDownload, y)
 			summary.EstimatedBytes += m.gzSize
 		} else {
@@ -200,7 +212,7 @@ func (c *Client) incrementalNVD(ctx context.Context, out io.Writer, now time.Tim
 	recMeta, recOK := c.fetchNVDMeta(ctx, "nvdcve-2.0-recent")
 
 	unchanged := modMeta.hash == state.ModifiedHash && (!recOK || recMeta.hash == state.RecentHash)
-	if unchanged && c.nvdBaseIntact(cachedYears) {
+	if unchanged && c.nvdBaseIntact(cachedYears) && c.nvdOverlayPresent() {
 		summary.UpToDate = true
 		fmt.Fprintf(out, "NVD database is already up to date; nothing to download (%s).\n", cachePath)
 		_ = c.saveNVDState(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: now.UTC().Format(time.RFC3339), Years: cachedYears, ModifiedHash: modMeta.hash, RecentHash: nvdRecentHash(recOK, recMeta)})
@@ -236,6 +248,7 @@ func (c *Client) incrementalNVD(ctx context.Context, out io.Writer, now time.Tim
 		}
 		m, ok := c.fetchNVDMeta(ctx, "nvdcve-2.0-"+y)
 		if !ok {
+			summary.YearsFailed = append(summary.YearsFailed, y)
 			continue
 		}
 		missingYears = append(missingYears, y)
@@ -281,8 +294,12 @@ func (c *Client) incrementalNVD(ctx context.Context, out io.Writer, now time.Tim
 
 	present := c.presentNVDYears()
 	summary.YearsUnchanged = present
-	_ = c.saveNVDState(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: now.UTC().Format(time.RFC3339), Years: present, ModifiedHash: modMeta.hash, RecentHash: nvdRecentHash(recOK, recMeta)})
 	fmt.Fprintf(out, "Applied %d severity updates and %d rejections from the modified feed.\n", len(ups), len(rej))
+	if len(summary.YearsFailed) == 0 {
+		_ = c.saveNVDState(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: now.UTC().Format(time.RFC3339), Years: present, ModifiedHash: modMeta.hash, RecentHash: nvdRecentHash(recOK, recMeta)})
+	} else {
+		fmt.Fprintf(out, "  warning: refresh incomplete; not updating the last-update timestamp\n")
+	}
 	c.printNVDSummary(out, summary)
 	return summary, nil
 }
@@ -419,6 +436,18 @@ func (c *Client) yearInUpdateRange(year string, now time.Time) bool {
 // sidecar, so "already up to date" is not claimed over a damaged base. A
 // damaged blob is still recoverable (enrichment rebuilds its index), so this is
 // a light check, not a full parse.
+// nvdOverlayPresent reports whether the incremental overlay file exists. A
+// previously applied incremental update (state.ModifiedHash set) that later
+// lost its overlay must not be treated as already up to date.
+func (c *Client) nvdOverlayPresent() bool {
+	f, err := c.cache.ReadDerived("nvd", nvdOverlayName)
+	if err != nil {
+		return false
+	}
+	f.Close()
+	return true
+}
+
 func (c *Client) nvdBaseIntact(years []string) bool {
 	for _, y := range years {
 		if !c.hasNVDYearBlob(y) {

@@ -175,3 +175,25 @@ func TestCleanRefusesSymlinkRoot(t *testing.T) {
 		t.Fatalf("nvd under the symlink target was deleted: %v", err)
 	}
 }
+
+func TestCleanRefusesSymlinkAncestor(t *testing.T) {
+	real := seedCache(t)
+	parent := t.TempDir()
+	link := filepath.Join(parent, "xdg-cache")
+	if err := os.Symlink(filepath.Dir(real), link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	// cache root is <symlink-parent>/<basename(real)>, so an ancestor is a symlink.
+	rooted := filepath.Join(link, filepath.Base(real))
+	useCleanRoot(t, rooted)
+	var out, stderr bytes.Buffer
+	if code := cleanCommand(&out, &stderr, false, true); code != 4 {
+		t.Fatalf("code %d, want 4; out %q stderr %q", code, out.String(), stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "symlink") {
+		t.Fatalf("expected ancestor symlink refusal: %q", stderr.String())
+	}
+	if _, err := os.Stat(filepath.Join(real, "nvd")); err != nil {
+		t.Fatalf("nvd under the symlink target was deleted: %v", err)
+	}
+}
