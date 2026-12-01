@@ -101,6 +101,7 @@ func (c *Client) UpdateNVD(ctx context.Context, opts NVDUpdateOptions) (NVDUpdat
 	cachePath := c.nvdCachePath()
 	cachedYears := c.presentNVDYears()
 	state, _ := c.loadNVDState()
+	state = c.applyPendingNVDPrune(ctx, out, state)
 
 	if len(cachedYears) > 0 && state != nil && state.LastUpdate != "" && c.nvdStatedYearsPresent(state.Years) {
 		if last, err := time.Parse(time.RFC3339, state.LastUpdate); err == nil && now.Sub(last) <= nvdModifiedWindow {
@@ -302,6 +303,30 @@ func (c *Client) reconcileOverlayAfterYearlyRefresh(ctx context.Context, out io.
 	return modHash, recHash, nil
 }
 
+// applyPendingNVDPrune retries overlay prunes recorded after a failed write.
+// On success the pending list is cleared and state is saved with the previous
+// LastUpdate. On failure the pending list is left in place so incremental
+// updates cannot drop it.
+func (c *Client) applyPendingNVDPrune(ctx context.Context, out io.Writer, state *NVDUpdateState) *NVDUpdateState {
+	if state == nil || len(state.PendingPrune) == 0 {
+		return state
+	}
+	if _, _, err := c.reconcileOverlayAfterYearlyRefresh(ctx, out, state.PendingPrune, false); err != nil {
+		fmt.Fprintf(out, "  warning: pending overlay prune still failed (%v)\n", err)
+		return state
+	}
+	state.PendingPrune = nil
+	_ = c.saveNVDState(state)
+	return state
+}
+
+func (c *Client) nvdStateWithPending(st *NVDUpdateState, pending []string) *NVDUpdateState {
+	if st != nil {
+		st.PendingPrune = nvdUniqueYears(pending)
+	}
+	return st
+}
+
 // saveNVDStateKeepingStamp rewrites state without advancing LastUpdate, used
 // after a partial yearly refresh or a failed overlay write.
 func (c *Client) saveNVDStateKeepingStamp(prev *NVDUpdateState, years, pending []string) error {
@@ -348,7 +373,7 @@ func (c *Client) incrementalNVD(ctx context.Context, out io.Writer, now time.Tim
 		summary.UpToDate = true
 		fmt.Fprintf(out, "NVD database is already up to date; nothing to download (%s).\n", cachePath)
 		if commitState {
-			_ = c.saveNVDState(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: now.UTC().Format(time.RFC3339), Years: cachedYears, ModifiedHash: modMeta.hash, RecentHash: nvdRecentHash(recOK, recMeta)})
+			_ = c.saveNVDState(c.nvdStateWithPending(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: now.UTC().Format(time.RFC3339), Years: cachedYears, ModifiedHash: modMeta.hash, RecentHash: nvdRecentHash(recOK, recMeta)}, state.PendingPrune))
 		}
 		return summary, nil
 	}
@@ -431,7 +456,7 @@ func (c *Client) incrementalNVD(ctx context.Context, out io.Writer, now time.Tim
 	summary.YearsUnchanged = present
 	fmt.Fprintf(out, "Applied %d severity updates and %d rejections from the modified feed.\n", len(ups), len(rej))
 	if commitState && len(summary.YearsFailed) == 0 {
-		_ = c.saveNVDState(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: now.UTC().Format(time.RFC3339), Years: present, ModifiedHash: modMeta.hash, RecentHash: nvdRecentHash(recOK, recMeta)})
+		_ = c.saveNVDState(c.nvdStateWithPending(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: now.UTC().Format(time.RFC3339), Years: present, ModifiedHash: modMeta.hash, RecentHash: nvdRecentHash(recOK, recMeta)}, state.PendingPrune))
 	} else {
 		fmt.Fprintf(out, "  warning: refresh incomplete; not updating the last-update timestamp\n")
 	}
