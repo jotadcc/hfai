@@ -605,3 +605,84 @@ func TestUpdateNVDPrimaryMissingUsesLKGThenRedownloads(t *testing.T) {
 		t.Fatalf("year with only a sidecar / LKG was not re-downloaded: %v", s.hits)
 	}
 }
+
+func TestUpdateNVDFailedNewYearDoesNotAdvanceState(t *testing.T) {
+	s := newNVDServer(t, map[string]string{
+		"nvdcve-2.0-2025":     yearDoc("2025", "CVE-2025-0001", 5),
+		"nvdcve-2.0-modified": `{"vulnerabilities":[{"cve":{"id":"CVE-2026-0001","metrics":{"cvssMetricV31":[{"type":"Primary","cvssData":{"baseScore":6.0}}]}}}]}`,
+		"nvdcve-2.0-recent":   `{"vulnerabilities":[]}`,
+	})
+	// 2026 descriptor is present but the body does not match it, so the new-year
+	// download fails validation.
+	oldBody, _ := gzipFeed(yearDoc("2026", "CVE-2026-0001", 5))
+	_, newMeta := gzipFeed(yearDoc("2026", "CVE-2026-0001", 6))
+	s.mu.Lock()
+	s.feeds["nvdcve-2.0-2026"] = nvdServerFeed{body: oldBody, meta: newMeta}
+	s.mu.Unlock()
+
+	c := s.client(t)
+	ctx := context.Background()
+	if _, _, err := c.FetchNVDYearForUpdate(ctx, "2025", nil); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2025, 6, 10, 0, 0, 0, 0, time.UTC)
+	oldStamp := now.Add(-24 * time.Hour).Format(time.RFC3339)
+	if err := c.saveNVDState(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: oldStamp, Years: []string{"2025"}}); err != nil {
+		t.Fatal(err)
+	}
+	summary, err := c.UpdateNVD(ctx, NVDUpdateOptions{Now: now})
+	if err != nil {
+		t.Fatalf("usable base should be kept: %v", err)
+	}
+	if len(summary.YearsFailed) == 0 {
+		t.Fatalf("expected 2026 to be recorded as failed: %+v", summary)
+	}
+	st, err := c.loadNVDState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.LastUpdate != oldStamp {
+		t.Fatalf("failed new-year download advanced LastUpdate: %+v", st)
+	}
+}
+
+func TestUpdateNVDMissingOverlayTriggersYearlyRecovery(t *testing.T) {
+	s := newNVDServer(t, map[string]string{
+		"nvdcve-2.0-2025":     yearDoc("2025", "CVE-2025-0001", 7.5),
+		"nvdcve-2.0-modified": `{"vulnerabilities":[{"cve":{"id":"CVE-2025-0001","vulnStatus":"Analyzed","metrics":{}}}]}`,
+		"nvdcve-2.0-recent":   `{"vulnerabilities":[]}`,
+	})
+	c := s.client(t)
+	ctx := context.Background()
+	if _, _, err := c.FetchNVDYearForUpdate(ctx, "2025", nil); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2025, 6, 10, 0, 0, 0, 0, time.UTC)
+	if err := c.saveNVDState(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: now.Add(-24 * time.Hour).Format(time.RFC3339), Years: []string{"2025"}, ModifiedHash: "stale"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.UpdateNVD(ctx, NVDUpdateOptions{Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	overlay := filepath.Join(c.cache.Root(), "nvd", nvdOverlayName)
+	if err := os.Remove(overlay); err != nil {
+		t.Fatal(err)
+	}
+	// A missing overlay after an incremental update must refresh yearly feeds
+	// (not just re-apply the 8-day modified feed) and then rebuild the overlay.
+	metaBefore := s.hit("/nvdcve-2.0-2025.meta")
+	if _, err := c.UpdateNVD(ctx, NVDUpdateOptions{Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	if s.hit("/nvdcve-2.0-2025.meta") <= metaBefore {
+		t.Fatalf("missing overlay did not trigger a yearly refresh: %v", s.hits)
+	}
+	if _, err := c.loadNVDOverlay(); err != nil {
+		t.Fatalf("overlay should have been rebuilt: %v", err)
+	}
+	res := correlate.Result{Findings: []correlate.Finding{{CVE: "CVE-2025-0001", Exposure: correlate.VulnerableNoFix}}}
+	c.EnrichNVD(ctx, &res)
+	if res.Findings[0].CVSSBaseScore != nil {
+		t.Fatalf("rebuilt overlay should still withdraw the score: %+v", res.Findings[0])
+	}
+}
