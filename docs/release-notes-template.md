@@ -37,7 +37,18 @@ sha256sum -c sha256sum.txt
 Every artifact listed in `sha256sum.txt` should report `OK` before you
 install it.
 
-## Install (.deb amd64/arm64)
+## Install
+
+One-line installer (Linux amd64/arm64; verifies `sha256sum.txt`):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/jotadcc/hfai/main/install.sh | sh
+# optional: curl -fsSL ... | HFAI_VERSION=vX.Y.Z sh
+hfai update
+hfai
+```
+
+`.deb` packages (amd64/arm64):
 
 ```bash
 # amd64

@@ -73,9 +73,10 @@ HFAI is built around those problems.
 ## Install
 
 Nothing has been tagged yet, so the packaged options below don't exist as
-downloads until the owner cuts **v0.1.0**. `vX.Y.Z` / `X.Y.Z` are
-placeholders for that version; see `docs/release.md` for the full release
-process.
+downloads until the owner cuts **v0.1.0** and the repository is public.
+`vX.Y.Z` / `X.Y.Z` are placeholders for that version; see `docs/release.md`
+for the full release process. The one-line installer also needs that public
+release: until then, build from source.
 
 ### Build from source (works today)
 
@@ -87,6 +88,38 @@ cd hfai
 go build -o hfai ./cmd/hfai
 ./hfai --version
 ```
+
+### Quick install (once v0.1.0 is released)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/jotadcc/hfai/main/install.sh | sh
+```
+
+The script supports Linux amd64 and arm64 only. It downloads the release
+tarball and `sha256sum.txt` from the GitHub Release, verifies the SHA-256
+checksum, and installs `hfai` to `/usr/local/bin` when that directory is
+writable (including when you run as root), or to `~/.local/bin` otherwise,
+with a warning if that directory is not in your `PATH`. It never runs
+`sudo` on its own; if you want a system-wide install and cannot write to
+`/usr/local/bin`, elevate the shell on the right side of the pipe:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/jotadcc/hfai/main/install.sh | sudo sh
+```
+
+Prefixing `curl` with `sudo` is not enough: that still runs `sh` as your
+user, so the binary would land in `~/.local/bin`.
+
+Optional environment variables must be set on the `sh` side of the pipe,
+or they never reach the installer:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/jotadcc/hfai/main/install.sh | HFAI_VERSION=vX.Y.Z sh
+curl -fsSL https://raw.githubusercontent.com/jotadcc/hfai/main/install.sh | HFAI_INSTALL_DIR=/opt/bin sh
+```
+
+If you prefer not to pipe a script to `sh`, use the manual tarball steps
+below.
 
 ### `go install` (once a version is tagged)
 
@@ -106,6 +139,7 @@ sha256sum -c --ignore-missing sha256sum.txt
 sudo apt install ./hfai_X.Y.Z_amd64.deb
 
 hfai --version
+hfai update
 hfai
 ```
 
@@ -113,7 +147,10 @@ Use `hfai_X.Y.Z_arm64.deb` on ARM machines. An APT repository is not
 available; releases are `.deb` and tarball downloads only. See
 `docs/release.md` for artifact names and how to verify them.
 
-### Tarball (once v0.1.0 is released)
+### Manual tarball install (once v0.1.0 is released)
+
+Download the archive and checksums, verify, then move the binary onto
+your `PATH` (for example `/usr/local/bin` or `~/.local/bin`):
 
 ```bash
 curl -LO https://github.com/jotadcc/hfai/releases/download/vX.Y.Z/hfai_X.Y.Z_linux_amd64.tar.gz
@@ -121,11 +158,35 @@ curl -LO https://github.com/jotadcc/hfai/releases/download/vX.Y.Z/sha256sum.txt
 # sha256sum.txt lists every release artifact; --ignore-missing checks the ones you downloaded.
 sha256sum -c --ignore-missing sha256sum.txt
 tar -xzf hfai_X.Y.Z_linux_amd64.tar.gz
-./hfai --version
+# The archive contains the hfai binary, LICENSE, NOTICE and README.md.
+mkdir -p ~/.local/bin
+install -m 0755 hfai ~/.local/bin/hfai
+# or, for a system-wide install:
+#   sudo install -m 0755 hfai /usr/local/bin/hfai
+# If you installed to ~/.local/bin and it is not already on your PATH:
+#   export PATH="$HOME/.local/bin:$PATH"
+hfai --version
+hfai update
+hfai
 ```
 
 Use the `linux_arm64` tarball on ARM machines. See `docs/release.md` for
-what each artifact contains and how to verify it.
+what each artifact contains, how to verify it, and the names `install.sh`
+expects.
+
+### After installing
+
+The binary itself is small. The vulnerability database is downloaded
+separately:
+
+```bash
+hfai update
+hfai
+```
+
+`hfai update` fills the local cache (about 250 MB on the first run). Then
+`hfai` scans the machine. See [Data sources and their limits](#data-sources-and-their-limits)
+for how that cache is kept.
 
 ## Usage
 
