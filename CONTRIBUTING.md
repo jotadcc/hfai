@@ -22,6 +22,8 @@ examples/           synthetic sample output (terminal summary, share card)
 hack/               small development/generator tools, not shipped in the CLI
 testdata/           fixtures (real, with source + capture date, or labeled synthetic)
 docs/               architecture, scoring, data sources, feasibility, backlog
+install.sh          official Linux installer (amd64/arm64)
+scripts/            offline tests for install.sh
 ```
 
 See `docs/architecture.md` for package responsibilities and the shared
@@ -37,10 +39,14 @@ go test -race ./...
 go vet ./...
 gofmt -l .          # must print nothing
 staticcheck ./...   # if configured for this repo; not yet required otherwise
+sh scripts/test-install.sh   # offline installer tests; no real network
 ```
 
-Run all five before opening a pull request. CI is expected to run the
-same commands.
+Run the Go commands before opening a pull request; if you touch
+`install.sh` or `scripts/test-install.sh`, also run the installer tests.
+CI is expected to run the same Go commands. `scripts/test-install.sh`
+starts a local `python3 -m http.server` with a fake GitHub Releases
+layout and, when `shellcheck` is on `PATH`, also lints the scripts.
 
 To validate release packaging locally (no tag, no token, no publish —
 see `docs/release.md`):
