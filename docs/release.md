@@ -9,10 +9,8 @@ the owner.
 
 Releases are built by [GoReleaser](https://goreleaser.com) (v2 config,
 `.goreleaser.yaml`) using [`nfpm`](https://nfpm.goreleaser.com) for `.deb`
-packaging. Nothing in this repository publishes a release automatically:
-the GitHub Actions workflow below only runs when the **owner** (jotadcc)
-pushes a `v*` tag, and that workflow file is not checked in here (see
-"Owner-only steps").
+packaging. The committed GitHub Actions release workflow runs when the **owner**
+(jotadcc) pushes a `v*` tag and creates a draft release for review.
 
 ## Local dry run
 
@@ -116,71 +114,21 @@ do not use the real network.
 
 ## Owner-only steps
 
-These steps are not available to a contributor working from a branch; they
-require repository-admin access and are listed here so the process is
-documented, not to imply any of this happens automatically from a local
-checkout:
+After `.github/workflows/release.yml` is on `main`, only the owner
+(jotadcc) cuts a release by pushing a `vX.Y.Z` tag. The resulting GitHub
+Release is a draft for the owner to review and publish.
 
-1. **Add the release workflow, merged to `main`.** The GitHub Actions
-   workflow in the next section is **not committed under `.github/`** in
-   this change, because the credentials available to this work cannot push
-   a workflow file (GitHub blocks non-admin tokens from writing to
-   `.github/workflows/`). The owner adds it by hand, once, directly on the
-   repository (e.g. via the GitHub web UI or a local push with sufficient
-   permissions), and merges it to `main` **before** the next step. This
-   order matters: a tag push can only trigger a workflow that already
-   exists in the tagged commit, so tagging first would cut a release that
-   never runs.
-2. **Grant the token permission.** The workflow needs `contents: write` on
-   `GITHUB_TOKEN` (set via the workflow's `permissions:` block, shown
-   below) so GoReleaser can create the draft GitHub Release and upload
-   artifacts to it.
-3. **Create the tag.** Only once the workflow above is on `main` does the
-   owner (jotadcc) cut a release, by pushing a `vX.Y.Z` tag to the `hfai`
-   repository. This repo does not tag itself.
-4. **Signing decision.** Whether `sha256sum.txt` (or the artifacts
-   themselves) are also cryptographically signed is left open for the
-   owner to decide later; it is not required for v0.1.0 and nothing in
-   `.goreleaser.yaml` assumes a signing key exists.
+Whether `sha256sum.txt` or the artifacts themselves are cryptographically
+signed remains an open decision for the owner; `.goreleaser.yaml` does not
+assume a signing key exists.
 
-### Release workflow (add by hand under `.github/workflows/release.yml`)
+### Release workflow
 
-```yaml
-name: release
-
-on:
-  push:
-    tags:
-      - "v*"
-
-permissions:
-  contents: write
-
-jobs:
-  goreleaser:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-
-      - uses: goreleaser/goreleaser-action@v6
-        with:
-          version: "~> v2"
-          args: release --clean
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-```
-
-This workflow only triggers on a pushed `v*` tag. GoReleaser is configured
-with `release.draft: true` and `release.prerelease: auto` in
-`.goreleaser.yaml`, so even an owner-triggered run lands as a **draft**
-GitHub Release — a human still has to review and publish it, nothing goes
-live unattended.
+The committed [release workflow](../.github/workflows/release.yml) runs on
+pushes of `v*` tags. Its actions are pinned to full commit SHAs, and only
+the GoReleaser job receives `contents: write` permission. GoReleaser uses
+`release.draft: true` and `release.prerelease: auto` from
+`.goreleaser.yaml` to create a draft GitHub Release.
 
 ## Local validation
 
