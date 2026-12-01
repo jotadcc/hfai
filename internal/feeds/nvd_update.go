@@ -255,10 +255,10 @@ func (c *Client) incrementalNVD(ctx context.Context, out io.Writer, now time.Tim
 	if recOK {
 		if rups, rrej, rerr := c.fetchNVDModified(ctx, "nvdcve-2.0-recent", recMeta); rerr == nil {
 			summary.BytesDownloaded += recMeta.gzSize
-			for k, v := range rups {
-				ups[k] = v
-			}
-			rej = append(rej, rrej...)
+			// Recent is a cheap extra. Modified is the 8-day source of truth
+			// and must win on overlapping records so an older recent snapshot
+			// cannot replace a newer modified score or rejection.
+			ups, rej = mergeNVDOverlayDeltas(rups, rrej, ups, rej)
 		}
 	}
 
@@ -431,6 +431,35 @@ func parseNVDModified(b []byte, m *nvdMeta) (map[string]NVDSeverity, []string, e
 		return nil, nil, fmt.Errorf("NVD uncompressed size or checksum mismatch")
 	}
 	return ups, rej, nil
+}
+
+// mergeNVDOverlayDeltas applies overUps/overRej on top of baseUps/baseRej.
+// A CVE appears in at most one of the returned maps: a later upsert removes
+// an earlier rejection and a later rejection removes an earlier upsert.
+func mergeNVDOverlayDeltas(baseUps map[string]NVDSeverity, baseRej []string, overUps map[string]NVDSeverity, overRej []string) (map[string]NVDSeverity, []string) {
+	rej := map[string]bool{}
+	for _, id := range baseRej {
+		rej[id] = true
+	}
+	ups := map[string]NVDSeverity{}
+	for id, s := range baseUps {
+		ups[id] = s
+		delete(rej, id)
+	}
+	for id, s := range overUps {
+		ups[id] = s
+		delete(rej, id)
+	}
+	for _, id := range overRej {
+		rej[id] = true
+		delete(ups, id)
+	}
+	outRej := make([]string, 0, len(rej))
+	for id := range rej {
+		outRej = append(outRej, id)
+	}
+	sort.Strings(outRej)
+	return ups, outRej
 }
 
 // nvdRecordYears returns the set of CVE years appearing in the upserts and
