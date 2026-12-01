@@ -287,3 +287,21 @@ func TestUpdateNVDLeftoverGenerationIgnoredUntilGC(t *testing.T) {
 		}
 	}
 }
+
+func TestUpdateNVDColdFailureLeavesNoBase(t *testing.T) {
+	s := newNVDServer(t, updateDocs())
+	c := s.client(t)
+	now := time.Date(2002, 6, 1, 0, 0, 0, 0, time.UTC)
+	oldBody, _ := gzipFeed(yearDoc("2002", "CVE-2002-0001", 5))
+	_, newMeta := gzipFeed(yearDoc("2002", "CVE-2002-0001", 9))
+	s.mu.Lock()
+	s.feeds["nvdcve-2.0-2002"] = nvdServerFeed{body: oldBody, meta: newMeta}
+	s.mu.Unlock()
+	_, err := c.UpdateNVD(context.Background(), NVDUpdateOptions{Now: now})
+	if err == nil {
+		t.Fatal("expected an error when a cold update cannot publish a database")
+	}
+	if _, e := os.Stat(filepath.Join(c.nvdCachePath(), "current")); !os.IsNotExist(e) {
+		t.Fatal("failed cold update published current")
+	}
+}

@@ -110,6 +110,16 @@ func (c *Client) fetchNVDMeta(ctx context.Context, name string) (nvdMeta, bool) 
 	return d.meta, ok
 }
 
+func (c *Client) errIfNoUsableNVD() error {
+	if _, ok := c.nvdPublishedDir(); ok {
+		return nil
+	}
+	if len(c.presentNVDYears()) > 0 {
+		return nil
+	}
+	return fmt.Errorf("feeds: NVD update left no usable database")
+}
+
 func (c *Client) UpdateNVD(ctx context.Context, o NVDUpdateOptions) (NVDUpdateSummary, error) {
 	if o.Out == nil {
 		o.Out = io.Discard
@@ -190,7 +200,7 @@ func (c *Client) incrementalNVD(ctx context.Context, out io.Writer, now time.Tim
 	s := NVDUpdateSummary{Incremental: true, CachePath: c.nvdCachePath(), YearsUnchanged: append([]string{}, years...)}
 	md, ok := fetchNVDDescriptor(c, ctx, "nvdcve-2.0-modified")
 	if !ok {
-		return s, nil
+		return s, c.errIfNoUsableNVD()
 	}
 	rd, rok := fetchNVDDescriptor(c, ctx, "nvdcve-2.0-recent")
 	if md.meta.hash == prev.ModifiedHash && (!rok || rd.meta.hash == prev.RecentHash) && c.nvdBaseIntact(years) {
@@ -201,7 +211,7 @@ func (c *Client) incrementalNVD(ctx context.Context, out io.Writer, now time.Tim
 	}
 	u, r, e := c.fetchNVDModified(ctx, "nvdcve-2.0-modified", md.meta)
 	if e != nil {
-		return s, nil
+		return s, c.errIfNoUsableNVD()
 	}
 	s.BytesDownloaded += md.meta.gzSize
 	if rok {
@@ -227,7 +237,7 @@ func (c *Client) incrementalNVD(ctx context.Context, out io.Writer, now time.Tim
 		}
 	}
 	if len(s.YearsFailed) > 0 {
-		return s, nil
+		return s, c.errIfNoUsableNVD()
 	}
 	all := make([]string, 0, len(set))
 	for y := range set {
@@ -336,7 +346,7 @@ func (c *Client) publishNVD(ctx context.Context, out io.Writer, now time.Time, b
 	}
 	if len(s.YearsFailed) > 0 {
 		c.printNVDSummary(out, s)
-		return s, nil
+		return s, c.errIfNoUsableNVD()
 	}
 	ov := map[string]*NVDSeverity{}
 	if old, e := loadNVDOverlayAt(base); e == nil {
