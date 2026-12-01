@@ -75,19 +75,34 @@ func cleanCommand(stdout, stderr io.Writer, all, yes bool) int {
 	return 0
 }
 
-// refuseSymlinkRoot rejects a cache root that is a symlink, so clean never
-// follows an intermediate link and deletes a directory outside the configured
-// path (for example XDG_CACHE_HOME pointing at a symlink to another tree).
+// refuseSymlinkRoot rejects a cache root if any path component is a symlink, so
+// clean never follows an intermediate link (including a symlinked parent such
+// as XDG_CACHE_HOME) and deletes a directory outside the configured path.
 func refuseSymlinkRoot(root string) error {
-	fi, err := os.Lstat(root)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
+	root = filepath.Clean(root)
+	var acc string
+	if filepath.IsAbs(root) {
+		acc = string(filepath.Separator)
 	}
-	if fi.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("cache root %s is a symlink; refusing to delete through it", root)
+	for _, part := range strings.Split(root, string(filepath.Separator)) {
+		if part == "" || part == "." {
+			continue
+		}
+		if acc == "" {
+			acc = part
+		} else {
+			acc = filepath.Join(acc, part)
+		}
+		fi, err := os.Lstat(acc)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("cache path %s is a symlink; refusing to delete through it", acc)
+		}
 	}
 	return nil
 }

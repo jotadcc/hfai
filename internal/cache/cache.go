@@ -688,6 +688,14 @@ func (c *Cache) CachedContentHash(r Request) (string, bool) {
 	return m.ContentHash, true
 }
 
+// HasPrimary reports whether r has a checksum-validated primary blob. It does
+// not fall back to the last-known-good copy, so a caller can tell a current
+// blob from an older fallback.
+func (c *Cache) HasPrimary(r Request) bool {
+	_, _, err := c.loadChecked(r, c.blobPath(r), c.metaPath(r))
+	return err == nil
+}
+
 // freshness classifies data fetched at fetchedAt relative to now.
 func (c *Cache) freshness(source string, fetchedAt time.Time) Freshness {
 	age := c.now().Sub(fetchedAt)

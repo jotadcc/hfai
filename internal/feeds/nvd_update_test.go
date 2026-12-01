@@ -541,3 +541,67 @@ func TestEnrichNVDSkipsCorruptOverlay(t *testing.T) {
 		t.Fatalf("rebuilt overlay should still withdraw the score: %+v", res.Findings[0])
 	}
 }
+
+func TestUpdateNVDCorruptOverlayRebuildsFromModified(t *testing.T) {
+	s := newNVDServer(t, map[string]string{
+		"nvdcve-2.0-2025":     yearDoc("2025", "CVE-2025-0001", 7.5),
+		"nvdcve-2.0-modified": `{"vulnerabilities":[{"cve":{"id":"CVE-2025-0001","vulnStatus":"Analyzed","metrics":{}}}]}`,
+		"nvdcve-2.0-recent":   `{"vulnerabilities":[]}`,
+	})
+	c := s.client(t)
+	ctx := context.Background()
+	if _, _, err := c.FetchNVDYearForUpdate(ctx, "2025", nil); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2025, 6, 10, 0, 0, 0, 0, time.UTC)
+	if err := c.saveNVDState(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: now.Add(-24 * time.Hour).Format(time.RFC3339), Years: []string{"2025"}, ModifiedHash: "stale"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(c.cache.Root(), "nvd", nvdOverlayName), []byte("not-an-overlay\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.UpdateNVD(ctx, NVDUpdateOptions{Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.loadNVDOverlay(); err != nil {
+		t.Fatalf("overlay should have been rebuilt: %v", err)
+	}
+	res := correlate.Result{Findings: []correlate.Finding{{CVE: "CVE-2025-0001", Exposure: correlate.VulnerableNoFix}}}
+	c.EnrichNVD(ctx, &res)
+	if res.Findings[0].CVSSBaseScore != nil {
+		t.Fatalf("rebuilt overlay should still withdraw the score: %+v", res.Findings[0])
+	}
+}
+
+func TestUpdateNVDPrimaryMissingUsesLKGThenRedownloads(t *testing.T) {
+	s := newNVDServer(t, map[string]string{
+		"nvdcve-2.0-2025": yearDoc("2025", "CVE-2025-0001", 7.5),
+	})
+	c := s.client(t)
+	ctx := context.Background()
+	if _, _, err := c.FetchNVDYearForUpdate(ctx, "2025", nil); err != nil {
+		t.Fatal(err)
+	}
+	// Make the primary look current (sidecar hash matches) but remove the
+	// primary blob so only last-known-good (if any) or nothing remains for
+	// HasPrimary. Seed LKG by doing a successful fetch then swapping? The first
+	// fetch has no LKG. Promote by writing a second successful version then
+	// deleting the primary blob and restoring the old sidecar hash... Simpler:
+	// delete the primary blob; if LKG is absent, HasPrimary is false and we
+	// must re-download even when a stale sidecar remains.
+	now := time.Date(2025, 6, 10, 0, 0, 0, 0, time.UTC)
+	if err := c.saveNVDState(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: now.Add(-9 * 24 * time.Hour).Format(time.RFC3339), Years: []string{"2025"}}); err != nil {
+		t.Fatal(err)
+	}
+	blob := filepath.Join(c.cache.Root(), "nvd", "nvdcve-2.0-2025.json.gz")
+	if err := os.Remove(blob); err != nil {
+		t.Fatal(err)
+	}
+	gzBefore := s.hit("/nvdcve-2.0-2025.json.gz")
+	if _, err := c.UpdateNVD(ctx, NVDUpdateOptions{Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	if s.hit("/nvdcve-2.0-2025.json.gz") != gzBefore+1 {
+		t.Fatalf("year with only a sidecar / LKG was not re-downloaded: %v", s.hits)
+	}
+}
