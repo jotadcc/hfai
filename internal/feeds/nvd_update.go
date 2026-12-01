@@ -8,8 +8,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -99,7 +101,7 @@ func (c *Client) UpdateNVD(ctx context.Context, opts NVDUpdateOptions) (NVDUpdat
 	cachedYears := c.presentNVDYears()
 	state, _ := c.loadNVDState()
 
-	if len(cachedYears) > 0 && state != nil && state.LastUpdate != "" {
+	if len(cachedYears) > 0 && state != nil && state.LastUpdate != "" && c.nvdStatedYearsPresent(state.Years) {
 		if last, err := time.Parse(time.RFC3339, state.LastUpdate); err == nil && now.Sub(last) <= nvdModifiedWindow {
 			return c.incrementalNVD(ctx, out, now, state, cachedYears, cachePath)
 		}
@@ -138,7 +140,9 @@ func (c *Client) fullNVD(ctx context.Context, out io.Writer, now time.Time, cach
 		}
 		metas[y] = m
 		stored, have := c.cache.CachedContentHash(nvdYearRequest(c, y))
-		if cold || !have || stored != m.hash {
+		// A matching sidecar is not enough: a missing or corrupt blob must be
+		// re-downloaded, not treated as unchanged.
+		if cold || !have || stored != m.hash || !c.hasNVDYearBlob(y) {
 			toDownload = append(toDownload, y)
 			summary.EstimatedBytes += m.gzSize
 		} else {
@@ -255,7 +259,14 @@ func (c *Client) incrementalNVD(ctx context.Context, out io.Writer, now time.Tim
 		}
 	}
 
-	overlay, _ := c.loadNVDOverlay()
+	overlay, err := c.loadNVDOverlay()
+	if err != nil {
+		fmt.Fprintf(out, "  existing overlay unreadable (%v); rebuilding from the modified feed\n", err)
+		overlay = map[string]*NVDSeverity{}
+	}
+	if overlay == nil {
+		overlay = map[string]*NVDSeverity{}
+	}
 	for cve, s := range ups {
 		score := s
 		overlay[cve] = &score
@@ -410,7 +421,22 @@ func (c *Client) yearInUpdateRange(year string, now time.Time) bool {
 // a light check, not a full parse.
 func (c *Client) nvdBaseIntact(years []string) bool {
 	for _, y := range years {
-		if _, ok := c.cache.CachedContentHash(nvdYearRequest(c, y)); !ok {
+		if !c.hasNVDYearBlob(y) {
+			return false
+		}
+	}
+	if _, err := c.loadNVDOverlay(); err != nil {
+		return false
+	}
+	return true
+}
+
+// nvdStatedYearsPresent reports whether every year recorded in the update-state
+// still has a checksum-validated local blob. A missing year forces a full
+// refresh instead of an incremental one that would never see it.
+func (c *Client) nvdStatedYearsPresent(stated []string) bool {
+	for _, y := range stated {
+		if !c.hasNVDYearBlob(y) {
 			return false
 		}
 	}
@@ -461,16 +487,23 @@ type nvdOverlayLine struct {
 	Checksum string       `json:"checksum,omitempty"`
 }
 
+// errCorruptNVDOverlay is returned when the overlay file exists but does not
+// validate. Callers must not treat that as "no overlay" (which would silently
+// restore older yearly scores the overlay had withdrawn).
+var errCorruptNVDOverlay = errors.New("corrupt NVD incremental overlay")
+
 // loadNVDOverlay reads the modified/recent overlay into a map of CVE id to a
-// severity (upsert) or nil (rejected: the finding carries no NVD severity). A
-// missing overlay yields an empty map and no error; a corrupt one yields an
-// empty map (fail-soft, never a network reach) so enrichment still reads the
-// year indexes.
+// severity (upsert) or nil (rejected/withdrawn: the finding carries no NVD
+// severity). A missing overlay yields an empty map and no error. A present but
+// unreadable or invalid overlay returns errCorruptNVDOverlay.
 func (c *Client) loadNVDOverlay() (map[string]*NVDSeverity, error) {
 	out := map[string]*NVDSeverity{}
 	f, err := c.cache.ReadDerived("nvd", nvdOverlayName)
 	if err != nil {
-		return out, nil
+		if errors.Is(err, os.ErrNotExist) {
+			return out, nil
+		}
+		return nil, err
 	}
 	defer f.Close()
 	s := bufio.NewScanner(f)
@@ -483,25 +516,25 @@ func (c *Client) loadNVDOverlay() (map[string]*NVDSeverity, error) {
 		line := s.Bytes()
 		var v nvdOverlayLine
 		if err := json.Unmarshal(line, &v); err != nil {
-			return out, nil
+			return nil, errCorruptNVDOverlay
 		}
 		if ended {
-			return out, nil
+			return nil, errCorruptNVDOverlay
 		}
 		if first {
 			if v.Schema != nvdOverlaySchema || v.Source != "nvd-overlay" {
-				return out, nil
+				return nil, errCorruptNVDOverlay
 			}
 			first = false
 		} else if v.Checksum != "" {
 			if v.Count != count || v.Checksum != hex.EncodeToString(h.Sum(nil)) {
-				return out, nil
+				return nil, errCorruptNVDOverlay
 			}
 			ended = true
 			continue
 		} else {
 			if v.ID == "" {
-				return out, nil
+				return nil, errCorruptNVDOverlay
 			}
 			if v.Rejected {
 				parsed[v.ID] = nil
@@ -509,7 +542,7 @@ func (c *Client) loadNVDOverlay() (map[string]*NVDSeverity, error) {
 				score := *v.Score
 				parsed[v.ID] = &score
 			} else {
-				return out, nil
+				return nil, errCorruptNVDOverlay
 			}
 			count++
 		}
@@ -517,7 +550,7 @@ func (c *Client) loadNVDOverlay() (map[string]*NVDSeverity, error) {
 		h.Write([]byte{'\n'})
 	}
 	if s.Err() != nil || !ended {
-		return out, nil
+		return nil, errCorruptNVDOverlay
 	}
 	return parsed, nil
 }

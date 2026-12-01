@@ -437,3 +437,107 @@ func TestUpdateNVDIncrementalDownloadsNewYearWithEstimate(t *testing.T) {
 		t.Fatalf("new year CVE not enriched: %+v", res.Findings[0])
 	}
 }
+
+func TestUpdateNVDMissingBlobIsRedownloaded(t *testing.T) {
+	s := newNVDServer(t, map[string]string{
+		"nvdcve-2.0-2025": yearDoc("2025", "CVE-2025-0001", 7.5),
+	})
+	c := s.client(t)
+	ctx := context.Background()
+	if _, _, err := c.FetchNVDYearForUpdate(ctx, "2025", nil); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2025, 6, 10, 0, 0, 0, 0, time.UTC)
+	if err := c.saveNVDState(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: now.Add(-9 * 24 * time.Hour).Format(time.RFC3339), Years: []string{"2025"}}); err != nil {
+		t.Fatal(err)
+	}
+	blob := filepath.Join(c.cache.Root(), "nvd", "nvdcve-2.0-2025.json.gz")
+	if err := os.Remove(blob); err != nil {
+		t.Fatal(err)
+	}
+	gzBefore := s.hit("/nvdcve-2.0-2025.json.gz")
+	if _, err := c.UpdateNVD(ctx, NVDUpdateOptions{Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	if s.hit("/nvdcve-2.0-2025.json.gz") != gzBefore+1 {
+		t.Fatalf("missing blob was not re-downloaded: %v", s.hits)
+	}
+}
+
+func TestUpdateNVDMissingStatedYearForcesFullRefresh(t *testing.T) {
+	s := newNVDServer(t, map[string]string{
+		"nvdcve-2.0-2024":     yearDoc("2024", "CVE-2024-0001", 5),
+		"nvdcve-2.0-2025":     yearDoc("2025", "CVE-2025-0001", 5),
+		"nvdcve-2.0-modified": `{"vulnerabilities":[]}`,
+		"nvdcve-2.0-recent":   `{"vulnerabilities":[]}`,
+	})
+	c := s.client(t)
+	ctx := context.Background()
+	for _, y := range []string{"2024", "2025"} {
+		if _, _, err := c.FetchNVDYearForUpdate(ctx, y, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Date(2025, 6, 10, 0, 0, 0, 0, time.UTC)
+	if err := c.saveNVDState(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: now.Add(-24 * time.Hour).Format(time.RFC3339), Years: []string{"2024", "2025"}, ModifiedHash: "stale"}); err != nil {
+		t.Fatal(err)
+	}
+	blob := filepath.Join(c.cache.Root(), "nvd", "nvdcve-2.0-2025.json.gz")
+	if err := os.Remove(blob); err != nil {
+		t.Fatal(err)
+	}
+	gz25 := s.hit("/nvdcve-2.0-2025.json.gz")
+	summary, err := c.UpdateNVD(ctx, NVDUpdateOptions{Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary.Incremental {
+		t.Fatalf("missing stated year should force a full refresh: %+v", summary)
+	}
+	if s.hit("/nvdcve-2.0-2025.json.gz") != gz25+1 {
+		t.Fatalf("missing 2025 was not re-downloaded: %v", s.hits)
+	}
+}
+
+func TestEnrichNVDSkipsCorruptOverlay(t *testing.T) {
+	s := newNVDServer(t, map[string]string{
+		"nvdcve-2.0-2025":     yearDoc("2025", "CVE-2025-0001", 7.5),
+		"nvdcve-2.0-modified": `{"vulnerabilities":[{"cve":{"id":"CVE-2025-0001","vulnStatus":"Analyzed","metrics":{}}}]}`,
+		"nvdcve-2.0-recent":   `{"vulnerabilities":[]}`,
+	})
+	c := s.client(t)
+	ctx := context.Background()
+	if _, _, err := c.FetchNVDYearForUpdate(ctx, "2025", nil); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2025, 6, 10, 0, 0, 0, 0, time.UTC)
+	if err := c.saveNVDState(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: now.Add(-24 * time.Hour).Format(time.RFC3339), Years: []string{"2025"}, ModifiedHash: "stale"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.UpdateNVD(ctx, NVDUpdateOptions{Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	// Overlay now withdraws CVE-2025-0001. Corrupt it and ensure enrichment
+	// does not fall back to the yearly 7.5 score.
+	overlay := filepath.Join(c.cache.Root(), "nvd", nvdOverlayName)
+	if err := os.WriteFile(overlay, []byte("not-an-overlay\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res := correlate.Result{Findings: []correlate.Finding{{CVE: "CVE-2025-0001", Exposure: correlate.VulnerableNoFix}}}
+	c.EnrichNVD(ctx, &res)
+	if res.Findings[0].CVSSBaseScore != nil {
+		t.Fatalf("corrupt overlay must not restore the yearly score: %+v", res.Findings[0])
+	}
+	if len(res.Coverage) == 0 {
+		t.Fatal("expected a coverage notice for the corrupt overlay")
+	}
+	// A subsequent update should rebuild the overlay and drop the withdrawn score.
+	if _, err := c.UpdateNVD(ctx, NVDUpdateOptions{Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	res = correlate.Result{Findings: []correlate.Finding{{CVE: "CVE-2025-0001", Exposure: correlate.VulnerableNoFix}}}
+	c.EnrichNVD(ctx, &res)
+	if res.Findings[0].CVSSBaseScore != nil {
+		t.Fatalf("rebuilt overlay should still withdraw the score: %+v", res.Findings[0])
+	}
+}

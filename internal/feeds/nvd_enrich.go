@@ -43,7 +43,11 @@ func (c *Client) EnrichNVD(ctx context.Context, res *correlate.Result) {
 	if len(years) == 0 {
 		return
 	}
-	overlay, _ := c.loadNVDOverlay()
+	overlay, err := c.loadNVDOverlay()
+	if err != nil {
+		res.Coverage = append(res.Coverage, correlate.CoverageGap{Source: "nvd", Reason: fmt.Sprintf("incremental overlay unreadable (%v); not applying cached NVD severity. Run 'hfai update' to rebuild it", err), Advisory: true})
+		return
+	}
 	keys := make([]string, 0, len(years))
 	for y := range years {
 		keys = append(keys, y)
