@@ -56,10 +56,8 @@ func (c *Client) EnrichNVD(ctx context.Context, res *correlate.Result) {
 		return
 	}
 	pendingPrune := map[string]bool{}
-	if st != nil {
-		for _, y := range st.PendingPrune {
-			pendingPrune[y] = true
-		}
+	for _, y := range c.pendingPruneDue(st) {
+		pendingPrune[y] = true
 	}
 	keys := make([]string, 0, len(years))
 	for y := range years {

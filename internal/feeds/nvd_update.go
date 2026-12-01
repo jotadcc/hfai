@@ -44,12 +44,12 @@ const (
 // the modified/recent feed hashes needed to decide whether an incremental update
 // has anything to apply.
 type NVDUpdateState struct {
-	SchemaVersion int      `json:"schema_version"`
-	LastUpdate    string   `json:"last_update"`
-	Years         []string `json:"years"`
-	ModifiedHash  string   `json:"modified_hash,omitempty"`
-	RecentHash    string   `json:"recent_hash,omitempty"`
-	PendingPrune  []string `json:"pending_prune,omitempty"`
+	SchemaVersion int               `json:"schema_version"`
+	LastUpdate    string            `json:"last_update"`
+	Years         []string          `json:"years"`
+	ModifiedHash  string            `json:"modified_hash,omitempty"`
+	RecentHash    string            `json:"recent_hash,omitempty"`
+	PendingPrune  map[string]string `json:"pending_prune,omitempty"`
 }
 
 // NVDUpdateOptions configures UpdateNVD. Now is injected so updates are testable
@@ -189,6 +189,26 @@ func (c *Client) refreshNVDYearList(ctx context.Context, out io.Writer, now time
 	}
 
 	fmt.Fprintf(out, "NVD database: %d of %d yearly feeds to download (about %s) into %s\n", len(toDownload), len(years), humanBytes(summary.EstimatedBytes), cachePath)
+	prev, _ := c.loadNVDState()
+	pending := copyPendingPrune(nil)
+	if prev != nil {
+		pending = copyPendingPrune(prev.PendingPrune)
+	}
+	for _, y := range toDownload {
+		pending[y] = metas[y].hash
+	}
+	// Record the expected blob hash before replacing any year so a crash
+	// between the write and overlay reconciliation cannot leave a stale
+	// overlay entry overriding the new yearly score. If the process stops
+	// before the blob is replaced, the stored hash will not match and
+	// enrichment keeps the overlay.
+	if len(toDownload) > 0 {
+		yearsForState := c.presentNVDYears()
+		if prev != nil && len(prev.Years) > 0 && len(yearsForState) == 0 {
+			yearsForState = prev.Years
+		}
+		_ = c.saveNVDStateKeepingStamp(prev, yearsForState, pending)
+	}
 	for i, y := range toDownload {
 		fmt.Fprintf(out, "  [%d/%d] %s (%s) ... ", i+1, len(toDownload), y, humanBytes(metas[y].gzSize))
 		_, _, err := c.FetchNVDYearForUpdate(ctx, y, nil)
@@ -208,22 +228,18 @@ func (c *Client) refreshNVDYearList(ctx context.Context, out io.Writer, now time
 	if len(present) == 0 {
 		return summary, fmt.Errorf("feeds: NVD update left no usable database")
 	}
-	prev, _ := c.loadNVDState()
-	toPrune := nvdUniqueYears(summary.YearsUpdated)
-	if prev != nil {
-		toPrune = nvdUniqueYears(append(toPrune, prev.PendingPrune...))
-	}
+	toPrune := nvdUniqueYears(append(summary.YearsUpdated, c.pendingPruneDue(&NVDUpdateState{PendingPrune: pending})...))
 	complete := commitState && len(summary.YearsFailed) == 0
 	if len(toPrune) > 0 || complete {
 		// Always drop overlay entries for years whose blob was replaced
 		// (including a previous partial run recorded in PendingPrune). A
 		// complete refresh then reapplies the current modified feed and may
-		// advance LastUpdate. A write failure is persisted as PendingPrune
-		// without moving LastUpdate, so the next run retries the prune.
+		// advance LastUpdate. A write failure keeps PendingPrune without
+		// moving LastUpdate, so the next run retries the prune.
 		modHash, recHash, werr := c.reconcileOverlayAfterYearlyRefresh(ctx, out, toPrune, complete)
 		if werr != nil {
 			fmt.Fprintf(out, "  warning: could not update the incremental overlay (%v); not updating the last-update timestamp\n", werr)
-			_ = c.saveNVDStateKeepingStamp(prev, present, toPrune)
+			_ = c.saveNVDStateKeepingStamp(prev, present, pending)
 		} else if complete {
 			st := &NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: now.UTC().Format(time.RFC3339), Years: present}
 			if modHash != "" {
@@ -233,7 +249,13 @@ func (c *Client) refreshNVDYearList(ctx context.Context, out io.Writer, now time
 			_ = c.saveNVDState(st)
 		} else {
 			fmt.Fprintf(out, "  warning: refresh incomplete; keeping the previous update timestamp\n")
-			_ = c.saveNVDStateKeepingStamp(prev, present, nil)
+			for _, y := range toPrune {
+				delete(pending, y)
+			}
+			for _, y := range summary.YearsFailed {
+				delete(pending, y)
+			}
+			_ = c.saveNVDStateKeepingStamp(prev, present, pending)
 		}
 	} else if !complete {
 		fmt.Fprintf(out, "  warning: refresh incomplete; keeping the previous update timestamp and incremental overlay\n")
@@ -303,40 +325,79 @@ func (c *Client) reconcileOverlayAfterYearlyRefresh(ctx context.Context, out io.
 	return modHash, recHash, nil
 }
 
-// applyPendingNVDPrune retries overlay prunes recorded after a failed write.
-// On success the pending list is cleared and state is saved with the previous
-// LastUpdate. On failure the pending list is left in place so incremental
-// updates cannot drop it.
+// applyPendingNVDPrune retries overlay prunes for years whose current blob
+// hash matches the hash recorded in PendingPrune (the replacement already
+// landed). Unmatched entries are left in place: they mean the download did
+// not finish, and enrichment must keep the overlay.
 func (c *Client) applyPendingNVDPrune(ctx context.Context, out io.Writer, state *NVDUpdateState) *NVDUpdateState {
 	if state == nil || len(state.PendingPrune) == 0 {
 		return state
 	}
-	if _, _, err := c.reconcileOverlayAfterYearlyRefresh(ctx, out, state.PendingPrune, false); err != nil {
+	due := c.pendingPruneDue(state)
+	if len(due) == 0 {
+		return state
+	}
+	if _, _, err := c.reconcileOverlayAfterYearlyRefresh(ctx, out, due, false); err != nil {
 		fmt.Fprintf(out, "  warning: pending overlay prune still failed (%v)\n", err)
 		return state
 	}
-	state.PendingPrune = nil
+	for _, y := range due {
+		delete(state.PendingPrune, y)
+	}
+	if len(state.PendingPrune) == 0 {
+		state.PendingPrune = nil
+	}
 	_ = c.saveNVDState(state)
 	return state
 }
 
-func (c *Client) nvdStateWithPending(st *NVDUpdateState, pending []string) *NVDUpdateState {
+func (c *Client) nvdStateWithPending(st *NVDUpdateState, pending map[string]string) *NVDUpdateState {
 	if st != nil {
-		st.PendingPrune = nvdUniqueYears(pending)
+		st.PendingPrune = copyPendingPrune(pending)
 	}
 	return st
 }
 
 // saveNVDStateKeepingStamp rewrites state without advancing LastUpdate, used
 // after a partial yearly refresh or a failed overlay write.
-func (c *Client) saveNVDStateKeepingStamp(prev *NVDUpdateState, years, pending []string) error {
-	st := &NVDUpdateState{SchemaVersion: nvdStateSchema, Years: years, PendingPrune: nvdUniqueYears(pending)}
+func (c *Client) saveNVDStateKeepingStamp(prev *NVDUpdateState, years []string, pending map[string]string) error {
+	st := &NVDUpdateState{SchemaVersion: nvdStateSchema, Years: years, PendingPrune: copyPendingPrune(pending)}
 	if prev != nil {
 		st.LastUpdate = prev.LastUpdate
 		st.ModifiedHash = prev.ModifiedHash
 		st.RecentHash = prev.RecentHash
 	}
 	return c.saveNVDState(st)
+}
+
+// pendingPruneDue returns years in PendingPrune whose on-disk blob already
+// matches the recorded hash, so the overlay entry is now stale.
+func (c *Client) pendingPruneDue(state *NVDUpdateState) []string {
+	if state == nil {
+		return nil
+	}
+	var out []string
+	for y, want := range state.PendingPrune {
+		have, ok := c.cache.CachedContentHash(nvdYearRequest(c, y))
+		if ok && have == want {
+			out = append(out, y)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func copyPendingPrune(src map[string]string) map[string]string {
+	if len(src) == 0 {
+		return map[string]string{}
+	}
+	out := make(map[string]string, len(src))
+	for y, h := range src {
+		if y != "" && h != "" {
+			out[y] = h
+		}
+	}
+	return out
 }
 
 func nvdUniqueYears(years []string) []string {

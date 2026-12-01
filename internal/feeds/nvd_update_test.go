@@ -997,7 +997,11 @@ func TestUpdateNVDPendingPruneRetriedWhenYearNowUnchanged(t *testing.T) {
 	}
 	now := time.Date(2025, 6, 10, 0, 0, 0, 0, time.UTC)
 	oldStamp := now.Add(-9 * 24 * time.Hour).Format(time.RFC3339)
-	if err := c.saveNVDState(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: oldStamp, Years: []string{"2025"}, PendingPrune: []string{"2025"}}); err != nil {
+	hash, ok := c.cache.CachedContentHash(nvdYearRequest(c, "2025"))
+	if !ok {
+		t.Fatal("expected a cached 2025 hash")
+	}
+	if err := c.saveNVDState(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: oldStamp, Years: []string{"2025"}, PendingPrune: map[string]string{"2025": hash}}); err != nil {
 		t.Fatal(err)
 	}
 	old := NVDSeverity{Score: 4.0, Version: "3.1", Type: "Primary"}
@@ -1031,7 +1035,11 @@ func TestEnrichNVDIgnoresPendingPruneOverlayEntries(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Date(2025, 6, 10, 0, 0, 0, 0, time.UTC)
-	if err := c.saveNVDState(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: now.Add(-24 * time.Hour).Format(time.RFC3339), Years: []string{"2025"}, PendingPrune: []string{"2025"}}); err != nil {
+	hash, ok := c.cache.CachedContentHash(nvdYearRequest(c, "2025"))
+	if !ok {
+		t.Fatal("expected a cached 2025 hash")
+	}
+	if err := c.saveNVDState(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: now.Add(-24 * time.Hour).Format(time.RFC3339), Years: []string{"2025"}, PendingPrune: map[string]string{"2025": hash}}); err != nil {
 		t.Fatal(err)
 	}
 	old := NVDSeverity{Score: 4.0, Version: "3.1", Type: "Primary"}
@@ -1057,7 +1065,11 @@ func TestUpdateNVDIncrementalAppliesPendingPrune(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Date(2025, 6, 10, 0, 0, 0, 0, time.UTC)
-	if err := c.saveNVDState(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: now.Add(-24 * time.Hour).Format(time.RFC3339), Years: []string{"2025"}, ModifiedHash: "stale", PendingPrune: []string{"2025"}}); err != nil {
+	hash, ok := c.cache.CachedContentHash(nvdYearRequest(c, "2025"))
+	if !ok {
+		t.Fatal("expected a cached 2025 hash")
+	}
+	if err := c.saveNVDState(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: now.Add(-24 * time.Hour).Format(time.RFC3339), Years: []string{"2025"}, ModifiedHash: "stale", PendingPrune: map[string]string{"2025": hash}}); err != nil {
 		t.Fatal(err)
 	}
 	old := NVDSeverity{Score: 4.0, Version: "3.1", Type: "Primary"}
@@ -1085,5 +1097,31 @@ func TestUpdateNVDIncrementalAppliesPendingPrune(t *testing.T) {
 	c.EnrichNVD(ctx, &res)
 	if res.Findings[0].CVSSBaseScore == nil || *res.Findings[0].CVSSBaseScore != 9.0 {
 		t.Fatalf("expected the yearly score after pending prune: %+v", res.Findings[0])
+	}
+}
+
+func TestEnrichNVDKeepsOverlayWhenPendingHashNotApplied(t *testing.T) {
+	s := newNVDServer(t, map[string]string{
+		"nvdcve-2.0-2025": yearDoc("2025", "CVE-2025-0001", 7.5),
+	})
+	c := s.client(t)
+	ctx := context.Background()
+	if _, _, err := c.FetchNVDYearForUpdate(ctx, "2025", nil); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2025, 6, 10, 0, 0, 0, 0, time.UTC)
+	// Simulate a crash after recording the intended new hash but before the
+	// yearly blob is replaced: enrichment must keep the overlay.
+	if err := c.saveNVDState(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: now.Add(-24 * time.Hour).Format(time.RFC3339), Years: []string{"2025"}, PendingPrune: map[string]string{"2025": "not-the-current-hash"}}); err != nil {
+		t.Fatal(err)
+	}
+	ov := NVDSeverity{Score: 9.8, Version: "3.1", Type: "Primary"}
+	if err := c.writeNVDOverlay(map[string]*NVDSeverity{"CVE-2025-0001": &ov}); err != nil {
+		t.Fatal(err)
+	}
+	res := correlate.Result{Findings: []correlate.Finding{{CVE: "CVE-2025-0001", Exposure: correlate.VulnerableNoFix}}}
+	c.EnrichNVD(ctx, &res)
+	if res.Findings[0].CVSSBaseScore == nil || *res.Findings[0].CVSSBaseScore != 9.8 {
+		t.Fatalf("unapplied pending hash must not drop the overlay: %+v", res.Findings[0])
 	}
 }
