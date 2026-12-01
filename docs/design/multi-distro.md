@@ -357,7 +357,11 @@ mapping, replaced image after boot with and without sufficient evidence,
 signed and unsigned images, binNMU suffixes, and a missing image package.
 Only the running image is scored (F7 rule); other installed images are listed
 as info. Validation in a chroot sees the build box's kernel, so it is expected
-to hit the `UNKNOWN` path; the booted-kernel path is covered by fixture tests.
+to hit the `UNKNOWN` path; the provenance decision is covered by fixture
+tests. In v0.1.0 no boot-time attestation source is wired into the inventory,
+so a real Debian scan always reports the running kernel as one `UNKNOWN`
+finding; the proven and replaced-image paths are exercised only through
+`debianKernelProvenance` until that evidence is collected.
 
 ## 8. Share card
 

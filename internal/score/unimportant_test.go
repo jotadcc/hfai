@@ -135,3 +135,30 @@ func TestUnimportantUnknownKeepsFloor(t *testing.T) {
 		t.Fatalf("UNKNOWN unimportant %d != plain UNKNOWN %d: the flag must not change an UNKNOWN", withFlag.Score, withoutFlag.Score)
 	}
 }
+
+// Synthetic Ubuntu 24.04 findings pin the pre-Debian scoring behavior.
+func TestUbuntu2404UnaffectedByDebianInformational(t *testing.T) {
+	findings := []correlate.Finding{
+		fnd(101, "pkg-high", "high", correlate.VulnerableFixAvailable, correlate.RemediationAvailableAPT),
+		fnd(102, "pkg-low", "low", correlate.VulnerableFixAvailable, correlate.RemediationAvailableAPT),
+		fnd(103, "pkg-negligible", "negligible", correlate.VulnerableFixAvailable, correlate.RemediationAvailableAPT),
+	}
+	for i := range findings {
+		findings[i].KnownExploited = bp(false)
+	}
+	r := run(findings...)
+	if r.Score != 40 || len(r.Informational) != 0 || len(r.Explain.Contributions) != 3 {
+		t.Fatalf("score %d informational %+v contributions %+v", r.Score, r.Informational, r.Explain.Contributions)
+	}
+	for _, f := range findings {
+		plain := run(f)
+		if plain.Score == 0 || len(plain.Informational) != 0 {
+			t.Fatalf("ordinary finding has zero weight: %+v", plain)
+		}
+		f.Informational = true
+		flagged := run(f)
+		if flagged.Score != 0 || len(flagged.Informational) != 1 {
+			t.Fatalf("flagged finding: %+v", flagged)
+		}
+	}
+}

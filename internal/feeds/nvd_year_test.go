@@ -14,6 +14,9 @@ import (
 
 	"github.com/jotadcc/hfai/internal/cache"
 	"github.com/jotadcc/hfai/internal/correlate"
+	"github.com/jotadcc/hfai/internal/dpkg"
+	"github.com/jotadcc/hfai/internal/inventory"
+	"github.com/jotadcc/hfai/internal/system"
 )
 
 // All CVE records and feed responses in this test are synthetic.
@@ -177,5 +180,54 @@ func TestNVDOnlyNeededYearsAndPreservesVendorData(t *testing.T) {
 	c.EnrichNVD(context.Background(), &res)
 	if len(hits) != 4 || hits["/nvdcve-2.0-2024.meta"] != 1 {
 		t.Fatalf("unexpected requests: %v", hits)
+	}
+}
+
+func TestDebianTrackerUnassignedUrgencyNVDEnrichment(t *testing.T) {
+	// Synthetic tracker and NVD records, served locally.
+	tracker := `{"demo":{"CVE-2025-1234":{"description":"synthetic","releases":{"bookworm":{"status":"open","urgency":"not yet assigned"}}}}}`
+	advisories, err := ParseDebianTracker(strings.NewReader(tracker), "bookworm", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(advisories["demo"]) != 1 || advisories["demo"][0].Priority != "" {
+		t.Fatalf("tracker: %+v", advisories)
+	}
+	inv := inventory.Inventory{Release: system.OSRelease{ID: "debian", VersionCodename: "bookworm"}, Packages: []dpkg.ResolvedPackage{{BinaryPackage: "demo", BinaryVersion: "1.0", SourcePackage: "demo", SourceVersion: "1.0"}}}
+	res := correlate.Correlate(inv, correlate.FeedSet{Primary: []correlate.PrimarySource{{Name: "debian-tracker", Status: correlate.SourceStatus{Available: true}}}, Advisories: advisories})
+	var index = -1
+	for i, f := range res.Findings {
+		if f.CVE == "CVE-2025-1234" {
+			index = i
+		}
+	}
+	if index < 0 || res.Findings[index].Priority != "" {
+		t.Fatalf("tracker findings: %+v", res.Findings)
+	}
+	doc := []byte(`{"vulnerabilities":[{"cve":{"id":"CVE-2025-1234","metrics":{"cvssMetricV31":[{"type":"Primary","cvssData":{"baseScore":7.5}}]}}}]}`)
+	var zipped bytes.Buffer
+	z := gzip.NewWriter(&zipped)
+	_, _ = z.Write(doc)
+	_ = z.Close()
+	sum := sha256.Sum256(doc)
+	meta := fmt.Sprintf("size:%d\ngzSize:%d\nsha256:%x\n", len(doc), zipped.Len(), sum)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ".meta") {
+			_, _ = w.Write([]byte(meta))
+		} else {
+			_, _ = w.Write(zipped.Bytes())
+		}
+	}))
+	defer srv.Close()
+	ch, err := cache.New(cache.Config{Root: t.TempDir(), HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := NewClient(ch)
+	client.NVDFeedURL = srv.URL
+	client.EnrichNVD(context.Background(), &res)
+	f := res.Findings[index]
+	if f.Priority != "" || f.CVSSBaseScore == nil || *f.CVSSBaseScore != 7.5 || f.CVSSSource != "nvd" || f.CVSSVersion != "3.1" {
+		t.Fatalf("enriched finding: %+v", f)
 	}
 }

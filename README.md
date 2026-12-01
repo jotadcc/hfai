@@ -385,7 +385,9 @@ still scanned (from the Debian OSV `Debian:11` records, since the tracker
 dropped bullseye), every finding is shown, and the result carries an
 unsupported-release notice and a MODERATE score floor
 (`docs/scoring.md` §End-of-life releases) — it is not treated as a coverage
-gap.
+gap. On Debian the running kernel is always reported as a single `UNKNOWN`
+kernel finding in v0.1.0: HFAI does not yet collect the boot-time evidence
+needed to prove which package-owned image is running.
 
 Ubuntu releases Canonical no longer publishes usable vendor data for
 (24.10, 25.04 at the time of writing) are rejected with a clear reason
