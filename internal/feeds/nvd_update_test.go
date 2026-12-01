@@ -763,3 +763,66 @@ func TestUpdateNVDIncompleteRecoveryDoesNotWriteOverlay(t *testing.T) {
 		t.Fatal("successful recovery should rebuild the overlay")
 	}
 }
+
+func TestMergeNVDOverlayDeltas(t *testing.T) {
+	baseUps := map[string]NVDSeverity{"CVE-2025-0001": {Score: 1.0}, "CVE-2025-0002": {Score: 2.0}}
+	baseRej := []string{"CVE-2025-0003"}
+	overUps := map[string]NVDSeverity{"CVE-2025-0001": {Score: 9.0}, "CVE-2025-0003": {Score: 8.0}}
+	overRej := []string{"CVE-2025-0002"}
+	ups, rej := mergeNVDOverlayDeltas(baseUps, baseRej, overUps, overRej)
+	if ups["CVE-2025-0001"].Score != 9.0 {
+		t.Fatalf("later upsert should win: %+v", ups)
+	}
+	if _, ok := ups["CVE-2025-0002"]; ok {
+		t.Fatalf("later rejection should drop the earlier score: %+v", ups)
+	}
+	if ups["CVE-2025-0003"].Score != 8.0 {
+		t.Fatalf("later upsert should replace an earlier rejection: %+v", ups)
+	}
+	if len(rej) != 1 || rej[0] != "CVE-2025-0002" {
+		t.Fatalf("unexpected rejections: %v", rej)
+	}
+}
+
+func TestUpdateNVDModifiedWinsOverRecent(t *testing.T) {
+	s := newNVDServer(t, map[string]string{
+		"nvdcve-2.0-2025": yearDoc("2025", "CVE-2025-0001", 5),
+		"nvdcve-2.0-modified": `{"vulnerabilities":[` +
+			`{"cve":{"id":"CVE-2025-0001","metrics":{"cvssMetricV31":[{"type":"Primary","cvssData":{"baseScore":9.0}}]}}},` +
+			`{"cve":{"id":"CVE-2025-0002","metrics":{"cvssMetricV31":[{"type":"Primary","cvssData":{"baseScore":8.0}}]}}},` +
+			`{"cve":{"id":"CVE-2025-0003","vulnStatus":"Rejected","metrics":{}}}` +
+			`]}`,
+		"nvdcve-2.0-recent": `{"vulnerabilities":[` +
+			`{"cve":{"id":"CVE-2025-0001","metrics":{"cvssMetricV31":[{"type":"Primary","cvssData":{"baseScore":1.0}}]}}},` +
+			`{"cve":{"id":"CVE-2025-0002","vulnStatus":"Rejected","metrics":{}}},` +
+			`{"cve":{"id":"CVE-2025-0003","metrics":{"cvssMetricV31":[{"type":"Primary","cvssData":{"baseScore":7.0}}]}}}` +
+			`]}`,
+	})
+	c := s.client(t)
+	ctx := context.Background()
+	if _, _, err := c.FetchNVDYearForUpdate(ctx, "2025", nil); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2025, 6, 10, 0, 0, 0, 0, time.UTC)
+	if err := c.saveNVDState(&NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: now.Add(-24 * time.Hour).Format(time.RFC3339), Years: []string{"2025"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.UpdateNVD(ctx, NVDUpdateOptions{Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	res := correlate.Result{Findings: []correlate.Finding{
+		{CVE: "CVE-2025-0001", Exposure: correlate.VulnerableNoFix},
+		{CVE: "CVE-2025-0002", Exposure: correlate.VulnerableNoFix},
+		{CVE: "CVE-2025-0003", Exposure: correlate.VulnerableNoFix},
+	}}
+	c.EnrichNVD(ctx, &res)
+	if res.Findings[0].CVSSBaseScore == nil || *res.Findings[0].CVSSBaseScore != 9.0 {
+		t.Fatalf("modified score should beat recent: %+v", res.Findings[0])
+	}
+	if res.Findings[1].CVSSBaseScore == nil || *res.Findings[1].CVSSBaseScore != 8.0 {
+		t.Fatalf("modified score should beat a recent rejection: %+v", res.Findings[1])
+	}
+	if res.Findings[2].CVSSBaseScore != nil {
+		t.Fatalf("modified rejection should beat a recent score: %+v", res.Findings[2])
+	}
+}
