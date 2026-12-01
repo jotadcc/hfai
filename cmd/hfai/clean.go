@@ -33,6 +33,10 @@ func cleanCommand(stdout, stderr io.Writer, all, yes bool) int {
 		return 4
 	}
 	root = filepath.Clean(root)
+	if err := refuseSymlinkRoot(root); err != nil {
+		fmt.Fprintf(stderr, "clean: %v\n", err)
+		return 4
+	}
 
 	target, desc := filepath.Join(root, "nvd"), "the local NVD database"
 	if all {
@@ -69,6 +73,23 @@ func cleanCommand(stdout, stderr io.Writer, all, yes bool) int {
 	}
 	fmt.Fprintf(stdout, "Deleted %s at %s; freed %s (%d bytes).\n", desc, target, humanSize(size), size)
 	return 0
+}
+
+// refuseSymlinkRoot rejects a cache root that is a symlink, so clean never
+// follows an intermediate link and deletes a directory outside the configured
+// path (for example XDG_CACHE_HOME pointing at a symlink to another tree).
+func refuseSymlinkRoot(root string) error {
+	fi, err := os.Lstat(root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("cache root %s is a symlink; refusing to delete through it", root)
+	}
+	return nil
 }
 
 // withinRoot reports whether path is root itself or a descendant of it, using a
