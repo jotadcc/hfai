@@ -2,8 +2,8 @@
 
 <p align="center">
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
-  <img alt="Status: in development" src="https://img.shields.io/badge/status-in%20development-orange">
-  <img alt="Pre-release" src="https://img.shields.io/badge/release-pre--release-lightgrey">
+  <a href="https://github.com/jotadcc/hfai/actions/workflows/ci.yml?query=branch%3Amain"><img alt="CI" src="https://github.com/jotadcc/hfai/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/jotadcc/hfai/releases"><img alt="Release" src="https://img.shields.io/github/v/release/jotadcc/hfai"></a>
   <img alt="Platform: Ubuntu and Debian" src="https://img.shields.io/badge/platform-Ubuntu%20and%20Debian-E95420">
   <img alt="Language: Go" src="https://img.shields.io/badge/built%20with-Go-00ADD8">
 </p>
