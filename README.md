@@ -1,25 +1,18 @@
-<p align="center"><img src="docs/assets/hero.png" alt="hfai: how fragile am i? — CVE exposure score for Ubuntu" width="100%"></p>
+<p align="center"><img src="docs/assets/hero.png" alt="hfai: how fragile am i? — CVE exposure score for Ubuntu and Debian" width="100%"></p>
 
 <p align="center">
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
   <img alt="Status: in development" src="https://img.shields.io/badge/status-in%20development-orange">
   <img alt="Pre-release" src="https://img.shields.io/badge/release-pre--release-lightgrey">
-  <img alt="Platform: Ubuntu 24.04+" src="https://img.shields.io/badge/platform-Ubuntu%2024.04%2B-E95420">
+  <img alt="Platform: Ubuntu and Debian" src="https://img.shields.io/badge/platform-Ubuntu%20and%20Debian-E95420">
   <img alt="Language: Go" src="https://img.shields.io/badge/built%20with-Go-00ADD8">
 </p>
 
 <h3 align="center">One command. One honest number. Zero denial.</h3>
 
 <p align="center">
-  <b>HFAI</b> (<i>How Fragile Am I?</i>) is an open-source CLI that tells you how exposed your Ubuntu machine is to known CVEs, using the vendor's own data instead of guesswork.
+  <b>HFAI</b> (<i>How Fragile Am I?</i>) is an open-source CLI that tells you how exposed your Linux (Ubuntu or Debian) machine is to known CVEs, using the vendor's own data instead of guesswork.
 </p>
-
-> [!IMPORTANT]
-> **No release has been tagged yet.** Everything described below exists and
-> runs on `main` today; it can be built from source now (see
-> [Install](#install)). Packaged downloads will start once the repository
-> owner tags **v0.1.0**, targeted for around **Dec 17–20, 2026** — a
-> target, not a promise. `vX.Y.Z` below is a placeholder for that version.
 
 ---
 
@@ -45,10 +38,11 @@
 ## What it is
 
 HFAI is a single, read-only Go binary for **Ubuntu 24.04, 25.10, 26.04 and 26.10**
-(amd64 and arm64 — see [Supported distros and roadmap](#supported-distros-and-roadmap)
+and **Debian 11, 12 and 13** (amd64 and arm64 — see
+[Supported distros and roadmap](#supported-distros-and-roadmap)
 and [Limitations](#limitations)). It reads the packages installed
-on the machine, checks them against what Canonical says about each CVE
-for your release, and gives you:
+on the machine, checks them against the vendor's own data for your
+Ubuntu or Debian release, and gives you:
 
 - an **explainable score from 0 to 100**,
 - a **level**: `LOW`, `MODERATE`, `HIGH` or `CRITICAL`,
@@ -61,7 +55,7 @@ findings, with no black-box "risk index".
 
 "Am I affected by this CVE?" sounds like a yes/no question. In practice it is surprisingly hard to answer:
 
-- **Distros backport fixes.** Ubuntu often patches a vulnerability without bumping the upstream version. A tool that compares your package against the *upstream* fixed version can tell you that you are vulnerable when you are not.
+- **Distros backport fixes.** Ubuntu and Debian often patch a vulnerability without bumping the upstream version. A tool that compares your package against the *upstream* fixed version can tell you that you are vulnerable when you are not.
 - **"Unknown" is not "fine".** Vendors track CVEs in states such as *ignored*, *deferred*, *needs-triage* or *pending*. Collapsing these into "clean" gives you false comfort.
 - **Exposed and fixable are different questions.** Knowing you are exposed is one thing. Knowing whether a fix is available to *your* machine is another (it may sit behind a different pocket or an Ubuntu Pro/ESM entitlement).
 - **The news cycle is loud.** When a big CVE lands, you want a fast answer for your machine, not a 400-line report.
@@ -72,24 +66,11 @@ HFAI is built around those problems.
 
 ## Install
 
-Nothing has been tagged yet, so the packaged options below don't exist as
-downloads until the owner cuts **v0.1.0** and the repository is public.
-`vX.Y.Z` / `X.Y.Z` are placeholders for that version; see `docs/release.md`
-for the full release process. The one-line installer also needs that public
-release: until then, build from source.
+The official one-line installer and the release tarballs are the supported
+ways to install HFAI. Current release: **v0.1.0**. See `docs/release.md`
+for artifact names and how to verify them.
 
-### Build from source (works today)
-
-Requires Go 1.27.3 or later (see `go.mod`):
-
-```bash
-git clone https://github.com/jotadcc/hfai
-cd hfai
-go build -o hfai ./cmd/hfai
-./hfai --version
-```
-
-### Quick install (once v0.1.0 is released)
+### Quick install
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/jotadcc/hfai/main/install.sh | sh
@@ -114,50 +95,25 @@ Optional environment variables must be set on the `sh` side of the pipe,
 or they never reach the installer:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/jotadcc/hfai/main/install.sh | HFAI_VERSION=vX.Y.Z sh
+curl -fsSL https://raw.githubusercontent.com/jotadcc/hfai/main/install.sh | HFAI_VERSION=v0.1.0 sh
 curl -fsSL https://raw.githubusercontent.com/jotadcc/hfai/main/install.sh | HFAI_INSTALL_DIR=/opt/bin sh
 ```
 
-If you prefer not to pipe a script to `sh`, use the manual tarball steps
-below.
+If you prefer not to pipe a script to `sh`, download the tarball from
+[GitHub Releases](../../releases) and follow the manual steps below.
 
-### `go install` (once a version is tagged)
+### Manual tarball install
 
-```bash
-go install github.com/jotadcc/hfai/cmd/hfai@vX.Y.Z
-```
-
-### `.deb` package (once v0.1.0 is released)
-
-A `.deb` package will be attached to each [GitHub Release](../../releases):
+Download the archive and checksums from the [GitHub Releases](../../releases)
+page, verify, then move the binary onto your `PATH` (for example
+`/usr/local/bin` or `~/.local/bin`):
 
 ```bash
-curl -LO https://github.com/jotadcc/hfai/releases/download/vX.Y.Z/hfai_X.Y.Z_amd64.deb
-curl -LO https://github.com/jotadcc/hfai/releases/download/vX.Y.Z/sha256sum.txt
+curl -LO https://github.com/jotadcc/hfai/releases/download/v0.1.0/hfai_0.1.0_linux_amd64.tar.gz
+curl -LO https://github.com/jotadcc/hfai/releases/download/v0.1.0/sha256sum.txt
 # sha256sum.txt lists every release artifact; --ignore-missing checks the ones you downloaded.
 sha256sum -c --ignore-missing sha256sum.txt
-sudo apt install ./hfai_X.Y.Z_amd64.deb
-
-hfai --version
-hfai update
-hfai
-```
-
-Use `hfai_X.Y.Z_arm64.deb` on ARM machines. An APT repository is not
-available; releases are `.deb` and tarball downloads only. See
-`docs/release.md` for artifact names and how to verify them.
-
-### Manual tarball install (once v0.1.0 is released)
-
-Download the archive and checksums, verify, then move the binary onto
-your `PATH` (for example `/usr/local/bin` or `~/.local/bin`):
-
-```bash
-curl -LO https://github.com/jotadcc/hfai/releases/download/vX.Y.Z/hfai_X.Y.Z_linux_amd64.tar.gz
-curl -LO https://github.com/jotadcc/hfai/releases/download/vX.Y.Z/sha256sum.txt
-# sha256sum.txt lists every release artifact; --ignore-missing checks the ones you downloaded.
-sha256sum -c --ignore-missing sha256sum.txt
-tar -xzf hfai_X.Y.Z_linux_amd64.tar.gz
+tar -xzf hfai_0.1.0_linux_amd64.tar.gz
 # The archive contains the hfai binary, LICENSE, NOTICE and README.md.
 mkdir -p ~/.local/bin
 install -m 0755 hfai ~/.local/bin/hfai
@@ -173,6 +129,49 @@ hfai
 Use the `linux_arm64` tarball on ARM machines. See `docs/release.md` for
 what each artifact contains, how to verify it, and the names `install.sh`
 expects.
+
+### `.deb` package
+
+A `.deb` package is attached to each [GitHub Release](../../releases):
+
+```bash
+curl -LO https://github.com/jotadcc/hfai/releases/download/v0.1.0/hfai_0.1.0_amd64.deb
+curl -LO https://github.com/jotadcc/hfai/releases/download/v0.1.0/sha256sum.txt
+# sha256sum.txt lists every release artifact; --ignore-missing checks the ones you downloaded.
+sha256sum -c --ignore-missing sha256sum.txt
+sudo apt install ./hfai_0.1.0_amd64.deb
+
+hfai --version
+hfai update
+hfai
+```
+
+Use `hfai_0.1.0_arm64.deb` on ARM machines. An APT repository is not
+available; releases are `.deb` and tarball downloads only. See
+`docs/release.md` for artifact names and how to verify them.
+
+### `go install`
+
+```bash
+go install github.com/jotadcc/hfai/cmd/hfai@v0.1.0
+```
+
+This requires [Go](https://go.dev/doc/install) 1.27.3 or later (see `go.mod`).
+It is only needed if you install this way or build from source; a released
+`hfai` binary does not require Go.
+
+### Build from source
+
+Go is required only to compile HFAI from this repository, not to run a
+released binary. Install Go 1.27.3 or later (see `go.mod`) by following the
+[Go installation instructions](https://go.dev/doc/install), then:
+
+```bash
+git clone https://github.com/jotadcc/hfai
+cd hfai
+go build -o hfai ./cmd/hfai
+./hfai --version
+```
 
 ### After installing
 
@@ -284,9 +283,9 @@ Remediation (separate from exposure)
 
 At a high level:
 
-1. HFAI lists the packages installed on the machine, keyed on their **source package** and version, and matches them against Canonical's data for your Ubuntu release.
+1. HFAI lists the packages installed on the machine, keyed on their **source package** and version, and matches them against the vendor's own data for your Ubuntu or Debian release.
 2. Each finding keeps its **exact state** (`VULNERABLE_FIX_AVAILABLE`, `VULNERABLE_NO_FIX`, `VULNERABLE_DEFERRED`, `IGNORED_NO_FIX`, `PENDING`, `UNKNOWN`, ...). Uncertain states are never turned into "clean".
-3. Every finding gets base points from Canonical's priority (falling back to a CVSS base score when a feed carries one but no priority — see [Data sources and their limits](#data-sources-and-their-limits) for where CVSS does and doesn't come from today), then modifiers: known-exploited (CISA KEV) doubles it, a gated or unverified remediation path adds a little, and the absence of any fix at all discounts it — ease of fixing never discounts risk, only its absence does.
+3. Every finding gets base points from the vendor's priority (falling back to a CVSS base score when a feed carries one but no priority — see [Data sources and their limits](#data-sources-and-their-limits) for where CVSS does and doesn't come from today), then modifiers: known-exploited (CISA KEV) doubles it, a gated or unverified remediation path adds a little, and the absence of any fix at all discounts it — ease of fixing never discounts risk, only its absence does.
 4. Findings are capped per-finding, then combined across packages with diminishing returns (so one outdated kernel with thousands of CVEs doesn't dominate the score on its own).
    - Only the **running kernel image** is scored. A host often keeps older fallback kernels installed; scoring those too would double-count kernel risk the machine isn't actually running. Other installed kernel images are listed for information only ("Other installed kernel images (not scored)") and carry no points. If the running kernel can't be resolved, it still shows up as `UNKNOWN` (never silently clean).
 5. A **known-exploited, still-exposed** CVE (CISA KEV) always floors the score at 85+ (`CRITICAL`), regardless of what the rest of the math says.
@@ -294,19 +293,21 @@ At a high level:
 
 The full formula, every constant, and worked examples live in
 [`docs/scoring.md`](docs/scoring.md) — this section is a summary, not the
-spec. Vendor (Canonical) data decides what's affected or fixed; KEV and
-NVD enrich the picture but never overrule it. Uncertainty is never treated
-as clean.
+spec. Vendor data (Canonical on Ubuntu, Debian on Debian) decides what's
+affected or fixed; KEV and NVD enrich the picture but never overrule it.
+Uncertainty is never treated as clean.
 
 ## Data sources and their limits
 
-Canonical's data is the authority; everything else only enriches it.
+The vendor's own data is the authority (Canonical on Ubuntu, Debian on Debian); everything else only enriches it.
 
 | Source | Role | Status in HFAI today |
 |---|---|---|
-| Ubuntu USN/LSN OSV feed | Primary: affected/fixed versions per release | Always fetched |
-| Ubuntu OVAL | Primary: installed-vs-fixed version comparison | Always fetched |
+| Ubuntu USN/LSN OSV feed | Primary: affected/fixed versions per release | Always fetched on Ubuntu |
+| Ubuntu OVAL | Primary: installed-vs-fixed version comparison | Always fetched on Ubuntu |
 | Ubuntu CVE Tracker JSON API | Cross-check for status nuance OSV/OVAL don't carry (`ignored`, `deferred`, `needs-triage`, `pending`) | **Opt-in**, off by default — see [below](#the---tracker-cross-check-flag) |
+| Debian security-tracker JSON | Primary on Debian 12 and 13: status of record | Always fetched on Debian 12 and 13 |
+| Debian OSV archive | Primary on Debian: affected/fixed versions. On Debian 11 this is the only Debian-published primary, because the tracker dropped bullseye | Always fetched on Debian |
 | CISA KEV | Flags CVEs known to be exploited in the wild | Enabled |
 | NVD | CVSS severity fallback / enrichment | Read from the **local** NVD database for findings without vendor severity; `hfai scan` never downloads it (`hfai update` does), and `--no-nvd` disables the enrichment |
 | Launchpad (published-archive check) | Remediation evidence: is a fix actually live in a pocket right now | **Not enabled by the CLI.** Without it, remediation for a vulnerable finding usually reports as "fix path not verified" rather than confirming a specific `apt` source |
@@ -353,8 +354,10 @@ policy.
 
 - **The scan is local.** HFAI reads your installed dpkg packages on your
   own machine. Outbound HTTP calls go only to the public feed endpoints in
-  `docs/data-sources.md`. A **`hfai scan`** fetches the Ubuntu OSV and OVAL
-  bulk feeds and the CISA KEV catalog, and enriches severity from the
+  `docs/data-sources.md`. A **`hfai scan`** fetches the vendor's primary
+  feeds for the host — Ubuntu OSV and OVAL, or Debian OSV and (on Debian 12
+  and 13) the Debian security-tracker JSON — and the CISA KEV catalog, and
+  enriches severity from the
   **local** NVD database if one is present — it **never** contacts
   `nvd.nist.gov`. Downloading the NVD database is a separate, explicit step:
   **`hfai update`** is the only command that talks to
@@ -362,7 +365,7 @@ policy.
   yearly files, not a query, so no package names, versions, hostname or
   inventory are ever sent). The local package list, hostname and other
   host-identifying data are not sent by any command. `--no-nvd` skips the
-  local NVD enrichment for a scan; the OSV, OVAL and KEV feeds are still
+  local NVD enrichment for a scan; the primary vendor feeds and KEV are still
   fetched. If you pass `--tracker-cross-check`, HFAI also queries the Ubuntu
   CVE Tracker with the *source package names* that a primary feed already
   reported as `needed` (as the `package` query parameter). It still does not
@@ -451,8 +454,8 @@ and never changes the exit code — the scan itself still succeeded.
 | 1 | **Ubuntu 24.04**, 25.10, 26.04 and 26.10 (amd64, arm64) | Supported |
 | 2 | **Debian 12 (bookworm) and 13 (trixie)** (amd64, arm64) | Supported |
 | 3 | **Debian 11 (bullseye)** (amd64, arm64) | Supported, end-of-life |
-| 4 | RHEL, Rocky Linux, AlmaLinux | Planned |
-| 5 | Amazon Linux 2023 | Planned |
+| 4 | Amazon Linux 2023 | Planned |
+| 5 | RHEL, Rocky Linux, AlmaLinux | Planned |
 | 6 | Fedora, Arch Linux | Planned |
 
 Ubuntu 25.10, 26.04 and 26.10 are fully assessed the same way as 24.04:
