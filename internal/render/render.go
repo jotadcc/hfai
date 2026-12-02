@@ -6,6 +6,7 @@ package render
 
 import (
 	"fmt"
+	version "github.com/knqyf263/go-deb-version"
 	"io"
 	"sort"
 	"strings"
@@ -18,6 +19,8 @@ import (
 
 // Options controls the output.
 type Options struct {
+	Detailed bool
+	Distro   string
 	// Color enables ANSI colors. Callers set it from NO_COLOR and the terminal.
 	Color bool
 	// Width is the terminal width; values below 40 fall back to 80.
@@ -31,7 +34,7 @@ type Options struct {
 	RecentLabel string
 	// Now is the reference time for Recent.
 	Now time.Time
-	// MaxFindings bounds the findings list; 0 means 15.
+	// MaxFindings bounds the findings list; 0 selects the view default.
 	MaxFindings int
 }
 
@@ -92,7 +95,7 @@ func levelColor(level string) string {
 		return colorCritical
 	case score.LevelHigh:
 		return colorHigh
-	case score.LevelModerate:
+	case score.LevelModerate, "MEDIUM":
 		return colorModerate
 	default:
 		return colorLow
@@ -118,12 +121,15 @@ func Summary(w io.Writer, res score.Result, findings []correlate.Finding, nonRun
 	if res.Unavailable {
 		p.printf("Risk score: %s\n", p.paint(colorBold, "not available"))
 	} else {
-		dot := p.paint(levelColor(res.Level), "●")
-		p.printf("Risk score: %s / 100  %s %s\n", p.paint(colorBold, fmt.Sprint(res.Score)), dot, p.paint(levelColor(res.Level), res.Level))
+		dot := ""
+		if p.color {
+			dot = p.paint(levelColor(res.Level), "●") + " "
+		}
+		p.printf("Risk score: %s / 100  %s%s\n", p.paint(colorBold, fmt.Sprint(res.Score)), dot, p.paint(levelColor(res.Level), res.Level))
 	}
 	p.printf("Confidence: %s\n", res.Confidence)
 	if !res.Unavailable {
-		p.printf("Critical %d   High %d   Medium %d\n", res.Counts.Critical, res.Counts.High, res.Counts.Medium)
+		p.printf("%s   %s   %s\n", p.paint(colorCritical, fmt.Sprintf("Critical %d", res.Counts.Critical)), p.paint(colorHigh, fmt.Sprintf("High %d", res.Counts.High)), p.paint(colorModerate, fmt.Sprintf("Medium %d", res.Counts.Medium)))
 	}
 	p.printf("\n")
 	for _, line := range wrap(res.Verdict, width-2) {
@@ -147,7 +153,15 @@ func Summary(w io.Writer, res score.Result, findings []correlate.Finding, nonRun
 			}
 		}
 	}
-	if len(res.Notes) > 0 {
+	if len(res.Notes) > 0 && !opts.Detailed {
+		msg := "Some data is incomplete or out of date (see --detailed)"
+		if res.IncompleteFindings > 0 {
+			msg = fmt.Sprintf("%d findings have incomplete data (see --detailed)", res.IncompleteFindings)
+		}
+		p.printf("\n")
+		p.printWrapped("", p.icon("⚠", "Warning:")+" "+msg)
+	}
+	if len(res.Notes) > 0 && opts.Detailed {
 		p.printf("\n%s\n", p.paint(colorBold, "Data quality"))
 		for _, n := range res.Notes {
 			for i, line := range wrap(n, width-4) {
@@ -159,11 +173,15 @@ func Summary(w io.Writer, res score.Result, findings []correlate.Finding, nonRun
 	otherKernels(p, nonRunningKernels)
 
 	if !res.Unavailable {
-		explain(p, res)
+		if opts.Detailed {
+			explain(p, res)
+		} else {
+			explainSimple(p, res)
+		}
 	}
-	actions(p, res)
+	actions(p, res, opts)
 	findingsList(p, res, findings, opts)
-	informationalFindings(p, res)
+	informationalFindings(p, res, opts)
 	return p.err
 }
 
@@ -171,8 +189,12 @@ func Summary(w io.Writer, res score.Result, findings []correlate.Finding, nonRun
 // weight (§5.3). They do not contribute to the score, but they are shown here
 // with their real exposure state so they never silently disappear or read as
 // clean.
-func informationalFindings(p *writer, res score.Result) {
+func informationalFindings(p *writer, res score.Result, opts Options) {
 	if len(res.Informational) == 0 {
+		return
+	}
+	if !opts.Detailed {
+		p.printf("\n%s\n", p.paint(colorDim, fmt.Sprintf("%d low-priority Debian notes are not scored; see --detailed", len(res.Informational))))
 		return
 	}
 	p.printf("\n%s\n", p.paint(colorBold, fmt.Sprintf("Informational (%d, not scored)", len(res.Informational))))
@@ -193,7 +215,7 @@ func informationalFindings(p *writer, res score.Result) {
 		if pri == "" {
 			pri = "no priority"
 		}
-		line := fmt.Sprintf("%-16s %-18s %-24s %s", cve, inf.Component, strings.ToLower(strings.ReplaceAll(inf.Exposure, "_", " ")), pri)
+		line := fmt.Sprintf("%-*s %-18s %-24s %s", idWidthInfo(res.Informational), cve, inf.Component, strings.ToLower(strings.ReplaceAll(inf.Exposure, "_", " ")), pri)
 		p.printWrapped("  ", line)
 	}
 }
@@ -290,28 +312,196 @@ func explain(p *writer, res score.Result) {
 	}
 }
 
-// actions prints remediation, reported separately from exposure.
-func actions(p *writer, res score.Result) {
+func (p *writer) icon(rich, plain string) string {
+	if p.color {
+		return rich
+	}
+	return plain
+}
+
+func explainSimple(p *writer, res score.Result) {
+	p.printf("\n%s%s\n", p.icon("◆ ", ""), p.paint(colorBold, "Why this score"))
+	shown := 0
+	for _, c := range res.Explain.Contributions {
+		if !c.Ranked || c.Rank > 5 {
+			continue
+		}
+		shown++
+		severity := strings.ToLower(c.Priority)
+		if severity == "" {
+			switch {
+			case c.Base >= 55:
+				severity = "critical"
+			case c.Base >= 35:
+				severity = "high"
+			case c.Base >= 15:
+				severity = "medium"
+			case c.BaseSource == "uncertainty floor":
+				severity = "unknown"
+			default:
+				severity = "low"
+			}
+		}
+		exploited := ""
+		if c.KEVPercent > 100 {
+			exploited = "actively exploited"
+		}
+		fix := "fix availability unknown"
+		if c.NoFixPercent < 100 {
+			fix = "no fix available yet"
+		} else if c.Remediation == string(correlate.RemediationAvailableAPT) {
+			fix = "fix available"
+		}
+		cve := c.CVE
+		if cve == "" {
+			cve = "no CVE yet"
+		}
+		component := c.Component
+		if c.CVE == "" && component == "linux" {
+			component = "the running kernel"
+		}
+		if exploited != "" {
+			exploited += ", "
+		}
+		p.printWrapped("  ", fmt.Sprintf("%d. %s (%s): %s severity, %s%s", c.Rank, component, cve, severity, exploited, fix))
+	}
+	if shown == 0 {
+		p.printf("  No exposed findings contribute to the score.\n")
+	}
+	if res.Explain.Tail.Count > 0 {
+		p.printf("  and %d more packages add to the score\n", res.Explain.Tail.Count)
+	}
+}
+
+func actions(p *writer, res score.Result, opts Options) {
 	if len(res.Actions) == 0 {
 		return
 	}
-	p.printf("\n%s\n", p.paint(colorBold, "Remediation (separate from exposure)"))
-	const maxActions = 8
-	for i, a := range res.Actions {
-		if i == maxActions {
-			p.printf("  ... and %d more\n", len(res.Actions)-maxActions)
+	p.printf("\n%s%s\n", p.icon("⚒ ", ""), p.paint(colorBold, "How to fix"))
+	apt := false
+	for _, a := range res.Actions {
+		if a.Status == string(correlate.RemediationAvailableAPT) {
+			apt = true
+		}
+	}
+	if apt && (opts.Distro == "debian" || opts.Distro == "ubuntu") {
+		p.printWrapped("  ", "For packages with available fixes, check for updates:")
+		p.printf("    sudo apt update && sudo apt upgrade\n")
+	} else if opts.Distro == "" {
+		p.printWrapped("  ", "Check for available updates with your system package manager.")
+	}
+	p.printf("\n  %s\n", p.paint(colorBold, "Priority packages"))
+	type group struct {
+		name, fixed string
+		ids         map[string]bool
+		fallback    int
+		findings    int
+		statuses    map[string]bool
+		abi         string
+	}
+	groups := map[string]*group{}
+	var order []string
+	for _, a := range res.Actions {
+		g := groups[a.Component]
+		if g == nil {
+			g = &group{name: a.Component, ids: map[string]bool{}, statuses: map[string]bool{}}
+			groups[a.Component] = g
+			order = append(order, a.Component)
+		}
+		for _, id := range a.CVEIDs {
+			g.ids[id] = true
+		}
+		if a.CVEs > g.fallback {
+			g.fallback = a.CVEs
+		}
+		g.findings += a.Findings
+		g.statuses[remediationText(a.Status)] = true
+		if a.FixedVersion != "" && correlate.ValidateDebianVersion(a.FixedVersion) == nil {
+			if g.fixed == "" {
+				g.fixed = a.FixedVersion
+			} else {
+				x, e := version.NewVersion(a.FixedVersion)
+				y, f := version.NewVersion(g.fixed)
+				if e == nil && f == nil && x.Compare(y) > 0 {
+					g.fixed = a.FixedVersion
+				}
+			}
+		}
+		if a.FixedKernelABI != "" {
+			g.abi = a.FixedKernelABI
+		}
+	}
+	for i, name := range order {
+		if !opts.Detailed && i == 8 {
+			p.printf("  ... and %d more (use --detailed to see all)\n", len(order)-i)
 			break
 		}
-		target := ""
-		if a.FixedKernelABI != "" {
-			target += ", kernel ABI " + a.FixedKernelABI + " or later within the validated kernel series"
+		g := groups[name]
+		n := len(g.ids)
+		if n == 0 {
+			n = g.fallback
 		}
-		if a.FixedVersion != "" {
-			target += ", fixed in " + a.FixedVersion
+		unit := "CVEs"
+		if n == 0 {
+			n = g.findings
+			unit = "findings"
+			if n == 1 {
+				unit = "finding"
+			}
+		} else if n == 1 {
+			unit = "CVE"
 		}
-		line := fmt.Sprintf("%s: %s%s - %s", a.Component, remediationText(a.Status), target, countText(a))
+		target := "no fixed version known yet"
+		if g.fixed != "" {
+			target = "update to " + g.fixed + " or newer"
+			if g.abi != "" {
+				target += "; kernel ABI " + g.abi + " or later within the validated kernel series"
+			}
+		} else if g.abi != "" {
+			target = "kernel ABI " + g.abi + " or later within the validated kernel series"
+		}
+		line := fmt.Sprintf("%s: %d %s, %s", name, n, unit, target)
+		if opts.Detailed {
+			var statuses []string
+			for status := range g.statuses {
+				statuses = append(statuses, status)
+			}
+			sort.Strings(statuses)
+			line += " (" + strings.Join(statuses, "; ") + ")"
+		}
 		p.printWrapped("  ", line)
 	}
+}
+
+func idWidth(list []score.Contribution, limit int) int {
+	w := 16
+	for i, c := range list {
+		if i >= limit {
+			break
+		}
+		if n := utf8.RuneCountInString(c.CVE); n > w {
+			w = n
+		}
+	}
+	if w > 24 {
+		w = 24
+	}
+	return w
+}
+func idWidthInfo(list []score.InformationalFinding) int {
+	w := 16
+	for i, c := range list {
+		if i >= 15 {
+			break
+		}
+		if n := utf8.RuneCountInString(c.CVE); n > w {
+			w = n
+		}
+	}
+	if w > 24 {
+		w = 24
+	}
+	return w
 }
 
 // countText says how many CVEs an action covers; a finding without a CVE
@@ -394,7 +584,10 @@ func findingsList(p *writer, res score.Result, findings []correlate.Finding, opt
 		shown := len(list)
 		limit := opts.MaxFindings
 		if limit <= 0 {
-			limit = 15
+			limit = 9
+			if opts.Detailed {
+				limit = 15
+			}
 		}
 		if shown > limit {
 			shown = limit
@@ -412,11 +605,14 @@ func findingsList(p *writer, res score.Result, findings []correlate.Finding, opt
 			}
 		}
 	} else {
-		p.printf("%s\n", p.paint(colorBold, "Findings"))
+		p.printf("%s%s\n", p.icon("☷ ", ""), p.paint(colorBold, "Findings"))
 	}
 	limit := opts.MaxFindings
 	if limit <= 0 {
-		limit = 15
+		limit = 9
+		if opts.Detailed {
+			limit = 15
+		}
 	}
 	for i, c := range list {
 		if i == limit {
@@ -434,8 +630,14 @@ func findingsList(p *writer, res score.Result, findings []correlate.Finding, opt
 				pri = fmt.Sprintf("NVD CVSS %.1f", *c.CVSS)
 			}
 		}
-		line := fmt.Sprintf("%-16s %-18s %-24s %s", cve, c.Component, strings.ToLower(strings.ReplaceAll(c.Exposure, "_", " ")), pri)
-		p.printWrapped("  ", line)
+		line := fmt.Sprintf("%-*s %-18s %-24s %s", idWidth(list, limit), cve, c.Component, strings.ToLower(strings.ReplaceAll(c.Exposure, "_", " ")), pri)
+		if p.color {
+			for _, l := range wrap(line, p.width-4) {
+				p.printf("  %s\n", p.paint(levelColor(strings.ToUpper(c.Priority)), "◆ "+l))
+			}
+		} else {
+			p.printWrapped("  ", line)
+		}
 	}
 	if len(list) == 0 {
 		p.printf("  none\n")

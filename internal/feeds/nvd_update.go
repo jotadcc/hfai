@@ -346,7 +346,7 @@ func (c *Client) publishNVD(ctx context.Context, out io.Writer, now time.Time, b
 	if old, e := loadNVDOverlayAt(base); e == nil {
 		for id, v := range old {
 			m := nvdCVEYear.FindStringSubmatch(id)
-			if m == nil || !changed[m[1]] {
+			if m == nil || !changed[nvdFeedYear(m[1])] {
 				ov[id] = v
 			}
 		}
@@ -612,7 +612,7 @@ func nvdRecordYears(u map[string]NVDSeverity, r []string) map[string]bool {
 	o := map[string]bool{}
 	add := func(x string) {
 		if m := nvdCVEYear.FindStringSubmatch(x); m != nil {
-			o[m[1]] = true
+			o[nvdFeedYear(m[1])] = true
 		}
 	}
 	for x := range u {

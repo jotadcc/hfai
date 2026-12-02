@@ -1,8 +1,8 @@
 // Command gen-examples renders the files under examples/ by driving the real
 // internal/render and internal/share packages against a synthetic fixture.
 // It uses the same examplefixture.Sample() as internal/render/render_test.go,
-// so the generated terminal output matches internal/render/testdata/summary.golden
-// byte-for-byte. It makes no network calls and inspects no host state.
+// with a Debian distribution to demonstrate update guidance. It makes no
+// network calls and inspects no host state.
 //
 // Run with: go run ./hack/gen-examples
 package main
@@ -33,6 +33,9 @@ func main() {
 	if err := writeSummary(filepath.Join(dir, "summary.txt"), res, fs, render.Options{Width: 80, Now: examplefixture.Now}); err != nil {
 		fail(err)
 	}
+	if err := writeSummary(filepath.Join(dir, "summary-detailed.txt"), res, fs, render.Options{Width: 80, Now: examplefixture.Now, Detailed: true}); err != nil {
+		fail(err)
+	}
 	if err := writeSummary(filepath.Join(dir, "summary-recent.txt"), res, fs, render.Options{Width: 80, Now: examplefixture.Now, Recent: 7 * 24 * time.Hour, RecentLabel: "7d"}); err != nil {
 		fail(err)
 	}
@@ -59,6 +62,7 @@ func main() {
 }
 
 func writeSummary(path string, res score.Result, fs []correlate.Finding, opts render.Options) error {
+	opts.Distro = "debian"
 	f, err := os.Create(path)
 	if err != nil {
 		return err
