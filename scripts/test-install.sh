@@ -264,11 +264,24 @@ for shell in bash zsh other; do
         fail "$shell PATH setup is idempotent"
     fi
 done
+change_home=$work/home-change
+change_dest=$work/dest-change
+mkdir -p "$change_home" "$change_dest"
+if HOME=$change_home SHELL=/bin/bash PATH=$testpath HFAI_BASE_URL=$base_ok HFAI_VERSION=v$version HFAI_ARCH=amd64 HFAI_OS=linux sh "$install_sh" > "$work/out-change" 2>&1 &&
+   HOME=$change_home SHELL=/bin/bash PATH=$testpath HFAI_INSTALL_DIR=$change_dest HFAI_BASE_URL=$base_ok HFAI_VERSION=v$version HFAI_ARCH=amd64 HFAI_OS=linux sh "$install_sh" > "$work/out-change" 2>&1 &&
+   [ "$(grep -Fxc 'export PATH="$HOME/.local/bin:$PATH"' "$change_home/.bashrc")" -eq 1 ] &&
+   [ "$(grep -Fxc "export PATH=\"$change_dest:\$PATH\"" "$change_home/.bashrc")" -eq 1 ] &&
+   [ "$(grep -Fxc '# added by hfai' "$change_home/.bashrc")" -eq 1 ] &&
+   grep -Fq 'Added PATH' "$work/out-change" && ! grep -Fq 'already configured' "$work/out-change"; then
+    pass "changed destination adds its PATH export"
+else
+    fail "changed destination adds its PATH export"
+fi
 opt_home=$work/home-opt
 mkdir -p "$opt_home"
-if HOME=$opt_home SHELL=/bin/bash PATH=$testpath HFAI_NO_MODIFY_PATH=1 HFAI_BASE_URL=$base_ok HFAI_VERSION=v$version HFAI_ARCH=amd64 HFAI_OS=linux sh "$install_sh" > "$work/out-opt" 2>&1 &&
+if HOME=$opt_home SHELL=/bin/bash PATH=$testpath HFAI_NO_MODIFY_PATH='' HFAI_BASE_URL=$base_ok HFAI_VERSION=v$version HFAI_ARCH=amd64 HFAI_OS=linux sh "$install_sh" > "$work/out-opt" 2>&1 &&
    [ ! -e "$opt_home/.bashrc" ] && grep -Fq 'export PATH="$HOME/.local/bin:$PATH"' "$work/out-opt" && ! grep -Eq 'Added PATH|already configured' "$work/out-opt"; then
-    pass "PATH opt-out prints export without editing"
+    pass "empty PATH opt-out prints export without editing"
 else
     fail "PATH opt-out"
 fi

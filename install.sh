@@ -8,7 +8,7 @@
 #   HFAI_VERSION       Release tag to install (e.g. v0.1.0). Default: latest.
 #   HFAI_INSTALL_DIR   Destination directory. Default: /usr/local/bin when
 #                      root, otherwise ~/.local/bin.
-#   HFAI_NO_MODIFY_PATH  If non-empty, do not edit shell startup files.
+#   HFAI_NO_MODIFY_PATH  If set, do not edit shell startup files.
 # If needed, the installer adds PATH to a shell rc file under HOME.
 #
 # This script never invokes sudo. If /usr/local/bin is the destination and
@@ -291,7 +291,7 @@ hfai_install() {
 			export_line="export PATH=\"$escaped_dest:\$PATH\""
 		fi
 		path_note=manual
-		if [ -z "${HFAI_NO_MODIFY_PATH:-}" ] && [ -n "${HOME:-}" ]; then
+		if [ -z "${HFAI_NO_MODIFY_PATH+x}" ] && [ -n "${HOME:-}" ]; then
 			case ${SHELL:-} in
 			*/bash|bash) rc=$HOME/.bashrc ;;
 			*/zsh|zsh) rc=$HOME/.zshrc ;;
@@ -299,8 +299,12 @@ hfai_install() {
 			esac
 			if [ -L "$rc" ]; then
 				path_note=manual
-			elif [ -f "$rc" ] && { grep -Fqx '# added by hfai' "$rc" || grep -Fqx "$export_line" "$rc"; }; then
+			elif [ -f "$rc" ] && grep -Fqx "$export_line" "$rc"; then
 				path_note=present
+			elif [ -f "$rc" ] && grep -Fqx '# added by hfai' "$rc"; then
+				if printf '\n%s\n' "$export_line" >> "$rc"; then
+					path_note=added
+				fi
 			elif printf '\n%s\n%s\n' '# added by hfai' "$export_line" >> "$rc"; then
 				path_note=added
 			fi

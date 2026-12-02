@@ -206,7 +206,7 @@ Usage: hfai [scan|share|update|clean] [flags]
 Commands:
   scan       assess this host (default)
   share      create a share card
-  update     download or refresh the local NVD database (National Vulnerability Database, run by NIST)
+  update     download or refresh the local NVD (National Vulnerability Database, run by NIST)
   clean      delete the local NVD database (or the whole cache with --all)
 
 Flags:
