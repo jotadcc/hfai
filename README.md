@@ -86,11 +86,13 @@ curl -fsSL https://raw.githubusercontent.com/jotadcc/hfai/main/install.sh | sh
 
 The script supports Linux amd64 and arm64 only. It downloads the release
 tarball and `sha256sum.txt` from the GitHub Release, verifies the SHA-256
-checksum, and installs `hfai` to `/usr/local/bin` when that directory is
-writable (including when you run as root), or to `~/.local/bin` otherwise,
-with a warning if that directory is not in your `PATH`. It never runs
-`sudo` on its own; if you want a system-wide install and cannot write to
-`/usr/local/bin`, elevate the shell on the right side of the pipe:
+checksum, and installs `hfai` to `/usr/local/bin` when run as root, or
+`~/.local/bin` otherwise. `HFAI_INSTALL_DIR` overrides the destination. If
+the destination is missing from `PATH`, it adds an export to the login shell’s
+startup file under `HOME` (bash: `.bashrc`, zsh: `.zshrc`, otherwise
+`.profile`). Open a new terminal or run the export shown to use it now.
+Set `HFAI_NO_MODIFY_PATH=1` to skip the edit. The script never runs
+`sudo`; for a system-wide install, elevate the shell on the right side:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/jotadcc/hfai/main/install.sh | sudo sh
@@ -204,13 +206,14 @@ Usage: hfai [scan|share|update|clean] [flags]
 Commands:
   scan       assess this host (default)
   share      create a share card
-  update     download or refresh the local NVD vulnerability database
+  update     download or refresh the local NVD database (National Vulnerability Database, run by NIST)
   clean      delete the local NVD database (or the whole cache with --all)
 
 Flags:
   --no-nvd               (scan) skip NVD severity enrichment
   --update               (scan) if no local NVD database is present, run update
                          without asking, then scan
+  --quiet                (scan) suppress scan progress
   --json                 (scan) output JSON
   --recent DURATION      (scan) filter by a positive number of days or hours (e.g. 7d)
   --tracker-cross-check  (scan) opt into the Ubuntu CVE Tracker cross-check (off by
@@ -237,6 +240,7 @@ to fetch the database first.
 | `hfai scan` | Runs the assessment explicitly. Never downloads NVD: it enriches from the local NVD database if present. If none is present and the terminal is interactive, it asks whether to run `hfai update` first; otherwise it continues without NVD and notes the gap |
 | `hfai scan --update` | If no local NVD database is present, run `hfai update` without asking, then scan. With a database already present it just scans (staleness is a warning, not an automatic refresh) |
 | `hfai scan --no-nvd` | Skips NVD CVSS severity enrichment for this scan (no prompt, no download). Scan-only — `hfai share --no-nvd` is rejected with a usage error (exit 1) |
+| `hfai scan --quiet` | Suppresses interactive scan progress on stderr. |
 | `hfai scan --json` | Writes a single JSON object to stdout instead of the terminal summary, with two top-level keys: `result` (the score — see `internal/score.Result`) and `findings` (the correlation findings — see `internal/correlate.Finding`). In `--json` mode HFAI never prompts; a missing NVD database is reported in the result coverage/notes. `--recent` only narrows the *terminal* summary; `--json` always includes every finding regardless of `--recent`. Scan-only — `hfai share --json` is rejected with a usage error (exit 1) |
 | `hfai scan --recent 7d` | Narrows the *displayed* findings in the terminal summary to those disclosed in the last 7 days — the score itself is unchanged |
 | `hfai scan --tracker-cross-check` | Opt in to the Ubuntu CVE Tracker cross-check (see [below](#the---tracker-cross-check-flag)); off unless passed |

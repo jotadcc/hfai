@@ -6,6 +6,8 @@
 # Usage (from the repository root or any cwd):
 #   sh scripts/test-install.sh
 
+# Literal shell variables are intentional in expected exports and namespace commands.
+# shellcheck disable=SC2016
 set -eu
 
 root=$(cd -- "$(dirname "$0")/.." && pwd)
@@ -55,6 +57,12 @@ cleanup() {
 }
 trap cleanup EXIT INT HUP TERM
 
+HOME=$work/home-default
+TMPDIR=$work
+XDG_CACHE_HOME=$work/cache
+export HOME TMPDIR XDG_CACHE_HOME
+mkdir -p "$HOME"
+
 version=0.1.0
 tag=v$version
 arch=amd64
@@ -82,7 +90,7 @@ chmod 0755 "$work/binbuild/hfai"
 : > "$work/binbuild/LICENSE"
 : > "$work/binbuild/NOTICE"
 printf '# HFAI\n' > "$work/binbuild/README.md"
-tar -C "$work/binbuild" -czf "$rel/$asset" hfai LICENSE NOTICE README.md
+tar --owner=0 --group=0 -C "$work/binbuild" -czf "$rel/$asset" hfai LICENSE NOTICE README.md
 
 sum=$(sha256sum "$rel/$asset" | awk '{print $1}')
 # GoReleaser's sha256sum.txt lists every release artifact; include a dummy
@@ -226,31 +234,69 @@ else
 	fi
 fi
 
-# --- 4. Fallback to ~/.local/bin when /usr/local/bin is not writable
-# This user is unprivileged, so /usr/local/bin is not writable. Leave
-# HFAI_INSTALL_DIR unset, point HOME at a temp tree, and strip ~/.local/bin
-# from PATH so the installer must warn about it.
-dest4home=$work/home-fallback
-mkdir -p "$dest4home"
-out4=$work/out-fallback.txt
-# Guard: if this environment can write /usr/local/bin the fallback would not
-# trigger; skip with a visible reason rather than a false failure.
-if [ -w /usr/local/bin ]; then
-	say "skip - fallback to ~/.local/bin (this environment can write /usr/local/bin)"
+# --- PATH setup using a fake non-root id, without touching the host.
+mkdir -p "$work/mockbin"
+printf '#!/bin/sh\nprintf "1000\\n"\n' > "$work/mockbin/id"
+chmod +x "$work/mockbin/id"
+testpath=$work/mockbin:/usr/bin:/bin
+for shell in bash zsh other; do
+    case $shell in bash) rc=.bashrc ;; zsh) rc=.zshrc ;; *) rc=.profile ;; esac
+    testhome=$work/home-$shell
+    mkdir -p "$testhome"
+    out=$work/out-$shell
+    if HOME=$testhome SHELL=/usr/bin/$shell PATH=$testpath HFAI_BASE_URL=$base_ok HFAI_VERSION=v$version HFAI_ARCH=amd64 HFAI_OS=linux sh "$install_sh" > "$out" 2>&1 &&
+       [ -x "$testhome/.local/bin/hfai" ] &&
+       grep -Fqx '# added by hfai' "$testhome/$rc" &&
+       grep -Fqx 'export PATH="$HOME/.local/bin:$PATH"' "$testhome/$rc" &&
+       grep -Fq "$testhome/$rc" "$out" &&
+       grep -Fq 'export PATH="$HOME/.local/bin:$PATH"' "$out" &&
+       grep -Fq '✅ hfai 0.1.0 installed!' "$out" && grep -Fq '👉 Now run:' "$out"; then
+        pass "$shell PATH setup and message"
+    else
+        fail "$shell PATH setup and message"
+        cat "$out"
+    fi
+    if [ "$shell" = bash ] && [ -n "${HFAI_TEST_SAMPLE:-}" ]; then cp "$out" "$HFAI_TEST_SAMPLE"; fi
+    if HOME=$testhome SHELL=/usr/bin/$shell PATH=$testpath HFAI_BASE_URL=$base_ok HFAI_VERSION=v$version HFAI_ARCH=amd64 HFAI_OS=linux sh "$install_sh" > "$out" 2>&1 &&
+       [ "$(grep -Fc '# added by hfai' "$testhome/$rc")" -eq 1 ] && grep -Fq 'already configured' "$out"; then
+        pass "$shell PATH setup is idempotent"
+    else
+        fail "$shell PATH setup is idempotent"
+    fi
+done
+opt_home=$work/home-opt
+mkdir -p "$opt_home"
+if HOME=$opt_home SHELL=/bin/bash PATH=$testpath HFAI_NO_MODIFY_PATH=1 HFAI_BASE_URL=$base_ok HFAI_VERSION=v$version HFAI_ARCH=amd64 HFAI_OS=linux sh "$install_sh" > "$work/out-opt" 2>&1 &&
+   [ ! -e "$opt_home/.bashrc" ] && grep -Fq 'export PATH="$HOME/.local/bin:$PATH"' "$work/out-opt" && ! grep -Eq 'Added PATH|already configured' "$work/out-opt"; then
+    pass "PATH opt-out prints export without editing"
 else
-	# A PATH without the eventual dest, so the script should print the warning.
-	if HOME=$dest4home PATH=/usr/bin:/bin HFAI_BASE_URL=$base_ok \
-		HFAI_VERSION=v$version HFAI_ARCH=amd64 HFAI_OS=linux \
-		sh "$install_sh" >"$out4" 2>&1 \
-		&& [ -x "$dest4home/.local/bin/hfai" ] \
-		&& "$dest4home/.local/bin/hfai" --version | grep -q 'hfai 0.1.0' \
-		&& grep -q 'not in your PATH' "$out4"; then
-		pass "falls back to ~/.local/bin and warns when it is not in PATH"
-	else
-		fail "fallback to ~/.local/bin did not behave as expected"
-		ls -laR "$dest4home" || true
-		cat "$out4"
-	fi
+    fail "PATH opt-out"
+fi
+custom=$work/custom
+mkdir -p "$custom" "$work/home-custom"
+if HOME=$work/home-custom SHELL=/bin/bash PATH=$custom:$testpath HFAI_INSTALL_DIR=$custom HFAI_BASE_URL=$base_ok HFAI_VERSION=v$version HFAI_ARCH=amd64 HFAI_OS=linux sh "$install_sh" > "$work/out-custom" 2>&1 &&
+   [ -x "$custom/hfai" ] && [ ! -e "$work/home-custom/.bashrc" ] && ! grep -Fq 'export PATH=' "$work/out-custom"; then
+    pass "custom destination already on PATH"
+else
+    fail "custom destination already on PATH"
+fi
+if HOME=$work/home-custom SHELL=/bin/bash PATH=$testpath HFAI_INSTALL_DIR=$custom HFAI_BASE_URL=$base_ok HFAI_VERSION=v$version HFAI_ARCH=amd64 HFAI_OS=linux sh "$install_sh" > "$work/out-custom" 2>&1 &&
+   grep -Fqx "export PATH=\"$custom:\$PATH\"" "$work/home-custom/.bashrc"; then
+    pass "custom destination export"
+else
+    fail "custom destination export"
+fi
+# A private user and mount namespace keeps the real /usr/local/bin untouched.
+mkdir -p "$work/root-bin" "$work/root-home"
+if unshare -Ur -m sh -c 'mount --bind "$1" /usr/local/bin' sh "$work/root-bin" >/dev/null 2>&1; then
+    if unshare -Ur -m sh -c 'mount --bind "$1" /usr/local/bin && HOME=$2 PATH=/usr/bin:/bin HFAI_NO_MODIFY_PATH=1 HFAI_BASE_URL=$3 HFAI_VERSION=$4 HFAI_ARCH=amd64 HFAI_OS=linux sh "$5"' sh "$work/root-bin" "$work/root-home" "$base_ok" "v$version" "$install_sh" > "$work/out-root" 2>&1 && [ -x "$work/root-bin/hfai" ]; then
+        pass "root defaults to /usr/local/bin"
+    else
+        fail "root defaults to /usr/local/bin"
+        cat "$work/out-root"
+    fi
+else
+    say "skip - root destination (user or mount namespace unavailable)"
 fi
 
 # --- Extra: a truncated script must not install anything
