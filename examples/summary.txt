@@ -9,11 +9,11 @@ Critical 1   High 1   Medium 2
 Warning: Some data is incomplete or out of date (see --detailed)
 
 Why this score
-  1. linux (CVE-SYNTHETIC-0001): high severity, fix availability unknown
-  2. pkg-1 (CVE-SYNTHETIC-0003): critical severity, actively exploited, no fix
-    available yet
-  3. pkg-4 (CVE-SYNTHETIC-0006): medium severity, fix available
-  4. pkg-2 (CVE-SYNTHETIC-0004): low severity, fix availability unknown
+  1. linux (CVE-SYNTHETIC-0001): high severity, the vendor lists a fix
+  2. pkg-1 (CVE-SYNTHETIC-0003): critical severity, actively exploited, the
+    vendor lists no fix yet
+  3. pkg-4 (CVE-SYNTHETIC-0006): medium severity, the vendor lists a fix
+  4. pkg-2 (CVE-SYNTHETIC-0004): low severity, fix status unknown
 
 How to fix
   For packages with available fixes, check for updates:

@@ -459,3 +459,38 @@ func TestCompactLargeAndAlignment(t *testing.T) {
 		t.Fatal(out)
 	}
 }
+
+// All identifiers and versions in this test are synthetic.
+func TestMixedActionEvidenceAndKernelABIs(t *testing.T) {
+	res := score.Result{Actions: []score.Action{
+		{Component: "pkg", Status: string(correlate.RemediationAvailableAPT), FixedVersion: "2.0-1", CVEs: 1, CVEIDs: []string{"CVE-SYNTHETIC-0001"}},
+		{Component: "pkg", Status: string(correlate.RemediationUnknown), CVEs: 1, CVEIDs: []string{"CVE-SYNTHETIC-0002"}},
+		{Component: "linux", FixedKernelABI: "6.8.0-100", CVEs: 1, CVEIDs: []string{"CVE-SYNTHETIC-0003"}},
+		{Component: "linux", FixedKernelABI: "6.8.0-200", CVEs: 1, CVEIDs: []string{"CVE-SYNTHETIC-0004"}},
+	}}
+	out := render(t, res, nil, Options{Width: 200, Detailed: true, Distro: "debian"})
+	for _, want := range []string{"pkg: 2 CVEs (1 fixable by updating to 2.0-1 or newer; the rest have no known fixed version yet)", "kernel ABI 6.8.0-100", "kernel ABI 6.8.0-200", "fix path not verified", "fix available through apt"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q: %s", want, out)
+		}
+	}
+	for _, bad := range denylist {
+		if strings.Contains(strings.ToLower(out), bad) {
+			t.Errorf("output contains prohibited language: %q", bad)
+		}
+	}
+	if strings.Count(out, "linux: 1 CVE") != 2 {
+		t.Fatal(out)
+	}
+}
+
+// The finding and identifier are synthetic.
+func TestExposureDoesNotProduceRemediationCommand(t *testing.T) {
+	fs := []correlate.Finding{fnd("CVE-SYNTHETIC-0010", "pkg", "high", correlate.VulnerableFixAvailable, correlate.RemediationUnknown, "")}
+	res := score.Score(correlate.Result{Findings: fs, Assessable: true})
+	res.Actions = nil
+	out := render(t, res, fs, Options{Width: 120, Distro: "debian"})
+	if strings.Contains(out, "sudo apt") || !strings.Contains(out, "the vendor lists a fix") {
+		t.Fatal(out)
+	}
+}

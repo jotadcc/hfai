@@ -12,14 +12,14 @@ Warning: Some data is incomplete or out of date
 
 Why this score
   1. linux (CVE-SYNTHETIC-0001): high severity,
-    fix availability unknown
+    the vendor lists a fix
   2. pkg-1 (CVE-SYNTHETIC-0003): critical
-    severity, actively exploited, no fix available
-    yet
+    severity, actively exploited, the vendor lists
+    no fix yet
   3. pkg-4 (CVE-SYNTHETIC-0006): medium
-    severity, fix available
+    severity, the vendor lists a fix
   4. pkg-2 (CVE-SYNTHETIC-0004): low severity,
-    fix availability unknown
+    fix status unknown
 
 How to fix
   Check for available updates with your system

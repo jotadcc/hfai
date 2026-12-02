@@ -346,11 +346,12 @@ func explainSimple(p *writer, res score.Result) {
 		if c.KEVPercent > 100 {
 			exploited = "actively exploited"
 		}
-		fix := "fix availability unknown"
-		if c.NoFixPercent < 100 {
-			fix = "no fix available yet"
-		} else if c.Remediation == string(correlate.RemediationAvailableAPT) {
-			fix = "fix available"
+		fix := "fix status unknown"
+		switch c.Exposure {
+		case string(correlate.VulnerableNoFix), string(correlate.IgnoredNoFix):
+			fix = "the vendor lists no fix yet"
+		case string(correlate.VulnerableFixAvailable):
+			fix = "the vendor lists a fix"
 		}
 		cve := c.CVE
 		if cve == "" {
@@ -392,31 +393,50 @@ func actions(p *writer, res score.Result, opts Options) {
 	}
 	p.printf("\n  %s\n", p.paint(colorBold, "Priority packages"))
 	type group struct {
-		name, fixed string
-		ids         map[string]bool
-		fallback    int
-		findings    int
-		statuses    map[string]bool
-		abi         string
+		name, fixed     string
+		ids             map[string]bool
+		fixIDs          map[string]bool
+		unknownIDs      map[string]bool
+		exact, allFixed bool
+		fallback        int
+		findings        int
+		actions         int
+		statuses        map[string]bool
+		abi             string
 	}
-	groups := map[string]*group{}
-	var order []string
+	type groupKey struct{ name, abi string }
+	groups := map[groupKey]*group{}
+	var order []groupKey
 	for _, a := range res.Actions {
-		g := groups[a.Component]
+		key := groupKey{a.Component, a.FixedKernelABI}
+		g := groups[key]
 		if g == nil {
-			g = &group{name: a.Component, ids: map[string]bool{}, statuses: map[string]bool{}}
-			groups[a.Component] = g
-			order = append(order, a.Component)
+			g = &group{name: a.Component, abi: a.FixedKernelABI, ids: map[string]bool{}, fixIDs: map[string]bool{}, unknownIDs: map[string]bool{}, statuses: map[string]bool{}, exact: true, allFixed: true}
+			groups[key] = g
+			order = append(order, key)
+		}
+		known := a.FixedVersion != "" && correlate.ValidateDebianVersion(a.FixedVersion) == nil
+		if !known {
+			g.allFixed = false
+		}
+		if len(a.CVEIDs) != a.CVEs || a.Findings > a.CVEs {
+			g.exact = false
 		}
 		for _, id := range a.CVEIDs {
 			g.ids[id] = true
+			if known {
+				g.fixIDs[id] = true
+			} else {
+				g.unknownIDs[id] = true
+			}
 		}
 		if a.CVEs > g.fallback {
 			g.fallback = a.CVEs
 		}
 		g.findings += a.Findings
+		g.actions++
 		g.statuses[remediationText(a.Status)] = true
-		if a.FixedVersion != "" && correlate.ValidateDebianVersion(a.FixedVersion) == nil {
+		if known {
 			if g.fixed == "" {
 				g.fixed = a.FixedVersion
 			} else {
@@ -427,16 +447,13 @@ func actions(p *writer, res score.Result, opts Options) {
 				}
 			}
 		}
-		if a.FixedKernelABI != "" {
-			g.abi = a.FixedKernelABI
-		}
 	}
-	for i, name := range order {
+	for i, key := range order {
 		if !opts.Detailed && i == 8 {
 			p.printf("  ... and %d more (use --detailed to see all)\n", len(order)-i)
 			break
 		}
-		g := groups[name]
+		g := groups[key]
 		n := len(g.ids)
 		if n == 0 {
 			n = g.fallback
@@ -452,7 +469,7 @@ func actions(p *writer, res score.Result, opts Options) {
 			unit = "CVE"
 		}
 		target := "no fixed version known yet"
-		if g.fixed != "" {
+		if g.fixed != "" && g.allFixed {
 			target = "update to " + g.fixed + " or newer"
 			if g.abi != "" {
 				target += "; kernel ABI " + g.abi + " or later within the validated kernel series"
@@ -460,7 +477,24 @@ func actions(p *writer, res score.Result, opts Options) {
 		} else if g.abi != "" {
 			target = "kernel ABI " + g.abi + " or later within the validated kernel series"
 		}
-		line := fmt.Sprintf("%s: %d %s, %s", name, n, unit, target)
+		count := fmt.Sprintf("%d %s", n, unit)
+		if !g.exact && g.actions > 1 {
+			count = "CVEs (exact total unknown)"
+		}
+		line := fmt.Sprintf("%s: %s, %s", g.name, count, target)
+		if g.fixed != "" && !g.allFixed {
+			if g.exact && len(g.unknownIDs) > 0 {
+				for id := range g.unknownIDs {
+					delete(g.fixIDs, id)
+				}
+				line = fmt.Sprintf("%s: %s (%d fixable by updating to %s or newer; the rest have no known fixed version yet)", g.name, count, len(g.fixIDs), g.fixed)
+			} else {
+				line = fmt.Sprintf("%s: %s (some have a known fixed version at or below %s; some have no known fixed version yet)", g.name, count, g.fixed)
+			}
+			if g.abi != "" {
+				line += "; kernel ABI " + g.abi + " or later within the validated kernel series"
+			}
+		}
 		if opts.Detailed {
 			var statuses []string
 			for status := range g.statuses {
@@ -483,8 +517,9 @@ func idWidth(list []score.Contribution, limit int) int {
 			w = n
 		}
 	}
-	if w > 24 {
-		w = 24
+	// CVE IDs are ASCII, so rune counts suffice for column widths.
+	if w > 32 {
+		w = 32
 	}
 	return w
 }
@@ -498,8 +533,9 @@ func idWidthInfo(list []score.InformationalFinding) int {
 			w = n
 		}
 	}
-	if w > 24 {
-		w = 24
+	// CVE IDs are ASCII, so rune counts suffice for column widths.
+	if w > 32 {
+		w = 32
 	}
 	return w
 }
