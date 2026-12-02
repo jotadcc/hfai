@@ -374,35 +374,57 @@ func explainSimple(p *writer, res score.Result) {
 	}
 }
 
+// Fix-evidence kinds, ordered (and valued) from the strongest actionable
+// claim to the weakest. A known fixed version alone is never enough to say
+// "update to V"; only an AVAILABLE_APT action confirms the fix is reachable on
+// this host. The values double as a precedence for a CVE that appears under
+// more than one kind: the weakest (highest-valued, most honest) kind wins so
+// we never overclaim a fix.
+const (
+	kindApt        = iota // AVAILABLE_APT with a known fixed version
+	kindPro               // REQUIRES_PRO with a known fixed version
+	kindNotEnabled        // PUBLISHED_NOT_ENABLED with a known fixed version
+	kindUpstream          // known fixed version, status unverified/unknown
+	kindNone              // no known fixed version
+)
+
+// kindOrder is the display order for fix-evidence kinds.
+var kindOrder = []int{kindApt, kindUpstream, kindPro, kindNotEnabled, kindNone}
+
 func actions(p *writer, res score.Result, opts Options) {
 	if len(res.Actions) == 0 {
 		return
 	}
 	p.printf("\n%s%s\n", p.icon("⚒ ", ""), p.paint(colorBold, "How to fix"))
-	apt := false
+	anyAPT := false
 	for _, a := range res.Actions {
 		if a.Status == string(correlate.RemediationAvailableAPT) {
-			apt = true
+			anyAPT = true
 		}
 	}
-	if apt && (opts.Distro == "debian" || opts.Distro == "ubuntu") {
-		p.printWrapped("  ", "For packages with available fixes, check for updates:")
+	switch {
+	case opts.Distro == "debian" || opts.Distro == "ubuntu":
+		if anyAPT {
+			p.printWrapped("  ", "For packages with available fixes, check for updates:")
+		} else {
+			p.printWrapped("  ", "Updates may help, but a fix is not confirmed for this system's repositories:")
+		}
 		p.printf("    sudo apt update && sudo apt upgrade\n")
-	} else if opts.Distro == "" {
+	case opts.Distro == "":
 		p.printWrapped("  ", "Check for available updates with your system package manager.")
 	}
 	p.printf("\n  %s\n", p.paint(colorBold, "Priority packages"))
 	type group struct {
-		name, fixed     string
-		ids             map[string]bool
-		fixIDs          map[string]bool
-		unknownIDs      map[string]bool
-		exact, allFixed bool
-		fallback        int
-		findings        int
-		actions         int
-		statuses        map[string]bool
-		abi             string
+		name, abi string
+		ids       map[string]bool // every grouped CVE ID
+		cveKind   map[string]int  // resolved fix-evidence kind per CVE (weakest wins)
+		kinds     map[int]bool    // kinds present, from the actions themselves
+		kindVer   map[int]string  // highest known fixed version per kind
+		exact     bool
+		fallback  int
+		findings  int
+		actions   int
+		statuses  map[string]bool
 	}
 	type groupKey struct{ name, abi string }
 	groups := map[groupKey]*group{}
@@ -411,23 +433,22 @@ func actions(p *writer, res score.Result, opts Options) {
 		key := groupKey{a.Component, a.FixedKernelABI}
 		g := groups[key]
 		if g == nil {
-			g = &group{name: a.Component, abi: a.FixedKernelABI, ids: map[string]bool{}, fixIDs: map[string]bool{}, unknownIDs: map[string]bool{}, statuses: map[string]bool{}, exact: true, allFixed: true}
+			g = &group{name: a.Component, abi: a.FixedKernelABI, ids: map[string]bool{}, cveKind: map[string]int{}, kinds: map[int]bool{}, kindVer: map[int]string{}, statuses: map[string]bool{}, exact: true}
 			groups[key] = g
 			order = append(order, key)
 		}
-		known := a.FixedVersion != "" && correlate.ValidateDebianVersion(a.FixedVersion) == nil
-		if !known {
-			g.allFixed = false
+		k := kindOf(a)
+		g.kinds[k] = true
+		if k != kindNone {
+			g.kindVer[k] = maxVersion(g.kindVer[k], a.FixedVersion)
 		}
 		if len(a.CVEIDs) != a.CVEs || a.Findings > a.CVEs {
 			g.exact = false
 		}
 		for _, id := range a.CVEIDs {
 			g.ids[id] = true
-			if known {
-				g.fixIDs[id] = true
-			} else {
-				g.unknownIDs[id] = true
+			if old, ok := g.cveKind[id]; !ok || k > old {
+				g.cveKind[id] = k
 			}
 		}
 		if a.CVEs > g.fallback {
@@ -436,17 +457,6 @@ func actions(p *writer, res score.Result, opts Options) {
 		g.findings += a.Findings
 		g.actions++
 		g.statuses[remediationText(a.Status)] = true
-		if known {
-			if g.fixed == "" {
-				g.fixed = a.FixedVersion
-			} else {
-				x, e := version.NewVersion(a.FixedVersion)
-				y, f := version.NewVersion(g.fixed)
-				if e == nil && f == nil && x.Compare(y) > 0 {
-					g.fixed = a.FixedVersion
-				}
-			}
-		}
 	}
 	for i, key := range order {
 		if !opts.Detailed && i == 8 {
@@ -468,33 +478,66 @@ func actions(p *writer, res score.Result, opts Options) {
 		} else if n == 1 {
 			unit = "CVE"
 		}
-		target := "no fixed version known yet"
-		if g.fixed != "" && g.allFixed {
-			target = "update to " + g.fixed + " or newer"
-			if g.abi != "" {
-				target += "; kernel ABI " + g.abi + " or later within the validated kernel series"
-			}
-		} else if g.abi != "" {
-			target = "kernel ABI " + g.abi + " or later within the validated kernel series"
-		}
 		count := fmt.Sprintf("%d %s", n, unit)
 		if !g.exact && g.actions > 1 {
 			count = "CVEs (exact total unknown)"
 		}
-		line := fmt.Sprintf("%s: %s, %s", g.name, count, target)
-		if g.fixed != "" && !g.allFixed {
-			if g.exact && len(g.unknownIDs) > 0 {
-				for id := range g.unknownIDs {
-					delete(g.fixIDs, id)
-				}
-				line = fmt.Sprintf("%s: %s (%d fixable by updating to %s or newer; the rest have no known fixed version yet)", g.name, count, len(g.fixIDs), g.fixed)
-			} else {
-				line = fmt.Sprintf("%s: %s (some have a known fixed version at or below %s; some have no known fixed version yet)", g.name, count, g.fixed)
-			}
-			if g.abi != "" {
-				line += "; kernel ABI " + g.abi + " or later within the validated kernel series"
+
+		abiText := ""
+		abiSuffix := ""
+		if g.abi != "" {
+			abiText = "kernel ABI " + g.abi + " or later within the validated kernel series"
+			abiSuffix = "; " + abiText
+		}
+
+		var present []int
+		for _, k := range kindOrder {
+			if g.kinds[k] {
+				present = append(present, k)
 			}
 		}
+
+		var line string
+		switch {
+		case len(present) <= 1:
+			k := kindNone
+			if len(present) == 1 {
+				k = present[0]
+			}
+			if k == kindNone {
+				target := "no fixed version known yet"
+				if g.abi != "" {
+					target = abiText
+				}
+				line = fmt.Sprintf("%s: %s, %s", g.name, count, target)
+			} else {
+				line = fmt.Sprintf("%s: %s, %s", g.name, count, singleTarget(k, g.kindVer[k])) + abiSuffix
+			}
+		case g.exact:
+			counts := map[int]int{}
+			for _, k := range g.cveKind {
+				counts[k]++
+			}
+			var frags []string
+			first := true
+			for _, k := range kindOrder {
+				if counts[k] == 0 {
+					continue
+				}
+				frags = append(frags, numberedFrag(k, counts[k], g.kindVer[k], first))
+				first = false
+			}
+			line = g.name + ": " + strings.Join(frags, ", ") + abiSuffix
+		default:
+			var frags []string
+			for _, k := range kindOrder {
+				if g.kinds[k] {
+					frags = append(frags, qualFrag(k, g.kindVer[k]))
+				}
+			}
+			line = fmt.Sprintf("%s: %s, %s", g.name, count, strings.Join(frags, "; ")) + abiSuffix
+		}
+
 		if opts.Detailed {
 			var statuses []string
 			for status := range g.statuses {
@@ -505,6 +548,99 @@ func actions(p *writer, res score.Result, opts Options) {
 		}
 		p.printWrapped("  ", line)
 	}
+}
+
+// kindOf classifies an action's fix evidence. A fixed version only counts when
+// it is a valid Debian version; the remediation status then decides whether
+// that fix is reachable on this host.
+func kindOf(a score.Action) int {
+	if a.FixedVersion == "" || correlate.ValidateDebianVersion(a.FixedVersion) != nil {
+		return kindNone
+	}
+	switch a.Status {
+	case string(correlate.RemediationAvailableAPT):
+		return kindApt
+	case string(correlate.RemediationRequiresPro):
+		return kindPro
+	case string(correlate.RemediationPublishedNotEnabled):
+		return kindNotEnabled
+	default:
+		return kindUpstream
+	}
+}
+
+// singleTarget is the fix phrasing when a package's CVEs all share one kind.
+func singleTarget(kind int, ver string) string {
+	switch kind {
+	case kindApt:
+		return "update to " + ver + " or newer"
+	case kindPro:
+		return "fixed upstream in " + ver + " (fix needs Ubuntu Pro)"
+	case kindNotEnabled:
+		return "fixed upstream in " + ver + " (fix published but not enabled on this system)"
+	case kindUpstream:
+		return "fixed upstream in " + ver + " (not confirmed for this system's repositories)"
+	default:
+		return "no fixed version known yet"
+	}
+}
+
+// numberedFrag is one clause of a mixed-evidence package line when the CVE
+// counts per kind are derivable. Only the first clause carries the "CVEs" unit.
+func numberedFrag(kind, count int, ver string, first bool) string {
+	unit := ""
+	if first {
+		unit = " CVEs"
+		if count == 1 {
+			unit = " CVE"
+		}
+	}
+	switch kind {
+	case kindApt:
+		return fmt.Sprintf("%d%s fixed by updating to %s or newer", count, unit, ver)
+	case kindPro:
+		return fmt.Sprintf("%d%s fixed upstream but need Ubuntu Pro", count, unit)
+	case kindNotEnabled:
+		return fmt.Sprintf("%d%s fixed upstream but not enabled here", count, unit)
+	case kindUpstream:
+		return fmt.Sprintf("%d%s fixed upstream but not confirmed here", count, unit)
+	default:
+		return fmt.Sprintf("%d%s with no fix known yet", count, unit)
+	}
+}
+
+// qualFrag is one clause of a mixed-evidence package line when per-kind CVE
+// counts are not derivable; it describes the kind without a number.
+func qualFrag(kind int, ver string) string {
+	switch kind {
+	case kindApt:
+		return "some fixed by updating to " + ver + " or newer"
+	case kindPro:
+		return "some fixed upstream but need Ubuntu Pro"
+	case kindNotEnabled:
+		return "some fixed upstream but not enabled here"
+	case kindUpstream:
+		return "some fixed upstream but not confirmed here"
+	default:
+		return "some with no fix known yet"
+	}
+}
+
+// maxVersion returns the higher of two Debian versions; an unparseable or empty
+// value yields the other.
+func maxVersion(a, b string) string {
+	if a == "" {
+		return b
+	}
+	if b == "" {
+		return a
+	}
+	x, e := version.NewVersion(a)
+	y, f := version.NewVersion(b)
+	if e == nil && f == nil && y.Compare(x) > 0 {
+		return b
+	}
+	return a
 }
 
 func idWidth(list []score.Contribution, limit int) int {
