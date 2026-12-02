@@ -67,9 +67,11 @@ func render(t *testing.T, res score.Result, fs []correlate.Finding, o Options) s
 func TestGolden(t *testing.T) {
 	fs, res := sample()
 	cases := map[string]Options{
-		"summary.golden":        {Width: 80, Now: now},
-		"summary_recent.golden": {Width: 80, Now: now, Recent: 7 * 24 * time.Hour, RecentLabel: "7d"},
-		"summary_narrow.golden": {Width: 50, Now: now},
+		"summary.golden":                 {Width: 80, Now: now},
+		"summary_recent.golden":          {Width: 80, Now: now, Recent: 7 * 24 * time.Hour, RecentLabel: "7d"},
+		"summary_narrow.golden":          {Width: 50, Now: now},
+		"summary_detailed.golden":        {Width: 80, Now: now, Detailed: true},
+		"summary_narrow_detailed.golden": {Width: 50, Now: now, Detailed: true},
 	}
 	for name, o := range cases {
 		got := render(t, res, fs, o)
@@ -99,8 +101,11 @@ func TestNoColorHasNoEscapes(t *testing.T) {
 	if !strings.Contains(colored, "\x1b[") {
 		t.Fatal("expected ANSI codes with color enabled")
 	}
-	if ansi.ReplaceAllString(colored, "") != render(t, res, fs, Options{Width: 80, Now: now}) {
-		t.Fatal("color changes the text, not just the style")
+	if !strings.Contains(colored, "◆") {
+		t.Fatal("missing rich icon")
+	}
+	if strings.Contains(render(t, res, fs, Options{Width: 80}), "◆") {
+		t.Fatal("icon in plain output")
 	}
 }
 
@@ -175,7 +180,7 @@ func TestWidthIsRespected(t *testing.T) {
 func TestRemediationIsSeparateAndHonest(t *testing.T) {
 	fs, res := sample()
 	out := render(t, res, fs, Options{Width: 120, Now: now})
-	if !strings.Contains(out, "Remediation (separate from exposure)") || !strings.Contains(out, "kernel ABI 0:6.8.0-149 or later") || !strings.Contains(out, "2 CVEs") || !strings.Contains(out, "1 CVE\n") {
+	if !strings.Contains(out, "How to fix") || !strings.Contains(out, "kernel ABI 0:6.8.0-149 or later") || !strings.Contains(out, "2 CVEs") || !strings.Contains(out, "1 CVE,") {
 		t.Errorf("kernel action missing:\n%s", out)
 	}
 	// Nothing claims a fix is verified on this host.
@@ -188,7 +193,7 @@ func TestRemediationIsSeparateAndHonest(t *testing.T) {
 
 func TestExplainShowsFloorAndModifiers(t *testing.T) {
 	fs, res := sample()
-	out := render(t, res, fs, Options{Width: 120, Now: now})
+	out := render(t, res, fs, Options{Width: 120, Now: now, Detailed: true})
 	for _, want := range []string{"Why this score", "known exploited x2.0", "no fix yet x0.25", "known-exploited floor raises it to 85"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q:\n%s", want, out)
@@ -220,11 +225,11 @@ func TestOutputPassesDenylist(t *testing.T) {
 
 func TestWrappedDetailsAndActionRequirements(t *testing.T) {
 	fs, res := sample()
-	res.Actions = []score.Action{{Component: "linux", FixedKernelABI: "0:6.8.0-149", FixedVersion: "1.2.3", CVEs: 1}}
+	res.Actions = []score.Action{{Component: "linux", Status: string(correlate.RemediationAvailableAPT), FixedKernelABI: "0:6.8.0-149", FixedVersion: "1.2.3", CVEs: 1}}
 	for _, width := range []int{40, 50} {
-		out := render(t, res, fs, Options{Width: width, Now: now})
+		out := render(t, res, fs, Options{Width: width, Now: now, Detailed: true})
 		normalized := strings.Join(strings.Fields(out), " ")
-		for _, want := range []string{"vulnerable fix available", "pts x", "known exploited x2.0", "kernel ABI 0:6.8.0-149 or later within the validated kernel series", "fixed in 1.2.3"} {
+		for _, want := range []string{"vulnerable fix available", "pts x", "known exploited x2.0", "kernel ABI 0:6.8.0-149 or later within the validated kernel series", "update to 1.2.3 or newer"} {
 			if !strings.Contains(normalized, want) {
 				t.Errorf("width %d missing %q: %s", width, want, out)
 			}
@@ -320,12 +325,289 @@ func TestRecentLimitAndUnavailable(t *testing.T) {
 	res := score.Score(correlate.Result{Findings: fs, Assessable: true})
 	opts := Options{Width: 80, Now: now, Recent: 3 * time.Hour, RecentLabel: "3h"}
 	out := render(t, res, fs, opts)
-	if !strings.Contains(out, "showing 15 of 20") || !strings.Contains(out, "... and 5 more") {
+	if !strings.Contains(out, "showing 9 of 20") || !strings.Contains(out, "... and 11 more") {
 		t.Fatal(out)
 	}
 	res.Unavailable = true
 	out = render(t, res, fs, opts)
 	if strings.Contains(out, "score above is unchanged") {
 		t.Fatal(out)
+	}
+}
+
+// All package names, identifiers and versions here are synthetic.
+func TestMergedActionsAndCommand(t *testing.T) {
+	fs := []correlate.Finding{
+		fnd("CVE-SYNTHETIC-0001", "pkg-db", "high", correlate.VulnerableFixAvailable, correlate.RemediationAvailableAPT, ""),
+		fnd("CVE-SYNTHETIC-0002", "pkg-db", "high", correlate.VulnerableFixAvailable, correlate.RemediationAvailableAPT, ""),
+		fnd("CVE-SYNTHETIC-0001", "pkg-db", "high", correlate.VulnerableFixAvailable, correlate.RemediationAvailableAPT, ""),
+	}
+	fs[0].FixedVersion = "17.11-1"
+	fs[1].FixedVersion = "17.11-1"
+	fs[2].FixedVersion = "17.12-1"
+	res := score.Score(correlate.Result{Findings: fs, Assessable: true})
+	out := render(t, res, fs, Options{Width: 120, Distro: "debian"})
+	if !strings.Contains(out, "pkg-db: 2 CVEs, update to 17.12-1 or newer") || !strings.Contains(out, "sudo apt update && sudo apt upgrade") {
+		t.Fatal(out)
+	}
+	if strings.Contains(render(t, res, fs, Options{Width: 120, Distro: "other"}), "sudo apt") {
+		t.Fatal("command on unknown distro")
+	}
+	res.Actions = nil
+	if strings.Contains(render(t, res, fs, Options{Width: 120, Distro: "debian"}), "sudo apt") {
+		t.Fatal("command without actions")
+	}
+}
+
+// The package names, IDs, versions and counts in this test are synthetic.
+func TestCompactViewSyntheticRegression(t *testing.T) {
+	fs, res := sample()
+	ids := func(start, n int) []string {
+		var out []string
+		for i := start; i < start+n; i++ {
+			out = append(out, fmt.Sprintf("CVE-SYNTHETIC-%04d", i))
+		}
+		return out
+	}
+	res.Actions = []score.Action{
+		{Component: "postgresql-17", Status: string(correlate.RemediationAvailableAPT), FixedVersion: "17.12-0+deb13u1", CVEIDs: ids(0, 47), CVEs: 47},
+		{Component: "postgresql-17", Status: string(correlate.RemediationAvailableAPT), FixedVersion: "17.11-0+deb13u1", CVEIDs: ids(20, 27), CVEs: 27},
+		{Component: "linux", Findings: 1, Status: string(correlate.RemediationUnknown)},
+	}
+	for _, distro := range []string{"debian", "ubuntu"} {
+		out := render(t, res, fs, Options{Width: 120, Distro: distro})
+		for _, want := range []string{"sudo apt update && sudo apt upgrade", "postgresql-17: 47 CVEs, update to 17.12-0+deb13u1 or newer", "linux: 1 finding, no fixed version known yet", "\n\n  Priority packages"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("%s missing %q:\n%s", distro, want, out)
+			}
+		}
+		if strings.Count(out, "postgresql-17:") != 1 {
+			t.Fatal(out)
+		}
+	}
+	for _, distro := range []string{"", "other"} {
+		out := render(t, res, fs, Options{Width: 120, Distro: distro})
+		if strings.Contains(out, "sudo apt") || (distro == "" && !strings.Contains(out, "Check for available updates with your system package manager.")) {
+			t.Fatal(out)
+		}
+	}
+	for _, rich := range []bool{false, true} {
+		out := render(t, res, fs, Options{Width: 120, Color: rich})
+		for _, icon := range []string{"◆", "⚒", "☷", "⚠", "●"} {
+			if strings.Contains(out, icon) != rich {
+				t.Errorf("rich=%v icon %s: %s", rich, icon, out)
+			}
+		}
+		if strings.Contains(out, "\x1b") != rich {
+			t.Fatal(out)
+		}
+	}
+}
+
+// All generated records are synthetic.
+func TestCompactLargeAndAlignment(t *testing.T) {
+	var fs []correlate.Finding
+	for i := 0; i < 1006; i++ {
+		priority := "low"
+		switch {
+		case i < 64:
+			priority = "critical"
+		case i < 450:
+			priority = "high"
+		case i < 839:
+			priority = "medium"
+		}
+		fs = append(fs, fnd(fmt.Sprintf("CVE-SYNTHETIC-%04d", i), fmt.Sprintf("pkg-%d", i), priority, correlate.VulnerableNoFix, correlate.RemediationUnknown, ""))
+	}
+	fs[0].CVE = "TEMP-0841856-B18BAF"
+	res := score.Score(correlate.Result{Findings: fs, Assessable: true})
+	for i := 0; i < 237; i++ {
+		res.Informational = append(res.Informational, score.InformationalFinding{CVE: fmt.Sprintf("CVE-SYNTHETIC-%04d", i)})
+	}
+	for _, rich := range []bool{false, true} {
+		out := render(t, res, fs, Options{Width: 120, Color: rich})
+		if n := strings.Count(out, "\n"); n > 45 {
+			t.Fatalf("%d lines: %s", n, out)
+		}
+		if !strings.Contains(out, "237 low-priority Debian notes") || strings.Contains(out, "Informational (") {
+			t.Fatal(out)
+		}
+		clean := ansi.ReplaceAllString(out, "")
+		lines := strings.Split(clean, "\n")
+		column := -1
+		checked := 0
+		for _, line := range lines {
+			if strings.Contains(line, "TEMP-0841856-B18BAF") || strings.Contains(line, "CVE-SYNTHETIC-") {
+				if !strings.Contains(line, "vulnerable no fix") {
+					continue
+				}
+				idx := strings.Index(line, "pkg-")
+				if column < 0 {
+					column = idx
+				}
+				if idx != column {
+					t.Fatalf("misaligned: %q", line)
+				}
+				checked++
+			}
+		}
+		if checked < 2 {
+			t.Fatal("missing rows")
+		}
+	}
+	if out := render(t, res, fs, Options{Width: 120, Detailed: true}); !strings.Contains(out, "Informational (237, not scored)") {
+		t.Fatal(out)
+	}
+}
+
+// All identifiers and versions in this test are synthetic.
+func TestMixedActionEvidenceAndKernelABIs(t *testing.T) {
+	res := score.Result{Actions: []score.Action{
+		{Component: "pkg", Status: string(correlate.RemediationAvailableAPT), FixedVersion: "2.0-1", CVEs: 1, CVEIDs: []string{"CVE-SYNTHETIC-0001"}},
+		{Component: "pkg", Status: string(correlate.RemediationUnknown), CVEs: 1, CVEIDs: []string{"CVE-SYNTHETIC-0002"}},
+		{Component: "linux", FixedKernelABI: "6.8.0-100", CVEs: 1, CVEIDs: []string{"CVE-SYNTHETIC-0003"}},
+		{Component: "linux", FixedKernelABI: "6.8.0-200", CVEs: 1, CVEIDs: []string{"CVE-SYNTHETIC-0004"}},
+	}}
+	out := render(t, res, nil, Options{Width: 200, Detailed: true, Distro: "debian"})
+	for _, want := range []string{"pkg: 1 CVE fixed by updating to 2.0-1 or newer, 1 with no fix known yet", "kernel ABI 6.8.0-100", "kernel ABI 6.8.0-200", "fix path not verified", "fix available through apt"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q: %s", want, out)
+		}
+	}
+	for _, bad := range denylist {
+		if strings.Contains(strings.ToLower(out), bad) {
+			t.Errorf("output contains prohibited language: %q", bad)
+		}
+	}
+	if strings.Count(out, "linux: 1 CVE") != 2 {
+		t.Fatal(out)
+	}
+}
+
+// The finding and identifier are synthetic.
+func TestExposureDoesNotProduceRemediationCommand(t *testing.T) {
+	fs := []correlate.Finding{fnd("CVE-SYNTHETIC-0010", "pkg", "high", correlate.VulnerableFixAvailable, correlate.RemediationUnknown, "")}
+	res := score.Score(correlate.Result{Findings: fs, Assessable: true})
+	res.Actions = nil
+	out := render(t, res, fs, Options{Width: 120, Distro: "debian"})
+	if strings.Contains(out, "sudo apt") || !strings.Contains(out, "the vendor lists a fix") {
+		t.Fatal(out)
+	}
+}
+
+// act builds a single-status remediation action. Every identifier here is
+// synthetic.
+func act(pkg string, st correlate.RemediationStatus, fixed string, ids ...string) score.Action {
+	return score.Action{Component: pkg, Status: string(st), FixedVersion: fixed, CVEIDs: ids, CVEs: len(ids)}
+}
+
+// A known fixed version must not imply "update to V" unless the remediation
+// status is AVAILABLE_APT; other statuses report the upstream fix without
+// prescribing an update. All identifiers and versions are synthetic.
+func TestFixEvidenceStatusGating(t *testing.T) {
+	cases := []struct {
+		name     string
+		action   score.Action
+		want     string
+		unwanted []string
+	}{
+		{"apt", act("pkg-a", correlate.RemediationAvailableAPT, "2.0-1", "CVE-SYNTHETIC-0001"),
+			"pkg-a: 1 CVE, update to 2.0-1 or newer", nil},
+		{"unknown-fixed", act("pkg-b", correlate.RemediationUnknown, "2.0-1", "CVE-SYNTHETIC-0002"),
+			"pkg-b: 1 CVE, fixed upstream in 2.0-1 (not confirmed for this system's repositories)", []string{"update to", "fixable"}},
+		{"no-verified-path", act("pkg-c", correlate.RemediationNoVerifiedPath, "2.0-1", "CVE-SYNTHETIC-0003"),
+			"pkg-c: 1 CVE, fixed upstream in 2.0-1 (not confirmed for this system's repositories)", []string{"update to", "fixable"}},
+		{"pro", act("pkg-d", correlate.RemediationRequiresPro, "2.0-1", "CVE-SYNTHETIC-0004"),
+			"pkg-d: 1 CVE, fixed upstream in 2.0-1 (fix needs Ubuntu Pro)", []string{"update to", "fixable"}},
+		{"not-enabled", act("pkg-e", correlate.RemediationPublishedNotEnabled, "2.0-1", "CVE-SYNTHETIC-0005"),
+			"pkg-e: 1 CVE, fixed upstream in 2.0-1 (fix published but not enabled on this system)", []string{"update to", "fixable"}},
+		{"no-fix", act("pkg-f", correlate.RemediationUnknown, "", "CVE-SYNTHETIC-0006"),
+			"pkg-f: 1 CVE, no fixed version known yet", []string{"update to", "fixable"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := score.Result{Actions: []score.Action{tc.action}}
+			out := render(t, res, nil, Options{Width: 200})
+			if !strings.Contains(out, tc.want) {
+				t.Fatalf("missing %q:\n%s", tc.want, out)
+			}
+			for _, bad := range tc.unwanted {
+				if strings.Contains(out, bad) {
+					t.Fatalf("contains %q:\n%s", bad, out)
+				}
+			}
+		})
+	}
+}
+
+// Mixed evidence in one package reports a count per kind when derivable and
+// never claims a version fixes CVEs outside its group. Synthetic data.
+func TestMixedFixEvidencePerKind(t *testing.T) {
+	res := score.Result{Actions: []score.Action{
+		act("pkg", correlate.RemediationAvailableAPT, "3.0-1", "CVE-SYNTHETIC-0001", "CVE-SYNTHETIC-0002"),
+		act("pkg", correlate.RemediationNoVerifiedPath, "4.0-1", "CVE-SYNTHETIC-0003"),
+		act("pkg", correlate.RemediationUnknown, "", "CVE-SYNTHETIC-0004", "CVE-SYNTHETIC-0005", "CVE-SYNTHETIC-0006"),
+	}}
+	out := render(t, res, nil, Options{Width: 200})
+	want := "pkg: 2 CVEs fixed by updating to 3.0-1 or newer, 1 fixed upstream but not confirmed here, 3 with no fix known yet"
+	if !strings.Contains(out, want) {
+		t.Fatalf("missing %q:\n%s", want, out)
+	}
+	if strings.Contains(out, "fixable") {
+		t.Fatalf("contains \"fixable\":\n%s", out)
+	}
+}
+
+// When CVE IDs do not enumerate the grouped CVEs, the mixed line stays
+// qualitative rather than inventing per-kind counts. Synthetic data.
+func TestMixedFixEvidenceQualitative(t *testing.T) {
+	res := score.Result{Actions: []score.Action{
+		{Component: "pkg", Status: string(correlate.RemediationAvailableAPT), FixedVersion: "3.0-1", CVEs: 10},
+		{Component: "pkg", Status: string(correlate.RemediationUnknown), CVEs: 5},
+	}}
+	out := render(t, res, nil, Options{Width: 200})
+	for _, want := range []string{"pkg: CVEs (exact total unknown)", "some fixed by updating to 3.0-1 or newer", "some with no fix known yet"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "update to") || strings.Contains(out, "fixable") {
+		t.Fatalf("overclaims a fix:\n%s", out)
+	}
+}
+
+// With remediation records but none reachable through apt, the command is
+// still offered on Debian/Ubuntu, under an honest qualifier. Synthetic data.
+func TestAptCommandGatingWithoutAvailableAPT(t *testing.T) {
+	res := score.Result{Actions: []score.Action{
+		act("pkg", correlate.RemediationNoVerifiedPath, "2.0-1", "CVE-SYNTHETIC-0001"),
+	}}
+	for _, distro := range []string{"debian", "ubuntu"} {
+		out := render(t, res, nil, Options{Width: 200, Distro: distro})
+		if !strings.Contains(out, "Updates may help, but a fix is not confirmed for this system's repositories:") ||
+			!strings.Contains(out, "sudo apt update && sudo apt upgrade") {
+			t.Fatalf("%s: %s", distro, out)
+		}
+		if strings.Contains(out, "For packages with available fixes") {
+			t.Fatalf("%s claims an available fix: %s", distro, out)
+		}
+	}
+	// Non-apt distros get no command at all.
+	if out := render(t, res, nil, Options{Width: 200, Distro: "other"}); strings.Contains(out, "sudo apt") {
+		t.Fatalf("command on unknown distro: %s", out)
+	}
+}
+
+// --detailed keeps the technical per-action status text alongside the plain
+// line. Synthetic data.
+func TestDetailedKeepsStatusText(t *testing.T) {
+	res := score.Result{Actions: []score.Action{
+		act("pkg", correlate.RemediationRequiresPro, "2.0-1", "CVE-SYNTHETIC-0001"),
+	}}
+	out := render(t, res, nil, Options{Width: 200, Detailed: true})
+	for _, want := range []string{"fixed upstream in 2.0-1 (fix needs Ubuntu Pro)", "fix requires Ubuntu Pro"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q:\n%s", want, out)
+		}
 	}
 }
