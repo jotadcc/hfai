@@ -19,9 +19,8 @@ maintainer and keeps details out of public issues until a fix is ready.
 
 Please do not open a public GitHub issue for a suspected vulnerability.
 
-<!-- TODO(owner): add a secondary contact channel here if GitHub private
-     vulnerability reporting is ever unavailable or insufficient. Do not
-     publish a personal email address in this file. -->
+If GitHub private vulnerability reporting is unavailable or
+insufficient, email hola@jotad.cc.
 
 ## What to include
 
