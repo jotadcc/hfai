@@ -599,11 +599,11 @@ func numberedFrag(kind, count int, ver string, first bool) string {
 	case kindApt:
 		return fmt.Sprintf("%d%s fixed by updating to %s or newer", count, unit, ver)
 	case kindPro:
-		return fmt.Sprintf("%d%s with a distro-listed fix in package version %s (needs Ubuntu Pro)", count, unit, ver)
+		return fmt.Sprintf("%d%s with a distro-listed fix (needs Ubuntu Pro)", count, unit)
 	case kindNotEnabled:
-		return fmt.Sprintf("%d%s with a distro-listed fix in package version %s (not enabled here)", count, unit, ver)
+		return fmt.Sprintf("%d%s with a distro-listed fix (not enabled here)", count, unit)
 	case kindUpstream:
-		return fmt.Sprintf("%d%s with a distro-listed fix in package version %s (not confirmed here)", count, unit, ver)
+		return fmt.Sprintf("%d%s with a distro-listed fix (not confirmed here)", count, unit)
 	default:
 		return fmt.Sprintf("%d%s with no fix known yet", count, unit)
 	}
