@@ -514,13 +514,13 @@ func TestFixEvidenceStatusGating(t *testing.T) {
 		{"apt", act("pkg-a", correlate.RemediationAvailableAPT, "2.0-1", "CVE-SYNTHETIC-0001"),
 			"pkg-a: 1 CVE, update to 2.0-1 or newer", nil},
 		{"unknown-fixed", act("pkg-b", correlate.RemediationUnknown, "2.0-1", "CVE-SYNTHETIC-0002"),
-			"pkg-b: 1 CVE, fixed upstream in 2.0-1 (not confirmed for this system's repositories)", []string{"update to", "fixable"}},
+			"pkg-b: 1 CVE, distro lists a fix in package version 2.0-1 (not confirmed for this system's repositories)", []string{"update to", "fixable"}},
 		{"no-verified-path", act("pkg-c", correlate.RemediationNoVerifiedPath, "2.0-1", "CVE-SYNTHETIC-0003"),
-			"pkg-c: 1 CVE, fixed upstream in 2.0-1 (not confirmed for this system's repositories)", []string{"update to", "fixable"}},
+			"pkg-c: 1 CVE, distro lists a fix in package version 2.0-1 (not confirmed for this system's repositories)", []string{"update to", "fixable"}},
 		{"pro", act("pkg-d", correlate.RemediationRequiresPro, "2.0-1", "CVE-SYNTHETIC-0004"),
-			"pkg-d: 1 CVE, fixed upstream in 2.0-1 (fix needs Ubuntu Pro)", []string{"update to", "fixable"}},
+			"pkg-d: 1 CVE, distro lists a fix in package version 2.0-1 (fix needs Ubuntu Pro)", []string{"update to", "fixable"}},
 		{"not-enabled", act("pkg-e", correlate.RemediationPublishedNotEnabled, "2.0-1", "CVE-SYNTHETIC-0005"),
-			"pkg-e: 1 CVE, fixed upstream in 2.0-1 (fix published but not enabled on this system)", []string{"update to", "fixable"}},
+			"pkg-e: 1 CVE, distro lists a fix in package version 2.0-1 (fix published but not enabled on this system)", []string{"update to", "fixable"}},
 		{"no-fix", act("pkg-f", correlate.RemediationUnknown, "", "CVE-SYNTHETIC-0006"),
 			"pkg-f: 1 CVE, no fixed version known yet", []string{"update to", "fixable"}},
 	}
@@ -549,7 +549,7 @@ func TestMixedFixEvidencePerKind(t *testing.T) {
 		act("pkg", correlate.RemediationUnknown, "", "CVE-SYNTHETIC-0004", "CVE-SYNTHETIC-0005", "CVE-SYNTHETIC-0006"),
 	}}
 	out := render(t, res, nil, Options{Width: 200})
-	want := "pkg: 2 CVEs fixed by updating to 3.0-1 or newer, 1 fixed upstream but not confirmed here, 3 with no fix known yet"
+	want := "pkg: 2 CVEs fixed by updating to 3.0-1 or newer, 1 with a distro-listed fix in package version 4.0-1 (not confirmed here), 3 with no fix known yet"
 	if !strings.Contains(out, want) {
 		t.Fatalf("missing %q:\n%s", want, out)
 	}
@@ -605,7 +605,7 @@ func TestDetailedKeepsStatusText(t *testing.T) {
 		act("pkg", correlate.RemediationRequiresPro, "2.0-1", "CVE-SYNTHETIC-0001"),
 	}}
 	out := render(t, res, nil, Options{Width: 200, Detailed: true})
-	for _, want := range []string{"fixed upstream in 2.0-1 (fix needs Ubuntu Pro)", "fix requires Ubuntu Pro"} {
+	for _, want := range []string{"distro lists a fix in package version 2.0-1 (fix needs Ubuntu Pro)", "fix requires Ubuntu Pro"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q:\n%s", want, out)
 		}
