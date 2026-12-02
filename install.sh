@@ -7,8 +7,9 @@
 # Optional environment variables:
 #   HFAI_VERSION       Release tag to install (e.g. v0.1.0). Default: latest.
 #   HFAI_INSTALL_DIR   Destination directory. Default: /usr/local/bin when
-#                      writable (including when running as root), otherwise
-#                      ~/.local/bin.
+#                      root, otherwise ~/.local/bin.
+#   HFAI_NO_MODIFY_PATH  If set, do not edit shell startup files.
+# If needed, the installer adds PATH to a shell rc file under HOME.
 #
 # This script never invokes sudo. If /usr/local/bin is the destination and
 # is not writable, it explains how to re-run with sudo or set
@@ -164,7 +165,7 @@ hfai_install() {
 	if [ -n "${HFAI_INSTALL_DIR:-}" ]; then
 		dest=$HFAI_INSTALL_DIR
 		dest_was_default=0
-	elif [ "$(id -u)" -eq 0 ] || [ -w /usr/local/bin ]; then
+	elif [ "$(id -u)" -eq 0 ]; then
 		dest=/usr/local/bin
 		dest_was_default=1
 	else
@@ -280,19 +281,48 @@ hfai_install() {
 	esac
 
 	if [ "$in_path" -eq 0 ]; then
-		hfai_info ""
-		hfai_info "Note: $dest is not in your PATH. Add it so you can run hfai:"
-		hfai_info "  export PATH=\"$dest:\$PATH\""
+		if [ -n "${HOME:-}" ] && [ "$dest" = "$HOME/.local/bin" ]; then
+			# Literal variables are evaluated by the user's shell.
+			# shellcheck disable=SC2016
+			export_line='export PATH="$HOME/.local/bin:$PATH"'
+		else
+			# Escape shell expansions in custom paths before writing a double-quoted value.
+			escaped_dest=$(printf '%s' "$dest" | sed 's/[\\"`$]/\\&/g')
+			export_line="export PATH=\"$escaped_dest:\$PATH\""
+		fi
+		path_note=manual
+		if [ -z "${HFAI_NO_MODIFY_PATH+x}" ] && [ -n "${HOME:-}" ]; then
+			case ${SHELL:-} in
+			*/bash|bash) rc=$HOME/.bashrc ;;
+			*/zsh|zsh) rc=$HOME/.zshrc ;;
+			*) rc=$HOME/.profile ;;
+			esac
+			if [ -L "$rc" ]; then
+				path_note=manual
+			elif [ -f "$rc" ] && grep -Fqx "$export_line" "$rc"; then
+				path_note=present
+			elif [ -f "$rc" ] && grep -Fqx '# added by hfai' "$rc"; then
+				if printf '\n%s\n' "$export_line" >> "$rc"; then
+					path_note=added
+				fi
+			elif printf '\n%s\n%s\n' '# added by hfai' "$export_line" >> "$rc"; then
+				path_note=added
+			fi
+		fi
 	fi
 
 	hfai_info ""
-	hfai_info "Next step: download the local vulnerability database, then scan this machine:"
-	if [ "$in_path" -eq 1 ]; then
-		hfai_info "  hfai update"
-		hfai_info "  hfai"
-	else
-		hfai_info "  $dest/hfai update"
-		hfai_info "  $dest/hfai"
+	hfai_info "✅ hfai $version installed!"
+	hfai_info "👉 Now run:"
+	hfai_info "     hfai update"
+	hfai_info "     hfai"
+	if [ "$in_path" -eq 0 ]; then
+		hfai_info ""
+		case $path_note in
+		added) hfai_info "Added PATH to $rc. Open a new terminal or run:" ;;
+		present) hfai_info "PATH is already configured in $rc. Open a new terminal or run:" ;;
+		esac
+		hfai_info "  $export_line"
 	fi
 }
 

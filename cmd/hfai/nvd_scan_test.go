@@ -135,7 +135,7 @@ func TestScanNoBaseNonInteractiveNoPrompt(t *testing.T) {
 	if strings.Contains(stderr.String(), "Run it now?") {
 		t.Fatalf("prompted without a TTY: %q", stderr.String())
 	}
-	if !strings.Contains(stderr.String(), "No local NVD database") {
+	if !strings.Contains(stderr.String(), "No local NVD (National Vulnerability Database, run by NIST) database") {
 		t.Fatalf("missing stderr notice: %q", stderr.String())
 	}
 	if !strings.Contains(out.String(), "no local database") {
@@ -255,5 +255,35 @@ func TestScanUpdateShareFlagsAreUsageErrors(t *testing.T) {
 		if !strings.Contains(stderr.String(), "Usage:") {
 			t.Fatalf("%v: missing usage: %q", args, stderr.String())
 		}
+	}
+}
+
+func TestScanProgress(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		tty  bool
+		args []string
+		want bool
+	}{
+		{"non terminal", false, []string{"scan"}, false},
+		{"terminal", true, []string{"scan"}, true},
+		{"json", true, []string{"scan", "--json"}, false},
+		{"quiet", true, []string{"scan", "--quiet"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			newScanNVDHarness(t)
+			nvdBaseStatus = func() (bool, bool) { return true, false }
+			stderrIsTerminal = func() bool { return tc.tty }
+			var out, stderr bytes.Buffer
+			if code := run(tc.args, &out, &stderr); code != 0 {
+				t.Fatalf("code %d: %s", code, stderr.String())
+			}
+			if got := strings.Contains(stderr.String(), "Scan: matching packages"); got != tc.want {
+				t.Fatalf("progress=%v: %q", got, stderr.String())
+			}
+			if strings.Contains(out.String(), "Scan: matching packages") {
+				t.Fatal("progress on stdout")
+			}
+		})
 	}
 }

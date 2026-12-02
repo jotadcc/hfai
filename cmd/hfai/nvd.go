@@ -50,9 +50,9 @@ var updateNVD = func(ctx context.Context, out io.Writer) error {
 	return err
 }
 
-const nvdNoBaseExplain = "No local NVD database found. Without it, results may be imprecise.\nRunning 'hfai update' downloads the NVD vulnerability database so findings can be enriched with CVSS severity."
+const nvdNoBaseExplain = "No local NVD (National Vulnerability Database, run by NIST) database found. Without it, results may be imprecise.\nRunning 'hfai update' downloads the database so findings can be enriched with CVSS severity."
 
-const nvdNoBaseNotice = "No local NVD database; continuing without NVD severity. Run 'hfai update' to download it."
+const nvdNoBaseNotice = "No local NVD (National Vulnerability Database, run by NIST) database; continuing without NVD severity. Run 'hfai update' to download it."
 
 const nvdStaleNotice = "Local NVD database is stale (last update over 8 days ago); run 'hfai update' to refresh."
 

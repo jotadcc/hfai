@@ -95,11 +95,14 @@ The script's contract with a release is:
 - Verify the tarball's SHA-256 against the line for that file in
   `sha256sum.txt`. A mismatch aborts the install.
 - Install the `hfai` binary from the archive root to `/usr/local/bin` when
-  that directory is writable, otherwise `~/.local/bin`, or
+  running as root, otherwise `~/.local/bin`, or
   `HFAI_INSTALL_DIR` if set. The script never invokes `sudo`. A
   system-wide re-run must elevate `sh` (`curl ... | sudo sh`), not
   `curl`. Environment variables such as `HFAI_VERSION` and
   `HFAI_INSTALL_DIR` must be set on the `sh` side of the pipe.
+- If the destination is absent from PATH, append an idempotent export to
+  `.bashrc`, `.zshrc`, or `.profile` under HOME based on the login shell.
+  `HFAI_NO_MODIFY_PATH` skips edits; show the export for the current shell.
 - After a successful install, suggest running `hfai update` and then
   `hfai`.
 

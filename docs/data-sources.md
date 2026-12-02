@@ -48,7 +48,7 @@ QUESTION** — unresolved.
    `feasibility.md`). `packages.ubuntu.com` is a cached HTML view of the same
    data; VERIFIED stale relative to Launchpad at one observed moment during this
    assessment (see below) — don't rely on it for freshness-sensitive checks.
-5. **NVD / CISA KEV / FIRST EPSS** — supplementary enrichment only (severity,
+5. **NVD (National Vulnerability Database, run by NIST) / CISA KEV / FIRST EPSS** — supplementary enrichment only (severity,
    known-exploited flag, exploitation probability). None of them know anything
    about Ubuntu packaging, source packages, or fixed versions — they are keyed on
    CPE/CVE ID only and must never be used to decide affected/fixed status.
