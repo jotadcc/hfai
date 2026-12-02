@@ -8,6 +8,7 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Improve installer PATH setup and explain NVD in user-facing text.
 - Add a compact default scan summary, `--detailed` for the full breakdown, and `--no-color` for plain output. The plain-language “How to fix” section shows the update command for supported distributions when fixes are available.
 - Read CVE-1999, CVE-2000, and CVE-2001 severity from the 2002 NVD yearly feed.
+- Clarify the “How to fix” wording so a listed fix version is described as the distribution source-package version rather than an ambiguous “fixed upstream” version.
 
 Nothing has been tagged yet. The following exists on `main` ahead of
 v0.1.0:

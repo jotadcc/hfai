@@ -575,11 +575,11 @@ func singleTarget(kind int, ver string) string {
 	case kindApt:
 		return "update to " + ver + " or newer"
 	case kindPro:
-		return "fixed upstream in " + ver + " (fix needs Ubuntu Pro)"
+		return "distro lists a fix in package version " + ver + " (fix needs Ubuntu Pro)"
 	case kindNotEnabled:
-		return "fixed upstream in " + ver + " (fix published but not enabled on this system)"
+		return "distro lists a fix in package version " + ver + " (fix published but not enabled on this system)"
 	case kindUpstream:
-		return "fixed upstream in " + ver + " (not confirmed for this system's repositories)"
+		return "distro lists a fix in package version " + ver + " (not confirmed for this system's repositories)"
 	default:
 		return "no fixed version known yet"
 	}
@@ -599,11 +599,11 @@ func numberedFrag(kind, count int, ver string, first bool) string {
 	case kindApt:
 		return fmt.Sprintf("%d%s fixed by updating to %s or newer", count, unit, ver)
 	case kindPro:
-		return fmt.Sprintf("%d%s fixed upstream but need Ubuntu Pro", count, unit)
+		return fmt.Sprintf("%d%s with a distro-listed fix (needs Ubuntu Pro)", count, unit)
 	case kindNotEnabled:
-		return fmt.Sprintf("%d%s fixed upstream but not enabled here", count, unit)
+		return fmt.Sprintf("%d%s with a distro-listed fix (not enabled here)", count, unit)
 	case kindUpstream:
-		return fmt.Sprintf("%d%s fixed upstream but not confirmed here", count, unit)
+		return fmt.Sprintf("%d%s with a distro-listed fix (not confirmed here)", count, unit)
 	default:
 		return fmt.Sprintf("%d%s with no fix known yet", count, unit)
 	}
@@ -616,11 +616,11 @@ func qualFrag(kind int, ver string) string {
 	case kindApt:
 		return "some fixed by updating to " + ver + " or newer"
 	case kindPro:
-		return "some fixed upstream but need Ubuntu Pro"
+		return "some with a distro-listed fix need Ubuntu Pro"
 	case kindNotEnabled:
-		return "some fixed upstream but not enabled here"
+		return "some with a distro-listed fix not enabled here"
 	case kindUpstream:
-		return "some fixed upstream but not confirmed here"
+		return "some with a distro-listed fix not confirmed here"
 	default:
 		return "some with no fix known yet"
 	}
