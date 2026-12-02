@@ -67,6 +67,7 @@ var rankWeights = [5]int64{100, 70, 50, 35, 25}
 
 // Result is the output of Score.
 type Result struct {
+	IncompleteFindings int `json:"-"`
 	// Score is 0-100, or NoScore when Unavailable.
 	Score int `json:"score"`
 	// Level is empty when Unavailable.
@@ -237,8 +238,9 @@ type Component struct {
 // concerns. It is built from Finding.Remediation and the fix evidence only,
 // never inferred from an exposure state.
 type Action struct {
-	Component string `json:"component"`
-	Status    string `json:"status"`
+	CVEIDs    []string `json:"-"`
+	Component string   `json:"component"`
+	Status    string   `json:"status"`
 	// FixedVersion and FixedKernelABI are the fix evidence; a fix must reach
 	// both when both are set. Empty when none is known.
 	FixedVersion   string `json:"fixed_version,omitempty"`
@@ -405,6 +407,9 @@ func Score(res correlate.Result) Result {
 	seenAdvisory := make(map[string]bool)
 	var advisoryNotes []string
 	for _, g := range res.Coverage {
+		if g.Advisory {
+			out.IncompleteFindings += g.FindingCount
+		}
 		line := g.Source + ": " + g.Reason
 		if g.Blocking() {
 			if seenGap[line] {
@@ -883,7 +888,7 @@ func actionsFor(readings []scored) []Action {
 	}
 	out := make([]Action, 0, len(order))
 	for _, k := range order {
-		out = append(out, Action{Component: k.comp, Status: k.status, FixedVersion: k.version, FixedKernelABI: k.abi, Details: sortedKeys(detail[k]), CVEs: len(cves[k]), Findings: findings[k]})
+		out = append(out, Action{CVEIDs: sortedKeys(cves[k]), Component: k.comp, Status: k.status, FixedVersion: k.version, FixedKernelABI: k.abi, Details: sortedKeys(detail[k]), CVEs: len(cves[k]), Findings: findings[k]})
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]

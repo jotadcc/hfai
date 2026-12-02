@@ -689,7 +689,7 @@ func TestNVDScanOutputAndOptOut(t *testing.T) {
 		checks []string
 		calls  int
 	}{
-		{[]string{"scan"}, []string{"NVD CVSS 7.5", "NVD CVSS 3.1 7.5", "synthetic notice"}, 1},
+		{[]string{"scan", "--detailed"}, []string{"NVD CVSS 7.5", "NVD CVSS 3.1 7.5", "synthetic notice"}, 1},
 		{[]string{"scan", "--json"}, []string{`"cvss_source":"nvd"`, `"cvss_version":"3.1"`, `"CVSSBaseScore":7.5`, "synthetic notice"}, 2},
 		{[]string{"scan", "--no-nvd"}, []string{}, 2},
 	} {

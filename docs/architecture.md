@@ -19,7 +19,7 @@ internal/feeds           Canonical feed retrieval (OSV, OVAL, CVE Tracker, Launc
 internal/cache           offline cache: XDG storage, freshness metadata, conditional GETs
 internal/correlate       package state engine: Inventory x feeds -> []Finding
 internal/score           []Finding -> ScoreResult (see docs/scoring.md)
-internal/render          terminal summary, --recent filter, NO_COLOR/width handling
+internal/render          terminal summary, --recent and --detailed views, NO_COLOR/width handling
 internal/share           1080x1350 (4:5) PNG renderer, privacy allow-list, scan persistence
 ```
 

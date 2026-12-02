@@ -6,6 +6,7 @@ package render
 
 import (
 	"fmt"
+	version "github.com/knqyf263/go-deb-version"
 	"io"
 	"sort"
 	"strings"
@@ -18,6 +19,8 @@ import (
 
 // Options controls the output.
 type Options struct {
+	Detailed bool
+	Distro   string
 	// Color enables ANSI colors. Callers set it from NO_COLOR and the terminal.
 	Color bool
 	// Width is the terminal width; values below 40 fall back to 80.
@@ -31,7 +34,7 @@ type Options struct {
 	RecentLabel string
 	// Now is the reference time for Recent.
 	Now time.Time
-	// MaxFindings bounds the findings list; 0 means 15.
+	// MaxFindings bounds the findings list; 0 selects the view default.
 	MaxFindings int
 }
 
@@ -92,7 +95,7 @@ func levelColor(level string) string {
 		return colorCritical
 	case score.LevelHigh:
 		return colorHigh
-	case score.LevelModerate:
+	case score.LevelModerate, "MEDIUM":
 		return colorModerate
 	default:
 		return colorLow
@@ -118,12 +121,15 @@ func Summary(w io.Writer, res score.Result, findings []correlate.Finding, nonRun
 	if res.Unavailable {
 		p.printf("Risk score: %s\n", p.paint(colorBold, "not available"))
 	} else {
-		dot := p.paint(levelColor(res.Level), "●")
-		p.printf("Risk score: %s / 100  %s %s\n", p.paint(colorBold, fmt.Sprint(res.Score)), dot, p.paint(levelColor(res.Level), res.Level))
+		dot := ""
+		if p.color {
+			dot = p.paint(levelColor(res.Level), "●") + " "
+		}
+		p.printf("Risk score: %s / 100  %s%s\n", p.paint(colorBold, fmt.Sprint(res.Score)), dot, p.paint(levelColor(res.Level), res.Level))
 	}
 	p.printf("Confidence: %s\n", res.Confidence)
 	if !res.Unavailable {
-		p.printf("Critical %d   High %d   Medium %d\n", res.Counts.Critical, res.Counts.High, res.Counts.Medium)
+		p.printf("%s   %s   %s\n", p.paint(colorCritical, fmt.Sprintf("Critical %d", res.Counts.Critical)), p.paint(colorHigh, fmt.Sprintf("High %d", res.Counts.High)), p.paint(colorModerate, fmt.Sprintf("Medium %d", res.Counts.Medium)))
 	}
 	p.printf("\n")
 	for _, line := range wrap(res.Verdict, width-2) {
@@ -147,7 +153,15 @@ func Summary(w io.Writer, res score.Result, findings []correlate.Finding, nonRun
 			}
 		}
 	}
-	if len(res.Notes) > 0 {
+	if len(res.Notes) > 0 && !opts.Detailed {
+		msg := "Some data is incomplete or out of date (see --detailed)"
+		if res.IncompleteFindings > 0 {
+			msg = fmt.Sprintf("%d findings have incomplete data (see --detailed)", res.IncompleteFindings)
+		}
+		p.printf("\n")
+		p.printWrapped("", p.icon("⚠", "Warning:")+" "+msg)
+	}
+	if len(res.Notes) > 0 && opts.Detailed {
 		p.printf("\n%s\n", p.paint(colorBold, "Data quality"))
 		for _, n := range res.Notes {
 			for i, line := range wrap(n, width-4) {
@@ -159,11 +173,15 @@ func Summary(w io.Writer, res score.Result, findings []correlate.Finding, nonRun
 	otherKernels(p, nonRunningKernels)
 
 	if !res.Unavailable {
-		explain(p, res)
+		if opts.Detailed {
+			explain(p, res)
+		} else {
+			explainSimple(p, res)
+		}
 	}
-	actions(p, res)
+	actions(p, res, opts)
 	findingsList(p, res, findings, opts)
-	informationalFindings(p, res)
+	informationalFindings(p, res, opts)
 	return p.err
 }
 
@@ -171,8 +189,12 @@ func Summary(w io.Writer, res score.Result, findings []correlate.Finding, nonRun
 // weight (§5.3). They do not contribute to the score, but they are shown here
 // with their real exposure state so they never silently disappear or read as
 // clean.
-func informationalFindings(p *writer, res score.Result) {
+func informationalFindings(p *writer, res score.Result, opts Options) {
 	if len(res.Informational) == 0 {
+		return
+	}
+	if !opts.Detailed {
+		p.printf("\n%s\n", p.paint(colorDim, fmt.Sprintf("%d low-priority Debian notes are not scored; see --detailed", len(res.Informational))))
 		return
 	}
 	p.printf("\n%s\n", p.paint(colorBold, fmt.Sprintf("Informational (%d, not scored)", len(res.Informational))))
@@ -193,7 +215,7 @@ func informationalFindings(p *writer, res score.Result) {
 		if pri == "" {
 			pri = "no priority"
 		}
-		line := fmt.Sprintf("%-16s %-18s %-24s %s", cve, inf.Component, strings.ToLower(strings.ReplaceAll(inf.Exposure, "_", " ")), pri)
+		line := fmt.Sprintf("%-*s %-18s %-24s %s", idWidthInfo(res.Informational), cve, inf.Component, strings.ToLower(strings.ReplaceAll(inf.Exposure, "_", " ")), pri)
 		p.printWrapped("  ", line)
 	}
 }
@@ -290,28 +312,368 @@ func explain(p *writer, res score.Result) {
 	}
 }
 
-// actions prints remediation, reported separately from exposure.
-func actions(p *writer, res score.Result) {
+func (p *writer) icon(rich, plain string) string {
+	if p.color {
+		return rich
+	}
+	return plain
+}
+
+func explainSimple(p *writer, res score.Result) {
+	p.printf("\n%s%s\n", p.icon("◆ ", ""), p.paint(colorBold, "Why this score"))
+	shown := 0
+	for _, c := range res.Explain.Contributions {
+		if !c.Ranked || c.Rank > 5 {
+			continue
+		}
+		shown++
+		severity := strings.ToLower(c.Priority)
+		if severity == "" {
+			switch {
+			case c.Base >= 55:
+				severity = "critical"
+			case c.Base >= 35:
+				severity = "high"
+			case c.Base >= 15:
+				severity = "medium"
+			case c.BaseSource == "uncertainty floor":
+				severity = "unknown"
+			default:
+				severity = "low"
+			}
+		}
+		exploited := ""
+		if c.KEVPercent > 100 {
+			exploited = "actively exploited"
+		}
+		fix := "fix status unknown"
+		switch c.Exposure {
+		case string(correlate.VulnerableNoFix), string(correlate.IgnoredNoFix):
+			fix = "the vendor lists no fix yet"
+		case string(correlate.VulnerableFixAvailable):
+			fix = "the vendor lists a fix"
+		}
+		cve := c.CVE
+		if cve == "" {
+			cve = "no CVE yet"
+		}
+		component := c.Component
+		if c.CVE == "" && component == "linux" {
+			component = "the running kernel"
+		}
+		if exploited != "" {
+			exploited += ", "
+		}
+		p.printWrapped("  ", fmt.Sprintf("%d. %s (%s): %s severity, %s%s", c.Rank, component, cve, severity, exploited, fix))
+	}
+	if shown == 0 {
+		p.printf("  No exposed findings contribute to the score.\n")
+	}
+	if res.Explain.Tail.Count > 0 {
+		p.printf("  and %d more packages add to the score\n", res.Explain.Tail.Count)
+	}
+}
+
+// Fix-evidence kinds, ordered (and valued) from the strongest actionable
+// claim to the weakest. A known fixed version alone is never enough to say
+// "update to V"; only an AVAILABLE_APT action confirms the fix is reachable on
+// this host. The values double as a precedence for a CVE that appears under
+// more than one kind: the weakest (highest-valued, most honest) kind wins so
+// we never overclaim a fix.
+const (
+	kindApt        = iota // AVAILABLE_APT with a known fixed version
+	kindPro               // REQUIRES_PRO with a known fixed version
+	kindNotEnabled        // PUBLISHED_NOT_ENABLED with a known fixed version
+	kindUpstream          // known fixed version, status unverified/unknown
+	kindNone              // no known fixed version
+)
+
+// kindOrder is the display order for fix-evidence kinds.
+var kindOrder = []int{kindApt, kindUpstream, kindPro, kindNotEnabled, kindNone}
+
+func actions(p *writer, res score.Result, opts Options) {
 	if len(res.Actions) == 0 {
 		return
 	}
-	p.printf("\n%s\n", p.paint(colorBold, "Remediation (separate from exposure)"))
-	const maxActions = 8
-	for i, a := range res.Actions {
-		if i == maxActions {
-			p.printf("  ... and %d more\n", len(res.Actions)-maxActions)
+	p.printf("\n%s%s\n", p.icon("⚒ ", ""), p.paint(colorBold, "How to fix"))
+	anyAPT := false
+	for _, a := range res.Actions {
+		if a.Status == string(correlate.RemediationAvailableAPT) {
+			anyAPT = true
+		}
+	}
+	switch {
+	case opts.Distro == "debian" || opts.Distro == "ubuntu":
+		if anyAPT {
+			p.printWrapped("  ", "For packages with available fixes, check for updates:")
+		} else {
+			p.printWrapped("  ", "Updates may help, but a fix is not confirmed for this system's repositories:")
+		}
+		p.printf("    sudo apt update && sudo apt upgrade\n")
+	case opts.Distro == "":
+		p.printWrapped("  ", "Check for available updates with your system package manager.")
+	}
+	p.printf("\n  %s\n", p.paint(colorBold, "Priority packages"))
+	type group struct {
+		name, abi string
+		ids       map[string]bool // every grouped CVE ID
+		cveKind   map[string]int  // resolved fix-evidence kind per CVE (weakest wins)
+		kinds     map[int]bool    // kinds present, from the actions themselves
+		kindVer   map[int]string  // highest known fixed version per kind
+		exact     bool
+		fallback  int
+		findings  int
+		actions   int
+		statuses  map[string]bool
+	}
+	type groupKey struct{ name, abi string }
+	groups := map[groupKey]*group{}
+	var order []groupKey
+	for _, a := range res.Actions {
+		key := groupKey{a.Component, a.FixedKernelABI}
+		g := groups[key]
+		if g == nil {
+			g = &group{name: a.Component, abi: a.FixedKernelABI, ids: map[string]bool{}, cveKind: map[string]int{}, kinds: map[int]bool{}, kindVer: map[int]string{}, statuses: map[string]bool{}, exact: true}
+			groups[key] = g
+			order = append(order, key)
+		}
+		k := kindOf(a)
+		g.kinds[k] = true
+		if k != kindNone {
+			g.kindVer[k] = maxVersion(g.kindVer[k], a.FixedVersion)
+		}
+		if len(a.CVEIDs) != a.CVEs || a.Findings > a.CVEs {
+			g.exact = false
+		}
+		for _, id := range a.CVEIDs {
+			g.ids[id] = true
+			if old, ok := g.cveKind[id]; !ok || k > old {
+				g.cveKind[id] = k
+			}
+		}
+		if a.CVEs > g.fallback {
+			g.fallback = a.CVEs
+		}
+		g.findings += a.Findings
+		g.actions++
+		g.statuses[remediationText(a.Status)] = true
+	}
+	for i, key := range order {
+		if !opts.Detailed && i == 8 {
+			p.printf("  ... and %d more (use --detailed to see all)\n", len(order)-i)
 			break
 		}
-		target := ""
-		if a.FixedKernelABI != "" {
-			target += ", kernel ABI " + a.FixedKernelABI + " or later within the validated kernel series"
+		g := groups[key]
+		n := len(g.ids)
+		if n == 0 {
+			n = g.fallback
 		}
-		if a.FixedVersion != "" {
-			target += ", fixed in " + a.FixedVersion
+		unit := "CVEs"
+		if n == 0 {
+			n = g.findings
+			unit = "findings"
+			if n == 1 {
+				unit = "finding"
+			}
+		} else if n == 1 {
+			unit = "CVE"
 		}
-		line := fmt.Sprintf("%s: %s%s - %s", a.Component, remediationText(a.Status), target, countText(a))
+		count := fmt.Sprintf("%d %s", n, unit)
+		if !g.exact && g.actions > 1 {
+			count = "CVEs (exact total unknown)"
+		}
+
+		abiText := ""
+		abiSuffix := ""
+		if g.abi != "" {
+			abiText = "kernel ABI " + g.abi + " or later within the validated kernel series"
+			abiSuffix = "; " + abiText
+		}
+
+		var present []int
+		for _, k := range kindOrder {
+			if g.kinds[k] {
+				present = append(present, k)
+			}
+		}
+
+		var line string
+		switch {
+		case len(present) <= 1:
+			k := kindNone
+			if len(present) == 1 {
+				k = present[0]
+			}
+			if k == kindNone {
+				target := "no fixed version known yet"
+				if g.abi != "" {
+					target = abiText
+				}
+				line = fmt.Sprintf("%s: %s, %s", g.name, count, target)
+			} else {
+				line = fmt.Sprintf("%s: %s, %s", g.name, count, singleTarget(k, g.kindVer[k])) + abiSuffix
+			}
+		case g.exact:
+			counts := map[int]int{}
+			for _, k := range g.cveKind {
+				counts[k]++
+			}
+			var frags []string
+			first := true
+			for _, k := range kindOrder {
+				if counts[k] == 0 {
+					continue
+				}
+				frags = append(frags, numberedFrag(k, counts[k], g.kindVer[k], first))
+				first = false
+			}
+			line = g.name + ": " + strings.Join(frags, ", ") + abiSuffix
+		default:
+			var frags []string
+			for _, k := range kindOrder {
+				if g.kinds[k] {
+					frags = append(frags, qualFrag(k, g.kindVer[k]))
+				}
+			}
+			line = fmt.Sprintf("%s: %s, %s", g.name, count, strings.Join(frags, "; ")) + abiSuffix
+		}
+
+		if opts.Detailed {
+			var statuses []string
+			for status := range g.statuses {
+				statuses = append(statuses, status)
+			}
+			sort.Strings(statuses)
+			line += " (" + strings.Join(statuses, "; ") + ")"
+		}
 		p.printWrapped("  ", line)
 	}
+}
+
+// kindOf classifies an action's fix evidence. A fixed version only counts when
+// it is a valid Debian version; the remediation status then decides whether
+// that fix is reachable on this host.
+func kindOf(a score.Action) int {
+	if a.FixedVersion == "" || correlate.ValidateDebianVersion(a.FixedVersion) != nil {
+		return kindNone
+	}
+	switch a.Status {
+	case string(correlate.RemediationAvailableAPT):
+		return kindApt
+	case string(correlate.RemediationRequiresPro):
+		return kindPro
+	case string(correlate.RemediationPublishedNotEnabled):
+		return kindNotEnabled
+	default:
+		return kindUpstream
+	}
+}
+
+// singleTarget is the fix phrasing when a package's CVEs all share one kind.
+func singleTarget(kind int, ver string) string {
+	switch kind {
+	case kindApt:
+		return "update to " + ver + " or newer"
+	case kindPro:
+		return "fixed upstream in " + ver + " (fix needs Ubuntu Pro)"
+	case kindNotEnabled:
+		return "fixed upstream in " + ver + " (fix published but not enabled on this system)"
+	case kindUpstream:
+		return "fixed upstream in " + ver + " (not confirmed for this system's repositories)"
+	default:
+		return "no fixed version known yet"
+	}
+}
+
+// numberedFrag is one clause of a mixed-evidence package line when the CVE
+// counts per kind are derivable. Only the first clause carries the "CVEs" unit.
+func numberedFrag(kind, count int, ver string, first bool) string {
+	unit := ""
+	if first {
+		unit = " CVEs"
+		if count == 1 {
+			unit = " CVE"
+		}
+	}
+	switch kind {
+	case kindApt:
+		return fmt.Sprintf("%d%s fixed by updating to %s or newer", count, unit, ver)
+	case kindPro:
+		return fmt.Sprintf("%d%s fixed upstream but need Ubuntu Pro", count, unit)
+	case kindNotEnabled:
+		return fmt.Sprintf("%d%s fixed upstream but not enabled here", count, unit)
+	case kindUpstream:
+		return fmt.Sprintf("%d%s fixed upstream but not confirmed here", count, unit)
+	default:
+		return fmt.Sprintf("%d%s with no fix known yet", count, unit)
+	}
+}
+
+// qualFrag is one clause of a mixed-evidence package line when per-kind CVE
+// counts are not derivable; it describes the kind without a number.
+func qualFrag(kind int, ver string) string {
+	switch kind {
+	case kindApt:
+		return "some fixed by updating to " + ver + " or newer"
+	case kindPro:
+		return "some fixed upstream but need Ubuntu Pro"
+	case kindNotEnabled:
+		return "some fixed upstream but not enabled here"
+	case kindUpstream:
+		return "some fixed upstream but not confirmed here"
+	default:
+		return "some with no fix known yet"
+	}
+}
+
+// maxVersion returns the higher of two Debian versions; an unparseable or empty
+// value yields the other.
+func maxVersion(a, b string) string {
+	if a == "" {
+		return b
+	}
+	if b == "" {
+		return a
+	}
+	x, e := version.NewVersion(a)
+	y, f := version.NewVersion(b)
+	if e == nil && f == nil && y.Compare(x) > 0 {
+		return b
+	}
+	return a
+}
+
+func idWidth(list []score.Contribution, limit int) int {
+	w := 16
+	for i, c := range list {
+		if i >= limit {
+			break
+		}
+		if n := utf8.RuneCountInString(c.CVE); n > w {
+			w = n
+		}
+	}
+	// CVE IDs are ASCII, so rune counts suffice for column widths.
+	if w > 32 {
+		w = 32
+	}
+	return w
+}
+func idWidthInfo(list []score.InformationalFinding) int {
+	w := 16
+	for i, c := range list {
+		if i >= 15 {
+			break
+		}
+		if n := utf8.RuneCountInString(c.CVE); n > w {
+			w = n
+		}
+	}
+	// CVE IDs are ASCII, so rune counts suffice for column widths.
+	if w > 32 {
+		w = 32
+	}
+	return w
 }
 
 // countText says how many CVEs an action covers; a finding without a CVE
@@ -394,7 +756,10 @@ func findingsList(p *writer, res score.Result, findings []correlate.Finding, opt
 		shown := len(list)
 		limit := opts.MaxFindings
 		if limit <= 0 {
-			limit = 15
+			limit = 9
+			if opts.Detailed {
+				limit = 15
+			}
 		}
 		if shown > limit {
 			shown = limit
@@ -412,11 +777,14 @@ func findingsList(p *writer, res score.Result, findings []correlate.Finding, opt
 			}
 		}
 	} else {
-		p.printf("%s\n", p.paint(colorBold, "Findings"))
+		p.printf("%s%s\n", p.icon("☷ ", ""), p.paint(colorBold, "Findings"))
 	}
 	limit := opts.MaxFindings
 	if limit <= 0 {
-		limit = 15
+		limit = 9
+		if opts.Detailed {
+			limit = 15
+		}
 	}
 	for i, c := range list {
 		if i == limit {
@@ -434,8 +802,14 @@ func findingsList(p *writer, res score.Result, findings []correlate.Finding, opt
 				pri = fmt.Sprintf("NVD CVSS %.1f", *c.CVSS)
 			}
 		}
-		line := fmt.Sprintf("%-16s %-18s %-24s %s", cve, c.Component, strings.ToLower(strings.ReplaceAll(c.Exposure, "_", " ")), pri)
-		p.printWrapped("  ", line)
+		line := fmt.Sprintf("%-*s %-18s %-24s %s", idWidth(list, limit), cve, c.Component, strings.ToLower(strings.ReplaceAll(c.Exposure, "_", " ")), pri)
+		if p.color {
+			for _, l := range wrap(line, p.width-4) {
+				p.printf("  %s\n", p.paint(levelColor(strings.ToUpper(c.Priority)), "◆ "+l))
+			}
+		} else {
+			p.printWrapped("  ", line)
+		}
 	}
 	if len(list) == 0 {
 		p.printf("  none\n")

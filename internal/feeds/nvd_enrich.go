@@ -18,6 +18,14 @@ func nvdEnrichable(f correlate.Finding) bool {
 	return f.Exposure != correlate.NotExposed && f.Priority == "" && f.CVSSBaseScore == nil
 }
 
+// nvdFeedYear maps older CVE identifiers to the first published yearly feed.
+func nvdFeedYear(year string) string {
+	if year < "2002" {
+		return "2002"
+	}
+	return year
+}
+
 // EnrichNVD adds CVSS severity to findings that lack vendor data, reading only
 // the local NVD base built by hfai update — it performs no NVD network I/O
 // (docs/architecture.md: scan never fetches NVD). Each year's scores come from
@@ -35,10 +43,10 @@ func (c *Client) EnrichNVD(ctx context.Context, res *correlate.Result) {
 		if m == nil {
 			continue
 		}
-		if years[m[1]] == nil {
-			years[m[1]] = map[string]bool{}
+		if years[nvdFeedYear(m[1])] == nil {
+			years[nvdFeedYear(m[1])] = map[string]bool{}
 		}
-		years[m[1]][f.CVE] = true
+		years[nvdFeedYear(m[1])][f.CVE] = true
 	}
 	if len(years) == 0 {
 		return
@@ -87,7 +95,7 @@ func (c *Client) enrichNVDAt(dir string, generation bool, years map[string]map[s
 				if reason == nil {
 					reason = errNoLocalNVDBase
 				}
-				res.Coverage = append(res.Coverage, correlate.CoverageGap{Source: "nvd", Reason: fmt.Sprintf("severity unavailable for %d findings (%v); they stay at the uncertainty floor", count, reason), Advisory: true})
+				res.Coverage = append(res.Coverage, correlate.CoverageGap{Source: "nvd", Reason: fmt.Sprintf("severity unavailable for %d findings (%v); they stay at the uncertainty floor", count, reason), Advisory: true, FindingCount: count})
 			}
 			continue
 		}
@@ -109,7 +117,7 @@ func (c *Client) enrichNVDAt(dir string, generation bool, years map[string]map[s
 		if m == nil {
 			continue
 		}
-		if s, ok := scoresByYear[m[1]][f.CVE]; ok {
+		if s, ok := scoresByYear[nvdFeedYear(m[1])][f.CVE]; ok {
 			applyNVDScore(f, s)
 		}
 	}

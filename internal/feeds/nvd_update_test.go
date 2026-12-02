@@ -2,6 +2,7 @@ package feeds
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -411,5 +412,49 @@ func TestEnrichNVDReportsLockFailure(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("expected lock-failure coverage gap, got %+v", res.Coverage)
+	}
+}
+
+// The NVD documents and records in this test are synthetic.
+func TestUpdatePre2002CVEUsesFirstFeed(t *testing.T) {
+	docs := updateDocs()
+	docs["nvdcve-2.0-2002"] = `{"vulnerabilities":[{"cve":{"id":"CVE-1999-0001","metrics":{"cvssMetricV31":[{"type":"Primary","cvssData":{"baseScore":7.5}}]}}},{"cve":{"id":"CVE-2000-0001","metrics":{"cvssMetricV31":[{"type":"Primary","cvssData":{"baseScore":7.5}}]}}},{"cve":{"id":"CVE-2001-0001","metrics":{"cvssMetricV31":[{"type":"Primary","cvssData":{"baseScore":7.5}}]}}}]}`
+	s := newNVDServer(t, docs)
+	c := s.client(t)
+	now := time.Date(2002, 6, 1, 0, 0, 0, 0, time.UTC)
+	runUpdate(t, c, now)
+	res := correlate.Result{Findings: []correlate.Finding{{CVE: "CVE-1999-0001"}, {CVE: "CVE-2000-0001"}, {CVE: "CVE-2001-0001"}}}
+	c.EnrichNVD(context.Background(), &res)
+	for _, f := range res.Findings {
+		if f.CVSSBaseScore == nil || *f.CVSSBaseScore != 7.5 {
+			t.Fatalf("missing score: %+v", f)
+		}
+	}
+	if len(res.Coverage) != 0 || strings.Contains(fmt.Sprint(res), "2001.json.gz") {
+		t.Fatalf("coverage: %+v", res.Coverage)
+	}
+	s.set("nvdcve-2.0-modified", yearDoc("2002", "CVE-2001-0001", 9))
+	sum := runUpdate(t, c, now.Add(time.Hour))
+	checkScore := func(want float64) {
+		t.Helper()
+		r := correlate.Result{Findings: []correlate.Finding{{CVE: "CVE-2001-0001"}}}
+		c.EnrichNVD(context.Background(), &r)
+		if r.Findings[0].CVSSBaseScore == nil || *r.Findings[0].CVSSBaseScore != want {
+			t.Fatalf("score: %+v, want %v", r.Findings[0], want)
+		}
+	}
+	checkScore(9)
+	// A new modified feed with an unchanged base preserves the old overlay.
+	s.set("nvdcve-2.0-modified", yearDoc("2002", "CVE-2000-0001", 8))
+	runUpdate(t, c, now.Add(2*time.Hour))
+	checkScore(9)
+	// A changed 2002 base replaces pre-2002 overlay entries. Step past the
+	// modified-feed window so the update refreshes the yearly base.
+	s.set("nvdcve-2.0-2002", yearDoc("2002", "CVE-2001-0001", 6))
+	s.set("nvdcve-2.0-modified", yearDoc("2002", "CVE-2000-0001", 7))
+	runUpdate(t, c, now.Add(9*24*time.Hour))
+	checkScore(6)
+	if strings.Contains(fmt.Sprint(sum), "2001") || s.hit("/nvdcve-2.0-2001.meta") != 0 || s.hit("/nvdcve-2.0-2001.json.gz") != 0 {
+		t.Fatalf("unexpected year: %+v", sum)
 	}
 }

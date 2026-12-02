@@ -259,3 +259,16 @@ func TestDebianTrackerUnassignedUrgencyNVDEnrichment(t *testing.T) {
 		t.Fatalf("enriched finding: %+v", f)
 	}
 }
+
+// The records in this test are synthetic.
+func TestNVDEarlyCVEFeedYear(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{{"1999", "2002"}, {"2000", "2002"}, {"2001", "2002"}, {"2002", "2002"}, {"2026", "2026"}} {
+		if got := nvdFeedYear(tc.in); got != tc.want {
+			t.Errorf("%s: got %s", tc.in, got)
+		}
+	}
+	years := nvdRecordYears(map[string]NVDSeverity{"CVE-2001-1234": {}}, []string{"CVE-1999-1234", "CVE-2000-1234"})
+	if len(years) != 1 || !years["2002"] {
+		t.Fatalf("years: %v", years)
+	}
+}

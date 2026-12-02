@@ -120,8 +120,9 @@ type FeedFreshness struct {
 // blocking and leaves the scan unavailable. For an advisory-only source (see
 // Advisory) the gap is surfaced for transparency but does not block.
 type CoverageGap struct {
-	Source string // "osv" | "oval" | "cve-tracker" | "inventory" | "release"
-	Reason string // e.g. "unavailable, no usable cache"
+	FindingCount int    `json:"-"`
+	Source       string // "osv" | "oval" | "cve-tracker" | "inventory" | "release"
+	Reason       string // e.g. "unavailable, no usable cache"
 	// Advisory marks a gap in an optional, non-exposure source — currently the
 	// opt-in CVE Tracker cross-check. Such a source can only ever add status
 	// nuance on top of OSV/OVAL, never establish exposure, so its failure must
@@ -162,6 +163,7 @@ type NonRunningKernelImage struct {
 // Result is the full output of Correlate. A caller can never present it as
 // clean when Coverage is non-empty or Assessable is false.
 type Result struct {
+	DistroID  string `json:"-"`
 	Findings  []Finding
 	Coverage  []CoverageGap
 	Freshness []FeedFreshness

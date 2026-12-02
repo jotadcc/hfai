@@ -20,7 +20,7 @@ func TestEndOfLifeNoticeAndFloor(t *testing.T) {
 		Findings: fs, Assessable: true, Freshness: fresh, EndOfLife: true,
 		Notices: []string{"Unsupported release: security support ended on 2026-07-09; newer CVEs are not assessed"},
 	})
-	out := ansi.ReplaceAllString(render(t, res, fs, Options{Width: 80, Now: now}), "")
+	out := ansi.ReplaceAllString(render(t, res, fs, Options{Detailed: true, Width: 80, Now: now}), "")
 	if !strings.Contains(out, "Notices") || !strings.Contains(out, "Unsupported release: security support ended on 2026-07-09") {
 		t.Errorf("summary is missing the end-of-life notice:\n%s", out)
 	}

@@ -108,7 +108,7 @@ func TestScanNoBaseInteractiveNoSkipsNVD(t *testing.T) {
 		h := newScanNVDHarness(t)
 		h.setTTY(in)
 		var out, stderr bytes.Buffer
-		if code := run([]string{"scan"}, &out, &stderr); code != 0 {
+		if code := run([]string{"scan", "--detailed"}, &out, &stderr); code != 0 {
 			t.Fatalf("code %d", code)
 		}
 		if h.updateCalls != 0 || h.enrichCalls != 0 {
@@ -126,7 +126,7 @@ func TestScanNoBaseInteractiveNoSkipsNVD(t *testing.T) {
 func TestScanNoBaseNonInteractiveNoPrompt(t *testing.T) {
 	h := newScanNVDHarness(t)
 	var out, stderr bytes.Buffer
-	if code := run([]string{"scan"}, &out, &stderr); code != 0 {
+	if code := run([]string{"scan", "--detailed"}, &out, &stderr); code != 0 {
 		t.Fatalf("code %d", code)
 	}
 	if h.updateCalls != 0 || h.enrichCalls != 0 {
@@ -195,7 +195,7 @@ func TestScanStaleBaseEnrichesWithNotice(t *testing.T) {
 	h := newScanNVDHarness(t)
 	nvdBaseStatus = func() (bool, bool) { return true, true } // present but stale
 	var out, stderr bytes.Buffer
-	if code := run([]string{"scan"}, &out, &stderr); code != 0 {
+	if code := run([]string{"scan", "--detailed"}, &out, &stderr); code != 0 {
 		t.Fatalf("code %d", code)
 	}
 	if h.updateCalls != 0 || h.enrichCalls != 1 {
@@ -285,5 +285,48 @@ func TestScanProgress(t *testing.T) {
 				t.Fatal("progress on stdout")
 			}
 		})
+	}
+}
+
+func TestScanDisplayFlags(t *testing.T) {
+	newScanNVDHarness(t)
+	for _, prefix := range [][]string{nil, {"scan"}} {
+		for _, flag := range []string{"--detailed", "--no-color"} {
+			var out, errout bytes.Buffer
+			args := append(append([]string{}, prefix...), flag, "--no-nvd")
+			if code := run(args, &out, &errout); code != 0 {
+				t.Fatalf("%v: %d %s", args, code, &errout)
+			}
+			if strings.ContainsAny(out.String(), "\x1b◆⚒☷⚠●") {
+				t.Fatalf("plain output: %s", &out)
+			}
+		}
+	}
+	for _, command := range []string{"share", "update", "clean"} {
+		for _, flag := range []string{"--detailed", "--no-color"} {
+			var out, errout bytes.Buffer
+			if code := run([]string{command, flag}, &out, &errout); code != 1 || !strings.Contains(errout.String(), "Usage:") {
+				t.Fatalf("%s %s: %d %s", command, flag, code, &errout)
+			}
+		}
+	}
+	var plain, detailed, errout bytes.Buffer
+	if run([]string{"--json", "--no-nvd"}, &plain, &errout) != 0 || run([]string{"--json", "--detailed", "--no-nvd"}, &detailed, &errout) != 0 || plain.String() != detailed.String() {
+		t.Fatal("detailed changed JSON")
+	}
+	t.Setenv("NO_COLOR", "1")
+	if useColorWriter(nil) || useColorWriter(&plain) {
+		t.Fatal("NO_COLOR or non-terminal ignored")
+	}
+}
+
+func TestDefaultNVDDataQualityWarning(t *testing.T) {
+	newScanNVDHarness(t)
+	var out, errout bytes.Buffer
+	if code := run([]string{"scan"}, &out, &errout); code != 0 {
+		t.Fatalf("code %d: %s", code, &errout)
+	}
+	if !strings.Contains(out.String(), "Warning: Some data is incomplete or out of date") || !strings.Contains(errout.String(), "No local NVD") {
+		t.Fatalf("output: %s; stderr: %s", &out, &errout)
 	}
 }

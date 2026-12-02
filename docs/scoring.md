@@ -383,3 +383,7 @@ small denylist (see `docs/backlog.md` acceptance criteria).
   CVEs can get different scores, and that is by design.
 - **A snapshot, not a forecast.** It reflects Canonical's published data
   at scan time, which can lag or be revised (`docs/feasibility.md` §Risks).
+
+The default terminal view explains the leading factors in plain language. Use
+`--detailed` for the score arithmetic, data-quality notes, and full priority
+package list. These views do not change the score or JSON output.
