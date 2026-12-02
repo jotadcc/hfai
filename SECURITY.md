@@ -3,11 +3,10 @@
 ## Scope
 
 This policy covers the HFAI CLI in this repository: a read-only Go
-program for Ubuntu 24.04 LTS (amd64, arm64) that reads local dpkg state
-and makes outbound HTTP requests only to public CVE feed endpoints (see
-`docs/architecture.md` §Security and privacy). No release has been
-tagged yet; the repository is also not yet public, so reports should
-currently come from people the maintainer has already given access to.
+program for Ubuntu 24.04, 25.10, 26.04 and 26.10 and Debian 11, 12 and
+13 (amd64, arm64) that reads local dpkg state and makes outbound HTTP
+requests only to public CVE feed endpoints (see
+`docs/architecture.md` §Security and privacy).
 
 ## Reporting a vulnerability
 
@@ -35,5 +34,4 @@ insufficient, email hola@jotad.cc.
   the public feed responses described in `docs/data-sources.md`; issues in
   parsing either are in scope.
 - Supply-chain concerns about release artifacts (checksums, packaging) are
-  in scope once `docs/release.md`'s process has produced a tagged release;
-  nothing has been tagged as of this writing.
+  in scope for tagged releases produced by the process in `docs/release.md`.

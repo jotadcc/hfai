@@ -1,7 +1,7 @@
 # Contributing to HFAI
 
 HFAI is an Apache-2.0 Go CLI that assesses a host's exposure to known
-CVEs on Ubuntu 24.04 LTS, using Canonical's own vendor data as the
+CVEs on Ubuntu and Debian, using the vendor's own data as the
 authority. This guide covers repo conventions for contributors.
 
 ## Repo layout
@@ -10,7 +10,7 @@ authority. This guide covers repo conventions for contributors.
 cmd/hfai            CLI entry point
 internal/system     os-release, architecture, kernel detection
 internal/dpkg       dpkg-query parsing, source package/version resolution
-internal/feeds      Canonical feed retrieval (OSV, OVAL, CVE Tracker, Launchpad) + enrichment (CISA KEV, NVD)
+internal/feeds      Ubuntu and Debian feed retrieval (OSV, OVAL, CVE Tracker, security-tracker, Launchpad) + enrichment (CISA KEV, NVD)
 internal/cache      offline cache (XDG), freshness metadata
 internal/correlate  package state engine (exposure classification)
 internal/score      scoring formula
