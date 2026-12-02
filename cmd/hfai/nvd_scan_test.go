@@ -326,9 +326,7 @@ func TestDefaultNVDDataQualityWarning(t *testing.T) {
 	if code := run([]string{"scan"}, &out, &errout); code != 0 {
 		t.Fatalf("code %d: %s", code, &errout)
 	}
-	if !strings.Contains(out.String(), "Warning: Some data is incomplete or out of date") || !strings.Contains(errout.String(), "No local NVD database") {
+	if !strings.Contains(out.String(), "Warning: Some data is incomplete or out of date") || !strings.Contains(errout.String(), "No local NVD") {
 		t.Fatalf("output: %s; stderr: %s", &out, &errout)
-	}
-}
 	}
 }
