@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/jotadcc/hfai/internal/cache"
 	"github.com/jotadcc/hfai/internal/correlate"
@@ -224,16 +225,38 @@ func debianOSVZipValidator(ecosystem string) func(string) error {
 		if err != nil {
 			return fmt.Errorf("feeds: debian OSV: open zip: %w", err)
 		}
+		// Each entry is independent. Bound decompression concurrency while retaining
+		// archive-order error reporting and validating every entry.
+		type validation struct {
+			has bool
+			err error
+		}
+		results := make([]validation, len(zr.File))
+		jobs := make(chan int)
+		var workers sync.WaitGroup
+		for i := 0; i < 4; i++ {
+			workers.Add(1)
+			go func() {
+				defer workers.Done()
+				for n := range jobs {
+					ze := zr.File[n]
+					results[n].has, results[n].err = debianOSVEntryHasEcosystem(ze, ecosystem)
+				}
+			}()
+		}
+		for i, ze := range zr.File {
+			if !ze.FileInfo().IsDir() && strings.HasSuffix(ze.Name, ".json") {
+				jobs <- i
+			}
+		}
+		close(jobs)
+		workers.Wait()
 		found := false
-		for _, ze := range zr.File {
-			if ze.FileInfo().IsDir() || !strings.HasSuffix(ze.Name, ".json") {
-				continue
+		for _, result := range results {
+			if result.err != nil {
+				return result.err
 			}
-			has, err := debianOSVEntryHasEcosystem(ze, ecosystem)
-			if err != nil {
-				return err
-			}
-			found = found || has
+			found = found || result.has
 		}
 		if !found {
 			return fmt.Errorf("feeds: debian OSV: archive has no records for ecosystem %q", ecosystem)

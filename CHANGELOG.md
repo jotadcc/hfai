@@ -5,6 +5,8 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- Improve installer PATH setup and explain NVD in user-facing text.
+
 Nothing has been tagged yet. The following exists on `main` ahead of
 v0.1.0:
 

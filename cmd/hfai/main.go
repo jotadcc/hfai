@@ -87,7 +87,7 @@ var now = time.Now
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 func usage(w io.Writer) {
-	fmt.Fprintln(w, "Usage: hfai [scan|share|update|clean] [flags]\n\nCommands:\n  scan       assess this host (default)\n  share      create a share card\n  update     download or refresh the local NVD vulnerability database\n  clean      delete the local NVD database (or the whole cache with --all)\n\nFlags:\n  --no-nvd               (scan) skip NVD severity enrichment\n  --update               (scan) if no local NVD database is present, run update\n                         without asking, then scan\n  --json                 (scan) output JSON\n  --recent DURATION      (scan) filter by a positive number of days or hours (e.g. 7d)\n  --tracker-cross-check  (scan) opt into the Ubuntu CVE Tracker cross-check (off by\n                         default; Canonical states that API is a work in progress,\n                         not intended for production/automated use — HFAI uses it\n                         only as a fail-soft cross-check)\n  --rescan               (share) ignore the saved scan and assess again\n  -o, --output PATH      (share) write the card to PATH (default ./hfai-card.png)\n  --yes                  (clean) do not ask for confirmation\n  --all                  (clean) delete the entire HFAI feed cache, not only NVD\n  --version, -version    print version information\n  --help, -h             show this help")
+	fmt.Fprintln(w, "Usage: hfai [scan|share|update|clean] [flags]\n\nCommands:\n  scan       assess this host (default)\n  share      create a share card\n  update     download or refresh the local NVD (National Vulnerability Database, run by NIST)\n  clean      delete the local NVD database (or the whole cache with --all)\n\nFlags:\n  --no-nvd               (scan) skip NVD severity enrichment\n  --update               (scan) if no local NVD database is present, run update\n                         without asking, then scan\n  --json                 (scan) output JSON\n  --quiet                (scan) suppress scan progress\n  --recent DURATION      (scan) filter by a positive number of days or hours (e.g. 7d)\n  --tracker-cross-check  (scan) opt into the Ubuntu CVE Tracker cross-check (off by\n                         default; Canonical states that API is a work in progress,\n                         not intended for production/automated use — HFAI uses it\n                         only as a fail-soft cross-check)\n  --rescan               (share) ignore the saved scan and assess again\n  -o, --output PATH      (share) write the card to PATH (default ./hfai-card.png)\n  --yes                  (clean) do not ask for confirmation\n  --all                  (clean) delete the entire HFAI feed cache, not only NVD\n  --version, -version    print version information\n  --help, -h             show this help")
 }
 
 var recentPattern = regexp.MustCompile(`^[0-9]+[dh]$`)
@@ -99,7 +99,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	recentLabel := ""
 	rescan := false
 	trackerCrossCheck := false
-	noNVD, jsonOutput, updateOnMissing := false, false, false
+	noNVD, jsonOutput, updateOnMissing, quiet := false, false, false, false
 	cleanYes, cleanAll := false, false
 	output := ""
 	for i := 0; i < len(args); i++ {
@@ -174,6 +174,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 				return 1
 			}
 			cleanAll = true
+		case arg == "--quiet":
+			if command != "scan" {
+				usage(stderr)
+				return 1
+			}
+			quiet = true
 		case arg == "--json":
 			if command != "scan" {
 				usage(stderr)
@@ -234,7 +240,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "clean":
 		return cleanCommand(stdout, stderr, cleanAll, cleanYes)
 	}
-	return scanWithOptions(stdout, stderr, recent, recentLabel, trackerCrossCheck, noNVD, jsonOutput, updateOnMissing)
+	return scanWithOptions(stdout, stderr, recent, recentLabel, trackerCrossCheck, noNVD, jsonOutput, updateOnMissing, quiet)
 }
 
 // runScan runs the assessment pipeline (inventory, feeds, correlation,
@@ -253,21 +259,30 @@ type scanNVDOptions struct {
 	trackerCrossCheck bool
 	noNVD             bool
 	jsonOutput        bool
+	quiet             bool
 	update            bool // --update: run update without asking when no base exists
 }
 
 func runScanOptions(stdout, stderr io.Writer, opts scanNVDOptions) (score.Result, correlate.Result, scanstore.Scan, int) {
 	ctx := context.Background()
+	progress := func(stage string) {
+		if !opts.quiet && !opts.jsonOutput && stderrIsTerminal() {
+			fmt.Fprintf(stderr, "Scan: %s\n", stage)
+		}
+	}
+	progress("collecting inventory")
 	inv, err := collect(ctx, inventory.Dependencies{})
 	if err != nil {
 		fmt.Fprintf(stderr, "system/inventory detection failed: %v\n", err)
 		return score.Result{}, correlate.Result{}, scanstore.Scan{}, 2
 	}
+	progress("loading feeds")
 	fs, err := buildFeeds(ctx, inv, opts.trackerCrossCheck)
 	if err != nil {
 		fmt.Fprintf(stderr, "feeds: %v\n", err)
 		return score.Result{}, correlate.Result{}, scanstore.Scan{}, 4
 	}
+	progress("matching packages")
 	res := correlate.Correlate(inv, fs)
 	// Release the feed set before NVD enrichment and collect it, so streaming
 	// the NVD index does not stack on top of the OSV/OVAL heap: peak RSS stays
@@ -275,8 +290,12 @@ func runScanOptions(stdout, stderr io.Writer, opts scanNVDOptions) (score.Result
 	enrich := fs.EnrichSeverity
 	fs = correlate.FeedSet{}
 	if enrich != nil {
+		if !opts.noNVD {
+			progress("enriching severity")
+		}
 		applyNVD(ctx, stdout, stderr, &res, enrich, opts)
 	}
+	progress("scoring")
 	result := score.Score(res)
 	sc := scanstore.Scan{
 		RunAt:       now().UTC().Format(time.RFC3339),
@@ -301,8 +320,9 @@ func scan(stdout, stderr io.Writer, recent time.Duration, recentLabel string, tr
 	return scanWithOptions(stdout, stderr, recent, recentLabel, trackerCrossCheck, false, false, false)
 }
 
-func scanWithOptions(stdout, stderr io.Writer, recent time.Duration, recentLabel string, trackerCrossCheck, noNVD, jsonOutput, update bool) int {
-	result, res, _, code := runScanOptions(stdout, stderr, scanNVDOptions{trackerCrossCheck: trackerCrossCheck, noNVD: noNVD, jsonOutput: jsonOutput, update: update})
+func scanWithOptions(stdout, stderr io.Writer, recent time.Duration, recentLabel string, trackerCrossCheck, noNVD, jsonOutput, update bool, quiet ...bool) int {
+	isQuiet := len(quiet) > 0 && quiet[0]
+	result, res, _, code := runScanOptions(stdout, stderr, scanNVDOptions{trackerCrossCheck: trackerCrossCheck, noNVD: noNVD, jsonOutput: jsonOutput, update: update, quiet: isQuiet})
 	if code >= 0 {
 		return code
 	}
