@@ -19,6 +19,7 @@
 ## Contents
 
 - [What it is](#what-it-is)
+- [Demo](#demo)
 - [Why](#why)
 - [Install](#install)
 - [Usage](#usage)
@@ -50,6 +51,13 @@ Ubuntu or Debian release, and gives you:
 
 You get a number you can reason about and trace back to specific
 findings, with no black-box "risk index".
+
+## Demo
+
+![Terminal recording of installing hfai, running hfai update, hfai scan (score 85 CRITICAL with synthetic CVE findings), and hfai share](docs/assets/hfai-demo.gif)
+
+This is a demo with example (synthetic) findings, not a scan of a real host. The
+asciicast source is in [`docs/assets/hfai-demo.cast`](docs/assets/hfai-demo.cast).
 
 ## Why
 
