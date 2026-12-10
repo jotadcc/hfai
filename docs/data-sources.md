@@ -164,26 +164,22 @@ generation is published only after every required year succeeds, so failure
 leaves the previous generation selected. No more than one uncompressed year is
 held in memory at a time.
 
-**Incremental update.** If the last successful update is within the NVD
-"modified" feed window of **8 days**, `update` fetches `nvdcve-2.0-modified`
-(`.meta` + `.json.gz`, and `nvdcve-2.0-recent` as a cheap extra), validates it the
-same way, and applies it onto the local data as a small overlay: an upsert
-replaces a CVE's selected CVSS, a Rejected id is dropped, and a CVE whose year is
-not yet cached triggers a download of that year. Unchanged yearly feeds are not
-re-downloaded. If the modified/recent descriptors are unchanged and the local
-base is intact, `update` reports the database already up to date and downloads
-essentially nothing. For an intact database older than 8 days and at most 90
-days old, `update` fills the gap with the NVD CVE API, starting one hour before
-the last update. API requests are spaced at least six seconds apart, with one
-retry for HTTP 429 or 503. If the API reports more than 30,000 CVEs, `update`
-falls back to checking every year's `.meta` and re-downloading changed feeds.
-A gap request that times out or fails also falls back to the yearly-feed check.
-Updates older than 90 days use that full check
-as well. New years are downloaded when needed.
-An apply/refresh that fails keeps the previous immutable generation selected and
-is reported. A longer per-request timeout is used for the
-yearly/modified/recent bodies (the current-year feed is large), without changing
-the default timeout for the other feeds.
+**Incremental update.** Every update with a published database uses the NVD
+CVE API 2.0, starting one hour before `covered_until` (or 24 hours before
+`last_update` for an older manifest). Windows are split into 30-day chunks,
+well below the API's 120-day limit, and paginated without a CVE count cap.
+Requests are spaced six seconds apart, or one second with `NVD_API_KEY`; HTTP
+429 and 503 are retried once. Each completed chunk is published independently,
+including empty chunks. A new year is downloaded when first encountered. Existing
+year files are checked against their recorded compressed SHA-256 and metadata
+size; missing or corrupt files are downloaded again and the API window is widened
+to cover their descriptor time. Older manifests receive a full validation and
+checksum on their next publication. A bad index is rebuilt locally.
+
+If the API or a required repair fails, the last published generation remains
+usable, including any completed chunks. The command exits 1; retry later or run
+`hfai update --full` to rebuild all yearly feeds and discard the old overlay.
+A normal update never refreshes an intact yearly feed, even the current year.
 
 **State and publication.** Each update is assembled under `nvd/staging-<id>/`
 and renamed to an immutable `nvd/gen-<id>/` only after its yearly blobs,
@@ -202,8 +198,9 @@ records an advisory coverage gap; a concurrent update could then collect the
 pinned generation (a known limitation). `hfai clean` and `hfai clean --all`
 take the same exclusive lock before deleting; if a scan holds it they warn and
 exit with an error, even when `--yes` is passed (`--yes` only skips the
-confirmation prompt). The manifest records the last successful update, years,
-their descriptor hashes, and the modified/recent hashes.
+confirmation prompt). The manifest records `last_update`, `covered_until` (the instant through which
+changes are complete), years, descriptor hashes, and `year_file_sha256` hashes
+of the compressed files. Older modified/recent hash fields remain readable.
 
 Records marked Rejected are ignored (and dropped by an incremental update). NVD
 supplies severity only, never exposure or remediation.

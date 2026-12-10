@@ -5,6 +5,8 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- Reuse intact NVD yearly feeds and incrementally publish API changes; add `hfai update --full` for a complete rebuild.
+
 - Improve installer PATH setup and explain NVD in user-facing text.
 - Add a compact default scan summary, `--detailed` for the full breakdown, and `--no-color` for plain output. The plain-language “How to fix” section shows the update command for supported distributions when fixes are available.
 - Read CVE-1999, CVE-2000, and CVE-2001 severity from the 2002 NVD yearly feed.

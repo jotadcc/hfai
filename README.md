@@ -535,3 +535,7 @@ See [`SECURITY.md`](SECURITY.md) for how to report a vulnerability.
 ## License
 
 Licensed under the [Apache License 2.0](LICENSE). See [`NOTICE`](NOTICE) for attribution.
+
+NVD updates use the CVE API after the initial download. Intact yearly feeds are
+reused; `hfai update --full` explicitly rebuilds them. Failed updates exit 1
+and leave the last completed generation available to scans.

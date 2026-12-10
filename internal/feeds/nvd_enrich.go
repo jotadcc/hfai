@@ -149,5 +149,5 @@ func (c *Client) NVDLocalBaseStatus(now time.Time) (exists, stale bool) {
 	if perr != nil {
 		return true, true
 	}
-	return true, now.Sub(last) > nvdModifiedWindow
+	return true, now.Sub(last) > 8*24*time.Hour
 }
