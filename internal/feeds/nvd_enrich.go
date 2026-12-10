@@ -63,14 +63,14 @@ func (c *Client) EnrichNVD(ctx context.Context, res *correlate.Result) {
 func (c *Client) enrichNVDAt(dir string, generation bool, years map[string]map[string]bool, res *correlate.Result) {
 	overlay, err := loadNVDOverlayAt(dir)
 	if err != nil {
-		res.Coverage = append(res.Coverage, correlate.CoverageGap{Source: "nvd", Reason: fmt.Sprintf("incremental overlay unreadable (%v); not applying cached NVD severity. Run 'hfai update' to rebuild it", err), Advisory: true})
+		res.Coverage = append(res.Coverage, correlate.CoverageGap{Source: "nvd", Reason: fmt.Sprintf("incremental overlay unreadable (%v); not applying cached NVD severity. Run 'hfai update --full' to rebuild it", err), Advisory: true})
 		return
 	}
 	st, _ := loadNVDStateAt(dir, generation)
-	if st != nil && st.ModifiedHash != "" && !nvdOverlayPresentAt(dir) {
+	if st != nil && (st.ModifiedHash != "" || st.CoveredUntil != "") && !nvdOverlayPresentAt(dir) {
 		// An applied incremental overlay is gone; yearly scores may predate
 		// withdrawals or updates that lived only in that overlay.
-		res.Coverage = append(res.Coverage, correlate.CoverageGap{Source: "nvd", Reason: "incremental overlay is missing; not applying cached NVD severity. Run 'hfai update' to rebuild it", Advisory: true})
+		res.Coverage = append(res.Coverage, correlate.CoverageGap{Source: "nvd", Reason: "incremental overlay is missing; not applying cached NVD severity. Run 'hfai update --full' to rebuild it", Advisory: true})
 		return
 	}
 	keys := make([]string, 0, len(years))
@@ -132,8 +132,8 @@ func applyNVDScore(f *correlate.Finding, s NVDSeverity) {
 }
 
 // NVDLocalBaseStatus reports whether a usable local NVD base exists and whether
-// it is stale (no update-state file, or the last successful update is older than
-// the 8-day modified-feed window). It performs no network I/O. A base exists
+// it is stale (no update-state file, or coverage is older than
+// eight days). It performs no network I/O. A base exists
 // when at least one validated yearly feed is present, so leftover cache from the
 // previous "scan downloads NVD" behaviour still counts.
 func (c *Client) NVDLocalBaseStatus(now time.Time) (exists, stale bool) {
@@ -145,7 +145,11 @@ func (c *Client) NVDLocalBaseStatus(now time.Time) (exists, stale bool) {
 	if err != nil || state == nil || state.LastUpdate == "" {
 		return true, true
 	}
-	last, perr := time.Parse(time.RFC3339, state.LastUpdate)
+	timestamp := state.CoveredUntil
+	if timestamp == "" {
+		timestamp = state.LastUpdate
+	}
+	last, perr := time.Parse(time.RFC3339, timestamp)
 	if perr != nil {
 		return true, true
 	}

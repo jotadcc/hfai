@@ -170,7 +170,9 @@ CVE API 2.0, starting one hour before `covered_until` (or 24 hours before
 well below the API's 120-day limit, and paginated without a CVE count cap.
 Requests are spaced six seconds apart, or one second with `NVD_API_KEY`; HTTP
 429 and 503 are retried once. Each completed chunk is published independently,
-including empty chunks. A new year is downloaded when first encountered. Existing
+including empty chunks. When a year needs repair, the entire replay is
+published once after all chunks succeed, preserving the previous generation on
+failure. A new year is downloaded when first encountered. Existing
 year files are checked against their recorded compressed SHA-256 and metadata
 size; missing or corrupt files are downloaded again and the API window is widened
 to cover their descriptor time. Older manifests receive a full validation and

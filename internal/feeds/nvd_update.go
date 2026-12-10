@@ -150,6 +150,13 @@ func (c *Client) UpdateNVD(ctx context.Context, o NVDUpdateOptions) (NVDUpdateSu
 		}
 		covered = covered.Add(-24 * time.Hour)
 	}
+	// A published generation always has an overlay, including an empty one.
+	if !nvdOverlayPresentAt(base) {
+		return NVDUpdateSummary{}, fmt.Errorf("NVD overlay missing; run hfai update --full")
+	}
+	if _, err := loadNVDOverlayAt(base); err != nil {
+		return NVDUpdateSummary{}, fmt.Errorf("NVD overlay unreadable; run hfai update --full: %w", err)
+	}
 	start := covered
 	repairs := map[string]nvdDescriptor{}
 	for _, y := range state.Years {
@@ -191,6 +198,12 @@ func (c *Client) UpdateNVD(ctx context.Context, o NVDUpdateOptions) (NVDUpdateSu
 	sum := NVDUpdateSummary{Incremental: true, GapUpdate: true, CachePath: c.nvdCachePath()}
 	cursor := start
 	seen := map[string]time.Time{}
+	// Repairs prune old overlay entries, so publish only after the entire replay
+	// succeeds. Ordinary incremental runs continue to publish each chunk.
+	var staged *overlayDelta
+	if len(repairs) > 0 {
+		staged = &overlayDelta{ups: map[string]NVDSeverity{}}
+	}
 	for i := 0; i < chunks; i++ {
 		if i > 0 {
 			spacing := nvdGapSpacing
@@ -238,9 +251,33 @@ func (c *Client) UpdateNVD(ctx context.Context, o NVDUpdateOptions) (NVDUpdateSu
 				seen[id] = tm
 			}
 		}
+		if staged != nil {
+			for id, v := range delta.ups {
+				staged.ups[id] = v
+				for j, rejected := range staged.rej {
+					if rejected == id {
+						staged.rej = append(staged.rej[:j], staged.rej[j+1:]...)
+						break
+					}
+				}
+			}
+			for _, id := range delta.rej {
+				delete(staged.ups, id)
+				staged.rej = append(staged.rej, id)
+			}
+			delta = staged
+		}
 		sum.CVEsApplied += count
 		sum.BytesDownloaded += downloaded
-		sum, e = c.publishNVDDeltaWithRepairs(ctx, o.Out, end, o.Now, base, state, state.Years, delta, repairs, sum)
+		if staged != nil && i < chunks-1 {
+			cursor = end
+			continue
+		}
+		updatedAt := o.Now
+		if end.Before(o.Now) {
+			updatedAt = end
+		}
+		sum, e = c.publishNVDDeltaWithRepairs(ctx, o.Out, end, updatedAt, base, state, state.Years, delta, repairs, sum)
 		if e != nil {
 			return c.nvdIncrementalError(ctx, o.Out, e)
 		}
@@ -478,7 +515,12 @@ func (c *Client) publishNVD(ctx context.Context, out io.Writer, now, covered tim
 		return s, fmt.Errorf("yearly feed download failed: %v", s.YearsFailed)
 	}
 	ov := map[string]*NVDSeverity{}
-	if old, e := loadNVDOverlayAt(base); e == nil && prev != nil {
+	if s.Incremental && !nvdOverlayPresentAt(base) {
+		return s, fmt.Errorf("NVD overlay missing; run hfai update --full")
+	}
+	if old, e := loadNVDOverlayAt(base); e != nil && s.Incremental {
+		return s, fmt.Errorf("NVD overlay unreadable; run hfai update --full: %w", e)
+	} else if e == nil && prev != nil {
 		for id, v := range old {
 			m := nvdCVEYear.FindStringSubmatch(id)
 			if m == nil || !changed[nvdFeedYear(m[1])] {

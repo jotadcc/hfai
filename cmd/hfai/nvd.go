@@ -54,14 +54,14 @@ const nvdNoBaseExplain = "No local NVD (National Vulnerability Database, run by 
 
 const nvdNoBaseNotice = "No local NVD (National Vulnerability Database, run by NIST) database; continuing without NVD severity. Run 'hfai update' to download it."
 
-const nvdStaleNotice = "Local NVD database is stale (last update over 8 days ago); run 'hfai update' to refresh."
+const nvdStaleNotice = "Local NVD database is stale (coverage over 8 days old); run 'hfai update' to refresh."
 
 func nvdNoBaseGap() correlate.CoverageGap {
 	return correlate.CoverageGap{Source: "nvd", Reason: "no local database; results may be imprecise. Run 'hfai update' to download it so findings can be enriched with severity.", Advisory: true}
 }
 
 func nvdStaleGap() correlate.CoverageGap {
-	return correlate.CoverageGap{Source: "nvd", Reason: "local database is stale (last update over 8 days ago); run 'hfai update' to refresh.", Advisory: true}
+	return correlate.CoverageGap{Source: "nvd", Reason: "local database is stale (coverage over 8 days old); run 'hfai update' to refresh.", Advisory: true}
 }
 
 // applyNVD decides whether NVD severity enrichment runs for this scan and

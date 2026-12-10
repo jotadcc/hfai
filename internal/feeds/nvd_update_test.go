@@ -399,6 +399,9 @@ func TestNVDChunksPublishAndFailure(t *testing.T) {
 	if err == nil || first == current || state.CoveredUntil != now.Add(30*24*time.Hour).Format(time.RFC3339) || !strings.Contains(out.String(), "NVD API unavailable") {
 		t.Fatalf("err=%v state=%+v output=%s", err, state, out.String())
 	}
+	if exists, stale := c.NVDLocalBaseStatus(now.Add(365 * 24 * time.Hour)); !exists || !stale {
+		t.Fatalf("partial coverage: exists=%v stale=%v", exists, stale)
+	}
 	s.apiStatus = 0
 	s.failAfter = 0
 	s.queries = nil
@@ -553,5 +556,55 @@ func TestNVDEnrichDoesNotUseNetwork(t *testing.T) {
 	s.mu.Unlock()
 	if before != after {
 		t.Fatal("enrichment made a network request")
+	}
+}
+
+// Synthetic records exercise failure without changing the published overlay.
+func TestNVDRepairFailurePreservesGeneration(t *testing.T) {
+	s := newNVDServer(t, updateDocs())
+	c := s.client(t)
+	now := time.Date(2002, 6, 1, 0, 0, 0, 0, time.UTC)
+	runUpdate(t, c, now)
+	s.records = []json.RawMessage{apiRecord("CVE-2002-0001", now.Add(time.Hour), 9)}
+	runUpdate(t, c, now.Add(60*24*time.Hour))
+	dir, _ := c.nvdPublishedDir()
+	before, err := os.ReadFile(filepath.Join(dir, nvdOverlayName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, _ := c.loadNVDState()
+	if err := os.Remove(filepath.Join(dir, "nvdcve-2.0-2002.json.gz")); err != nil {
+		t.Fatal(err)
+	}
+	s.queries = nil
+	s.apiStatus = 503
+	s.failAfter = 1
+	_, err = c.UpdateNVD(context.Background(), NVDUpdateOptions{Now: now.Add(100 * 24 * time.Hour)})
+	current, _ := c.nvdPublishedDir()
+	after, readErr := os.ReadFile(filepath.Join(current, nvdOverlayName))
+	next, _ := c.loadNVDState()
+	if err == nil || readErr != nil || current != dir || string(before) != string(after) || state.CoveredUntil != next.CoveredUntil {
+		t.Fatalf("err=%v read=%v dir=%s current=%s state=%+v next=%+v", err, readErr, dir, current, state, next)
+	}
+}
+
+func TestNVDMissingOverlayFailsClosed(t *testing.T) {
+	s := newNVDServer(t, updateDocs())
+	c := s.client(t)
+	now := time.Date(2002, 6, 1, 0, 0, 0, 0, time.UTC)
+	runUpdate(t, c, now)
+	dir, _ := c.nvdPublishedDir()
+	if err := os.Remove(filepath.Join(dir, nvdOverlayName)); err != nil {
+		t.Fatal(err)
+	}
+	res := correlate.Result{Findings: []correlate.Finding{{CVE: "CVE-2002-0001", Exposure: correlate.VulnerableNoFix}}}
+	c.EnrichNVD(context.Background(), &res)
+	if res.Findings[0].CVSSBaseScore != nil || len(res.Coverage) == 0 || !strings.Contains(res.Coverage[0].Reason, "overlay is missing") {
+		t.Fatalf("result=%+v", res)
+	}
+	_, err := c.UpdateNVD(context.Background(), NVDUpdateOptions{Now: now.Add(24 * time.Hour)})
+	current, _ := c.nvdPublishedDir()
+	if err == nil || !strings.Contains(err.Error(), "--full") || current != dir {
+		t.Fatalf("err=%v current=%s", err, current)
 	}
 }
