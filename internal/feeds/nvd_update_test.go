@@ -3,6 +3,7 @@ package feeds
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -449,12 +450,172 @@ func TestUpdatePre2002CVEUsesFirstFeed(t *testing.T) {
 	runUpdate(t, c, now.Add(2*time.Hour))
 	checkScore(9)
 	// A changed 2002 base replaces pre-2002 overlay entries. Step past the
-	// modified-feed window so the update refreshes the yearly base.
+	// API gap-fill limit so the update refreshes the yearly base.
 	s.set("nvdcve-2.0-2002", yearDoc("2002", "CVE-2001-0001", 6))
 	s.set("nvdcve-2.0-modified", yearDoc("2002", "CVE-2000-0001", 7))
-	runUpdate(t, c, now.Add(9*24*time.Hour))
+	runUpdate(t, c, now.Add(100*24*time.Hour))
 	checkScore(6)
 	if strings.Contains(fmt.Sprint(sum), "2001") || s.hit("/nvdcve-2.0-2001.meta") != 0 || s.hit("/nvdcve-2.0-2001.json.gz") != 0 {
 		t.Fatalf("unexpected year: %+v", sum)
+	}
+}
+
+// The API records and CVE identifiers in these tests are synthetic.
+func TestNVDGapUpdate(t *testing.T) {
+	s := newNVDServer(t, updateDocs())
+	c := s.client(t)
+	now := time.Date(2002, 6, 1, 0, 0, 0, 0, time.UTC)
+	runUpdate(t, c, now)
+	before, _ := c.loadNVDState()
+	s.set("nvdcve-2.0-2003", yearDoc("2003", "CVE-2003-0001", 6))
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("startIndex") != "0" || r.URL.Query().Get("lastModStartDate") != "2002-05-31T23:00:00.000Z" {
+			t.Error("unexpected API query", r.URL.RawQuery)
+		}
+		fmt.Fprint(w, `{"totalResults":3,"startIndex":0,"resultsPerPage":3,"vulnerabilities":[{"cve":{"id":"CVE-2002-0001","lastModified":"2002-06-02T00:00:00.000","vulnStatus":"Rejected"}},{"cve":{"id":"CVE-2003-0001","lastModified":"2002-06-04T00:00:00.000","metrics":{"cvssMetricV31":[{"type":"Primary","cvssData":{"baseScore":9}}]}}},{"cve":{"id":"CVE-2003-0001","lastModified":"2002-06-03T00:00:00.000","vulnStatus":"Rejected"}}]}`)
+	}))
+	defer api.Close()
+	c.NVDBaseURL = api.URL
+	sum := runUpdate(t, c, now.Add(9*24*time.Hour))
+	if !sum.GapUpdate || sum.CVEsApplied != 3 || s.hit("/nvdcve-2.0-2002.json.gz") != 1 || s.hit("/nvdcve-2.0-2003.json.gz") != 1 {
+		t.Fatalf("unexpected update: %+v", sum)
+	}
+	overlay, err := c.loadNVDOverlay()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := overlay["CVE-2002-0001"]; !ok || v != nil {
+		t.Fatal("rejection missing")
+	}
+	if v := overlay["CVE-2003-0001"]; v == nil || v.Score != 9 {
+		t.Fatal("newest record missing")
+	}
+	after, _ := c.loadNVDState()
+	if before.ModifiedHash != after.ModifiedHash || before.RecentHash != after.RecentHash {
+		t.Fatal("feed hashes changed")
+	}
+}
+
+func TestNVDGapPaginationAndFallback(t *testing.T) {
+	for _, mode := range []string{"pages", "cap", "503", "403", "corrupt"} {
+		t.Run(mode, func(t *testing.T) {
+			s := newNVDServer(t, updateDocs())
+			c := s.client(t)
+			now := time.Date(2002, 6, 1, 0, 0, 0, 0, time.UTC)
+			runUpdate(t, c, now)
+			old, _ := c.nvdPublishedDir()
+			calls := 0
+			sleeps := 0
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				switch mode {
+				case "cap":
+					fmt.Fprint(w, `{"totalResults":30001,"startIndex":0,"resultsPerPage":0,"vulnerabilities":[]}`)
+					return
+				case "503":
+					w.WriteHeader(503)
+					return
+				case "403":
+					w.WriteHeader(403)
+					return
+				}
+				if r.URL.Query().Get("startIndex") == "0" {
+					fmt.Fprint(w, `{"totalResults":2001,"startIndex":0,"resultsPerPage":2000,"vulnerabilities":[`)
+					for i := 0; i < 2000; i++ {
+						if i > 0 {
+							fmt.Fprint(w, ",")
+						}
+						fmt.Fprintf(w, `{"cve":{"id":"CVE-2002-%04d","lastModified":"2002-06-02T00:00:00Z","vulnStatus":"Rejected"}}`, i)
+					}
+					fmt.Fprint(w, `]}`)
+					return
+				}
+				if mode == "corrupt" {
+					fmt.Fprint(w, `{`)
+					return
+				}
+				fmt.Fprint(w, `{"totalResults":2001,"startIndex":2000,"resultsPerPage":1,"vulnerabilities":[{"cve":{"id":"CVE-2002-9999","lastModified":"2002-06-02T00:00:00Z","vulnStatus":"Rejected"}}]}`)
+			}))
+			defer api.Close()
+			c.NVDBaseURL = api.URL
+			c.NVDGapSleep = func(context.Context, time.Duration) error { sleeps++; return nil }
+			if mode == "corrupt" {
+				s.mu.Lock()
+				delete(s.feeds, "nvdcve-2.0-2002")
+				s.mu.Unlock()
+			}
+			sum, err := c.UpdateNVD(context.Background(), NVDUpdateOptions{Now: now.Add(9 * 24 * time.Hour)})
+			if mode == "corrupt" {
+				if err == nil {
+					t.Fatal("expected full refresh failure")
+				}
+				current, _ := c.nvdPublishedDir()
+				if current != old {
+					t.Fatal("partial generation published")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode == "pages" {
+				if !sum.GapUpdate || calls != 2 || sleeps != 1 {
+					t.Fatalf("pagination: %+v calls %d sleeps %d", sum, calls, sleeps)
+				}
+			} else if sum.GapUpdate {
+				t.Fatal("expected full fallback")
+			}
+			if mode == "503" && (calls != 2 || sleeps != 1) {
+				t.Fatal("retry spacing missing")
+			}
+		})
+	}
+}
+
+func TestNVDGapAgeBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		age time.Duration
+		api bool
+	}{{8 * 24 * time.Hour, false}, {90 * 24 * time.Hour, true}, {91 * 24 * time.Hour, false}} {
+		t.Run(tc.age.String(), func(t *testing.T) {
+			s := newNVDServer(t, updateDocs())
+			c := s.client(t)
+			now := time.Date(2002, 6, 1, 0, 0, 0, 0, time.UTC)
+			runUpdate(t, c, now)
+			calls := 0
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				fmt.Fprint(w, `{"totalResults":0,"startIndex":0,"resultsPerPage":0,"vulnerabilities":[]}`)
+			}))
+			defer api.Close()
+			c.NVDBaseURL = api.URL
+			runUpdate(t, c, now.Add(tc.age))
+			if (calls > 0) != tc.api {
+				t.Fatalf("API calls: %d", calls)
+			}
+		})
+	}
+}
+
+type gapRoundTrip func(*http.Request) (*http.Response, error)
+
+func (f gapRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestNVDGapWithoutSockets(t *testing.T) {
+	calls := 0
+	httpClient := &http.Client{Transport: gapRoundTrip(func(r *http.Request) (*http.Response, error) {
+		calls++
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"totalResults":2,"startIndex":0,"resultsPerPage":2,"vulnerabilities":[{"cve":{"id":"CVE-2002-0001","lastModified":"2002-06-03T00:00:00.000","vulnStatus":"Rejected"}},{"cve":{"id":"CVE-2002-0001","lastModified":"2002-06-02T00:00:00.000","metrics":{"cvssMetricV31":[{"cvssData":{"baseScore":9}}]}}}]}`)), Header: make(http.Header)}, nil
+	})}
+	ch, err := cache.New(cache.Config{Root: t.TempDir(), HTTPClient: httpClient})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := NewClient(ch)
+	c.NVDBaseURL = "https://synthetic.invalid/cves"
+	now := time.Date(2002, 6, 10, 0, 0, 0, 0, time.UTC)
+	delta, count, _, err := c.fetchNVDGap(context.Background(), io.Discard, now.Add(-9*24*time.Hour), now)
+	if err != nil || count != 2 || calls != 1 || len(delta.rej) != 1 || len(delta.ups) != 0 {
+		t.Fatalf("delta=%+v count=%d calls=%d err=%v", delta, count, calls, err)
 	}
 }

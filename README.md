@@ -466,8 +466,8 @@ and never changes the exit code — the scan itself still succeeded.
   `update` prints the estimated download size before starting. After the
   first download, `update` is incremental: within an 8-day window it applies
   only the small NVD "modified"/"recent" feeds (and downloads nothing when
-  nothing changed); after that it re-downloads only the yearly feeds whose
-  content changed. `hfai clean` frees the local NVD database (and
+  nothing changed); up to 90 days it fills the gap through the NVD API, and
+  otherwise re-downloads only the yearly feeds whose content changed. `hfai clean` frees the local NVD database (and
   `hfai clean --all` the whole cache). Use `hfai scan --no-nvd` to skip NVD
   enrichment entirely. See `docs/data-sources.md` §NVD JSON 2.0 yearly feeds.
 - A low score is a score band, not a guarantee: it can still include real,

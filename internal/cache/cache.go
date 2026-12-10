@@ -658,6 +658,13 @@ func (c *Cache) Get(ctx context.Context, source, url string, timeout time.Durati
 	return body, status, nil
 }
 
+// GetOnce performs one uncached request without the cache retry policy. Callers
+// that need source-specific rate limiting can control retries themselves.
+func (c *Cache) GetOnce(ctx context.Context, source, url string, timeout time.Duration) ([]byte, int, error) {
+	_, body, status, err := c.attempt(ctx, Request{Source: source, URL: url, Timeout: timeout}, nil)
+	return body, status, err
+}
+
 // LoadCached returns the cached blob bytes and ContentHash for r using only the
 // cheap integrity checks (meta readability, source/URL identity, schema version
 // and checksum), with no network access. It falls back to the last-known-good

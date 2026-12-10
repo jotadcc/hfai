@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -22,6 +23,10 @@ import (
 const (
 	nvdFirstYear      = 2002
 	nvdModifiedWindow = 8 * 24 * time.Hour
+	nvdGapMaxAge      = 90 * 24 * time.Hour
+	nvdGapMaxCVEs     = 30000
+	nvdGapPageSize    = 2000
+	nvdGapSpacing     = 6 * time.Second
 	nvdProbeLimit     = 25
 	nvdStateSchema    = 2
 	nvdOverlaySchema  = 1
@@ -43,7 +48,8 @@ type NVDUpdateOptions struct {
 	Out io.Writer
 }
 type NVDUpdateSummary struct {
-	Incremental, UpToDate                     bool
+	Incremental, UpToDate, GapUpdate          bool
+	CVEsApplied                               int
 	YearsUpdated, YearsUnchanged, YearsFailed []string
 	EstimatedBytes, BytesDownloaded           int64
 	CachePath                                 string
@@ -129,8 +135,25 @@ func (c *Client) UpdateNVD(ctx context.Context, o NVDUpdateOptions) (NVDUpdateSu
 	state, _ := c.loadNVDState()
 	years := c.presentNVDYears()
 	if gen && state != nil && state.LastUpdate != "" && c.nvdBaseIntact(years) {
-		if last, e := time.Parse(time.RFC3339, state.LastUpdate); e == nil && o.Now.Sub(last) <= nvdModifiedWindow {
-			return c.incrementalNVD(ctx, o.Out, o.Now, base, state, years)
+		if last, e := time.Parse(time.RFC3339, state.LastUpdate); e == nil {
+			age := o.Now.Sub(last)
+			if age <= nvdModifiedWindow {
+				return c.incrementalNVD(ctx, o.Out, o.Now, base, state, years)
+			}
+			if age <= nvdGapMaxAge {
+				fmt.Fprintf(o.Out, "NVD database is %d days old (older than the 8-day modified feed). Applying CVE changes since then through the NVD API instead of re-downloading the yearly feeds.\n", int(age.Hours()/24))
+				delta, count, bytes, err := c.fetchNVDGap(ctx, o.Out, last, o.Now)
+				if err == nil {
+					sum := NVDUpdateSummary{Incremental: true, GapUpdate: true, CVEsApplied: count, BytesDownloaded: bytes, CachePath: c.nvdCachePath(), YearsUnchanged: append([]string{}, years...)}
+					return c.publishNVDDelta(ctx, o.Out, o.Now, base, state, years, delta, state.ModifiedHash, state.RecentHash, sum)
+				}
+				fmt.Fprintf(o.Out, "NVD API gap update unavailable (%v); downloading changed yearly feeds instead.\n", err)
+			}
+		}
+	}
+	if state != nil {
+		if last, err := time.Parse(time.RFC3339, state.LastUpdate); err == nil && o.Now.Sub(last) > nvdModifiedWindow {
+			fmt.Fprintf(o.Out, "NVD database is %d days old; re-checking all yearly feeds.\n", int(o.Now.Sub(last).Hours()/24))
 		}
 	}
 	return c.fullNVD(ctx, o.Out, o.Now, base, state, years)
@@ -214,12 +237,20 @@ func (c *Client) incrementalNVD(ctx context.Context, out io.Writer, now time.Tim
 			s.BytesDownloaded += rd.meta.gzSize
 		}
 	}
+	rh := ""
+	if rok {
+		rh = rd.meta.hash
+	}
+	return c.publishNVDDelta(ctx, out, now, base, prev, years, &overlayDelta{u, r}, md.meta.hash, rh, s)
+}
+
+func (c *Client) publishNVDDelta(ctx context.Context, out io.Writer, now time.Time, base string, prev *NVDUpdateState, years []string, delta *overlayDelta, mh, rh string, s NVDUpdateSummary) (NVDUpdateSummary, error) {
 	set := map[string]bool{}
 	for _, y := range years {
 		set[y] = true
 	}
 	desc := map[string]nvdDescriptor{}
-	for y := range nvdRecordYears(u, r) {
+	for y := range nvdRecordYears(delta.ups, delta.rej) {
 		if !set[y] && c.yearInUpdateRange(y, now) {
 			d, x := fetchNVDDescriptor(c, ctx, "nvdcve-2.0-"+y)
 			if !x {
@@ -238,11 +269,7 @@ func (c *Client) incrementalNVD(ctx context.Context, out io.Writer, now time.Tim
 		all = append(all, y)
 	}
 	sort.Strings(all)
-	rh := ""
-	if rok {
-		rh = rd.meta.hash
-	}
-	return c.publishNVD(ctx, out, now, base, prev, all, desc, &overlayDelta{u, r}, md.meta.hash, rh, s)
+	return c.publishNVD(ctx, out, now, base, prev, all, desc, delta, mh, rh, s)
 }
 
 func (c *Client) publishNVD(ctx context.Context, out io.Writer, now time.Time, base string, prev *NVDUpdateState, years []string, desc map[string]nvdDescriptor, delta *overlayDelta, mh, rh string, s NVDUpdateSummary) (NVDUpdateSummary, error) {
@@ -542,6 +569,124 @@ func (c *Client) gcNVD(legacy bool) {
 			_ = os.Remove(filepath.Join(r, n))
 		}
 	}
+}
+
+// fetchNVDGap collects and validates every page before publishing anything.
+func (c *Client) fetchNVDGap(ctx context.Context, out io.Writer, last, now time.Time) (*overlayDelta, int, int64, error) {
+	type page struct {
+		Total           *int              `json:"totalResults"`
+		Start           *int              `json:"startIndex"`
+		Results         *int              `json:"resultsPerPage"`
+		Vulnerabilities []json.RawMessage `json:"vulnerabilities"`
+	}
+	type record struct {
+		modified time.Time
+		severity NVDSeverity
+		rejected bool
+	}
+	records := map[string]record{}
+	total, requests, index := -1, 0, 0
+	var downloaded int64
+	sleep := c.NVDGapSleep
+	if sleep == nil {
+		sleep = func(ctx context.Context, d time.Duration) error {
+			t := time.NewTimer(d)
+			defer t.Stop()
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-t.C:
+				return nil
+			}
+		}
+	}
+	for {
+		u, err := url.Parse(c.NVDBaseURL)
+		if err != nil {
+			return nil, 0, 0, err
+		}
+		q := u.Query()
+		q.Set("lastModStartDate", last.Add(-time.Hour).UTC().Format("2006-01-02T15:04:05.000Z"))
+		q.Set("lastModEndDate", now.UTC().Format("2006-01-02T15:04:05.000Z"))
+		q.Set("resultsPerPage", strconv.Itoa(nvdGapPageSize))
+		q.Set("startIndex", strconv.Itoa(index))
+		u.RawQuery = q.Encode()
+		var body []byte
+		for attempt := 0; ; attempt++ {
+			if requests > 0 {
+				if err := sleep(ctx, nvdGapSpacing); err != nil {
+					return nil, 0, 0, err
+				}
+			}
+			var status int
+			body, status, err = c.cache.GetOnce(ctx, "nvd", u.String(), c.NVDUpdateTimeout)
+			requests++
+			if (status == 429 || status == 503) && attempt == 0 {
+				continue
+			}
+			if err != nil || status != 200 {
+				if status != 0 {
+					return nil, 0, 0, fmt.Errorf("HTTP %d", status)
+				}
+				return nil, 0, 0, fmt.Errorf("request failed: %w", err)
+			}
+			break
+		}
+		downloaded += int64(len(body))
+		var p page
+		if err := json.Unmarshal(body, &p); err != nil {
+			return nil, 0, 0, fmt.Errorf("invalid API response")
+		}
+		if p.Total == nil || p.Start == nil || p.Results == nil || p.Vulnerabilities == nil || *p.Total < 0 || *p.Start != index || *p.Results < 0 {
+			return nil, 0, 0, fmt.Errorf("invalid API pagination")
+		}
+		if total < 0 {
+			total = *p.Total
+			if total > nvdGapMaxCVEs {
+				return nil, 0, 0, fmt.Errorf("%d CVEs exceeds the %d-CVE limit", total, nvdGapMaxCVEs)
+			}
+			pages := (total + nvdGapPageSize - 1) / nvdGapPageSize
+			if pages == 0 {
+				pages = 1
+			}
+			fmt.Fprintf(out, "Applying %d modified CVEs (%d requests, about %ds)...\n", total, pages, (pages-1)*6)
+		}
+		if *p.Total != total || len(p.Vulnerabilities) != min(nvdGapPageSize, total-index) || (*p.Results < len(p.Vulnerabilities) || *p.Results > nvdGapPageSize) {
+			return nil, 0, 0, fmt.Errorf("inconsistent API pagination")
+		}
+		count := 0
+		err = parseNVDRecordsWithTime(bytes.NewReader(body), func(id, status, modified string, severity NVDSeverity, has bool) error {
+			count++
+			tm, err := time.Parse(time.RFC3339Nano, modified)
+			if err != nil {
+				tm, err = time.Parse("2006-01-02T15:04:05.999999999", modified)
+			}
+			if err != nil {
+				return fmt.Errorf("invalid lastModified")
+			}
+			if old, ok := records[id]; !ok || tm.After(old.modified) {
+				records[id] = record{tm, severity, status == "Rejected" || !has}
+			}
+			return nil
+		})
+		if err != nil || count != len(p.Vulnerabilities) {
+			return nil, 0, 0, fmt.Errorf("invalid API records")
+		}
+		index += len(p.Vulnerabilities)
+		if index == total {
+			break
+		}
+	}
+	u := map[string]NVDSeverity{}
+	var r []string
+	for id, v := range records {
+		if v.rejected {
+			r = append(r, id)
+		} else {
+			u[id] = v.severity
+		}
+	}
+	return &overlayDelta{u, r}, total, downloaded, nil
 }
 
 func (c *Client) fetchNVDModified(ctx context.Context, n string, m nvdMeta) (map[string]NVDSeverity, []string, error) {

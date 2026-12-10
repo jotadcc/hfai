@@ -172,9 +172,13 @@ replaces a CVE's selected CVSS, a Rejected id is dropped, and a CVE whose year i
 not yet cached triggers a download of that year. Unchanged yearly feeds are not
 re-downloaded. If the modified/recent descriptors are unchanged and the local
 base is intact, `update` reports the database already up to date and downloads
-essentially nothing. If the last update is older than 8 days (the modified feed
-no longer covers the gap), `update` re-checks every year's `.meta` and
-re-downloads only the years whose SHA-256 changed, plus any newly published year.
+essentially nothing. For an intact database older than 8 days and at most 90
+days old, `update` fills the gap with the NVD CVE API, starting one hour before
+the last update. API requests are spaced at least six seconds apart, with one
+retry for HTTP 429 or 503. If the API reports more than 30,000 CVEs or the gap
+request fails, `update` falls back to checking every year's `.meta` and
+re-downloading changed feeds. Updates older than 90 days use that full check
+as well. New years are downloaded when needed.
 An apply/refresh that fails keeps the previous immutable generation selected and
 is reported. A longer per-request timeout is used for the
 yearly/modified/recent bodies (the current-year feed is large), without changing

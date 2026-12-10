@@ -23,8 +23,8 @@ v0.1.0:
   guarantees (atomic validated replacement, last-known-good fallback,
   compact index). Subsequent updates are incremental: within an 8-day
   window they apply only the small `modified`/`recent` feeds as an overlay
-  (downloading nothing when unchanged), and after that re-download only the
-  yearly feeds whose content changed plus any newly published year. A
+  (downloading nothing when unchanged), then fill gaps up to 90 days through
+  the NVD CVE API, falling back to changed yearly feeds when needed. A
   schema-versioned `update-state.json` records the last update time, the
   years present, and the modified/recent hashes.
 - `hfai clean` deletes the local NVD database (`<cache>/nvd/`) and reports
