@@ -384,6 +384,40 @@ func TestNVDIncrementalAPI(t *testing.T) {
 		t.Fatalf("summary=%+v err=%v output=%s", sum, err, out.String())
 	}
 }
+
+func TestNVDInvalidCoverageFailsClosed(t *testing.T) {
+	s := newNVDServer(t, updateDocs())
+	c := s.client(t)
+	now := time.Date(2002, 6, 1, 0, 0, 0, 0, time.UTC)
+	runUpdate(t, c, now)
+	dir, _ := c.nvdPublishedDir()
+	state, err := c.loadNVDState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.CoveredUntil = "invalid"
+	data, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, nvdStateName)
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if exists, stale := c.NVDLocalBaseStatus(now); !exists || !stale {
+		t.Fatalf("invalid coverage: exists=%v stale=%v", exists, stale)
+	}
+	_, err = c.UpdateNVD(context.Background(), NVDUpdateOptions{Now: now.Add(24 * time.Hour)})
+	if err == nil || !strings.Contains(err.Error(), "covered_until") || !strings.Contains(err.Error(), "hfai update --full") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	current, ok := c.nvdPublishedDir()
+	after, readErr := os.ReadFile(path)
+	if !ok || current != dir || readErr != nil || string(after) != string(data) || s.hit("/api") != 0 {
+		t.Fatalf("generation changed: current=%s read error=%v API requests=%d", current, readErr, s.hit("/api"))
+	}
+}
+
 func TestNVDChunksPublishAndFailure(t *testing.T) {
 	s := newNVDServer(t, updateDocs())
 	c := s.client(t)

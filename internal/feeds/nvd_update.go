@@ -142,13 +142,19 @@ func (c *Client) UpdateNVD(ctx context.Context, o NVDUpdateOptions) (NVDUpdateSu
 		}
 		return c.fullNVD(ctx, o.Out, o.Now, base, state, years)
 	}
-	covered, err := time.Parse(time.RFC3339, state.CoveredUntil)
-	if err != nil {
+	var covered time.Time
+	var err error
+	if state.CoveredUntil == "" {
 		covered, err = time.Parse(time.RFC3339, state.LastUpdate)
 		if err != nil {
 			return NVDUpdateSummary{}, fmt.Errorf("invalid NVD update timestamp: %w", err)
 		}
 		covered = covered.Add(-24 * time.Hour)
+	} else {
+		covered, err = time.Parse(time.RFC3339, state.CoveredUntil)
+		if err != nil {
+			return NVDUpdateSummary{}, fmt.Errorf("invalid NVD covered_until; run hfai update --full: %w", err)
+		}
 	}
 	// A published generation always has an overlay, including an empty one.
 	if !nvdOverlayPresentAt(base) {
