@@ -661,7 +661,12 @@ func (c *Cache) Get(ctx context.Context, source, url string, timeout time.Durati
 // GetOnce performs one uncached request without the cache retry policy. Callers
 // that need source-specific rate limiting can control retries themselves.
 func (c *Cache) GetOnce(ctx context.Context, source, url string, timeout time.Duration) ([]byte, int, error) {
-	_, body, status, err := c.attempt(ctx, Request{Source: source, URL: url, Timeout: timeout}, nil)
+	return c.GetOnceWithHeaders(ctx, source, url, timeout, nil)
+}
+
+// GetOnceWithHeaders is GetOnce with additional request headers.
+func (c *Cache) GetOnceWithHeaders(ctx context.Context, source, url string, timeout time.Duration, header map[string]string) ([]byte, int, error) {
+	_, body, status, err := c.attempt(ctx, Request{Source: source, URL: url, Timeout: timeout, Header: header}, nil)
 	return body, status, err
 }
 

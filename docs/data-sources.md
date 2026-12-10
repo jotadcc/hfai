@@ -137,7 +137,7 @@ reads only the local NVD database it finds on disk (see cache layout below) and
 makes **no** NVD network request — no yearly `.meta`, no `.json.gz`, no
 modified/recent, no per-CVE API. A scan with no local base leaves NVD-only
 findings at the uncertainty floor and reports the gap (and, when interactive,
-offers to run `update`). No API key is needed for any NVD access.
+offers to run `update`). An optional `NVD_API_KEY`, if set, is used for gap requests and speeds them up.
 
 **Year range.** NVD yearly CVE 2.0 feeds begin at **2002**. A cold `hfai update`
 downloads every published yearly feed from 2002 through the current calendar year

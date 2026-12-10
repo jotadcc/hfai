@@ -467,8 +467,13 @@ func TestNVDGapUpdate(t *testing.T) {
 	now := time.Date(2002, 6, 1, 0, 0, 0, 0, time.UTC)
 	runUpdate(t, c, now)
 	before, _ := c.loadNVDState()
+	s.set("nvdcve-2.0-modified", yearDoc("2002", "CVE-2002-0001", 6))
+	s.set("nvdcve-2.0-recent", yearDoc("2002", "CVE-2002-0001", 7))
 	s.set("nvdcve-2.0-2003", yearDoc("2003", "CVE-2003-0001", 6))
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("apiKey") != "test-key" {
+			t.Error("missing API key header")
+		}
 		if r.URL.Query().Get("startIndex") != "0" || r.URL.Query().Get("lastModStartDate") != "2002-05-31T23:00:00.000Z" {
 			t.Error("unexpected API query", r.URL.RawQuery)
 		}
@@ -476,6 +481,7 @@ func TestNVDGapUpdate(t *testing.T) {
 	}))
 	defer api.Close()
 	c.NVDBaseURL = api.URL
+	c.NVDAPIKey = "test-key"
 	sum := runUpdate(t, c, now.Add(9*24*time.Hour))
 	if !sum.GapUpdate || sum.CVEsApplied != 3 || s.hit("/nvdcve-2.0-2002.json.gz") != 1 || s.hit("/nvdcve-2.0-2003.json.gz") != 1 {
 		t.Fatalf("unexpected update: %+v", sum)
@@ -491,8 +497,13 @@ func TestNVDGapUpdate(t *testing.T) {
 		t.Fatal("newest record missing")
 	}
 	after, _ := c.loadNVDState()
-	if before.ModifiedHash != after.ModifiedHash || before.RecentHash != after.RecentHash {
-		t.Fatal("feed hashes changed")
+	if before.ModifiedHash == after.ModifiedHash || before.RecentHash == after.RecentHash {
+		t.Fatal("feed hashes not updated")
+	}
+	modifiedHits, recentHits := s.hit("/nvdcve-2.0-modified.json.gz"), s.hit("/nvdcve-2.0-recent.json.gz")
+	next := runUpdate(t, c, now.Add(10*24*time.Hour))
+	if !next.UpToDate || s.hit("/nvdcve-2.0-modified.json.gz") != modifiedHits || s.hit("/nvdcve-2.0-recent.json.gz") != recentHits {
+		t.Fatalf("expected no-op after gap: %+v", next)
 	}
 }
 
@@ -617,5 +628,39 @@ func TestNVDGapWithoutSockets(t *testing.T) {
 	delta, count, _, err := c.fetchNVDGap(context.Background(), io.Discard, now.Add(-9*24*time.Hour), now)
 	if err != nil || count != 2 || calls != 1 || len(delta.rej) != 1 || len(delta.ups) != 0 {
 		t.Fatalf("delta=%+v count=%d calls=%d err=%v", delta, count, calls, err)
+	}
+}
+
+func TestNVDGapMissingYearFallsBack(t *testing.T) {
+	s := newNVDServer(t, updateDocs())
+	c := s.client(t)
+	now := time.Date(2002, 6, 1, 0, 0, 0, 0, time.UTC)
+	runUpdate(t, c, now)
+	dir, _ := c.nvdPublishedDir()
+	if err := os.Remove(filepath.Join(dir, "nvdcve-2.0-2002.json.gz")); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls++ }))
+	defer api.Close()
+	c.NVDBaseURL = api.URL
+	sum := runUpdate(t, c, now.Add(10*24*time.Hour))
+	if sum.GapUpdate || calls != 0 || !c.hasNVDYearBlob("2002") || s.hit("/nvdcve-2.0-2002.json.gz") != 2 {
+		t.Fatalf("missing year not restored: %+v, API calls %d", sum, calls)
+	}
+}
+
+func TestNVDGapCanceled(t *testing.T) {
+	s := newNVDServer(t, updateDocs())
+	c := s.client(t)
+	now := time.Date(2002, 6, 1, 0, 0, 0, 0, time.UTC)
+	runUpdate(t, c, now)
+	old, _ := c.nvdPublishedDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := c.UpdateNVD(ctx, NVDUpdateOptions{Now: now.Add(10 * 24 * time.Hour)})
+	current, _ := c.nvdPublishedDir()
+	if err != context.Canceled || current != old || s.hit("/nvdcve-2.0-2002.json.gz") != 1 {
+		t.Fatalf("canceled update: error %v, current %s", err, current)
 	}
 }
