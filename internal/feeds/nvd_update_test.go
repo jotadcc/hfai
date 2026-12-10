@@ -583,6 +583,25 @@ func TestNVDGapPaginationAndFallback(t *testing.T) {
 	}
 }
 
+func TestNVDGapRequestTimeoutFallsBack(t *testing.T) {
+	s := newNVDServer(t, updateDocs())
+	c := s.client(t)
+	now := time.Date(2002, 6, 1, 0, 0, 0, 0, time.UTC)
+	runUpdate(t, c, now)
+	s.set("nvdcve-2.0-2002", yearDoc("2002", "CVE-2002-0001", 6))
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer api.Close()
+	c.NVDBaseURL = api.URL
+	c.NVDUpdateTimeout = 50 * time.Millisecond
+	ctx := context.Background()
+	sum, err := c.UpdateNVD(ctx, NVDUpdateOptions{Now: now.Add(9 * 24 * time.Hour)})
+	if err != nil || ctx.Err() != nil || sum.GapUpdate || s.hit("/nvdcve-2.0-2002.json.gz") != 2 {
+		t.Fatalf("timeout fallback: summary %+v, error %v, parent error %v, yearly downloads %d", sum, err, ctx.Err(), s.hit("/nvdcve-2.0-2002.json.gz"))
+	}
+}
+
 func TestNVDGapAgeBoundaries(t *testing.T) {
 	for _, tc := range []struct {
 		age time.Duration

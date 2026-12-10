@@ -175,9 +175,10 @@ base is intact, `update` reports the database already up to date and downloads
 essentially nothing. For an intact database older than 8 days and at most 90
 days old, `update` fills the gap with the NVD CVE API, starting one hour before
 the last update. API requests are spaced at least six seconds apart, with one
-retry for HTTP 429 or 503. If the API reports more than 30,000 CVEs or the gap
-request fails, `update` falls back to checking every year's `.meta` and
-re-downloading changed feeds. Updates older than 90 days use that full check
+retry for HTTP 429 or 503. If the API reports more than 30,000 CVEs, `update`
+falls back to checking every year's `.meta` and re-downloading changed feeds.
+A gap request that times out or fails also falls back to the yearly-feed check.
+Updates older than 90 days use that full check
 as well. New years are downloaded when needed.
 An apply/refresh that fails keeps the previous immutable generation selected and
 is reported. A longer per-request timeout is used for the

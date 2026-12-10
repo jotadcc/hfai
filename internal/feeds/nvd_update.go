@@ -155,9 +155,6 @@ func (c *Client) UpdateNVD(ctx context.Context, o NVDUpdateOptions) (NVDUpdateSu
 				if ctx.Err() != nil {
 					return NVDUpdateSummary{}, ctx.Err()
 				}
-				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-					return NVDUpdateSummary{}, err
-				}
 				if err == nil {
 					sum := NVDUpdateSummary{Incremental: true, GapUpdate: true, CVEsApplied: count, BytesDownloaded: bytes, CachePath: c.nvdCachePath(), YearsUnchanged: append([]string{}, years...)}
 					return c.publishNVDDelta(ctx, o.Out, o.Now, base, state, years, delta, modifiedHash, recentHash, sum)
