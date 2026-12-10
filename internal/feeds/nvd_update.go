@@ -32,14 +32,15 @@ const (
 )
 
 type NVDUpdateState struct {
-	SchemaVersion  int               `json:"schema_version"`
-	LastUpdate     string            `json:"last_update"`
-	Years          []string          `json:"years"`
-	YearHashes     map[string]string `json:"year_hashes"`
-	ModifiedHash   string            `json:"modified_hash,omitempty"`
-	RecentHash     string            `json:"recent_hash,omitempty"`
-	CoveredUntil   string            `json:"covered_until,omitempty"`
-	YearFileSHA256 map[string]string `json:"year_file_sha256,omitempty"`
+	SchemaVersion       int               `json:"schema_version"`
+	LastUpdate          string            `json:"last_update"`
+	Years               []string          `json:"years"`
+	YearHashes          map[string]string `json:"year_hashes"`
+	ModifiedHash        string            `json:"modified_hash,omitempty"`
+	RecentHash          string            `json:"recent_hash,omitempty"`
+	CoveredUntil        string            `json:"covered_until,omitempty"`
+	YearFileSHA256      map[string]string `json:"year_file_sha256,omitempty"`
+	coveredUntilPresent bool
 }
 
 type NVDUpdateOptions struct {
@@ -87,16 +88,29 @@ func loadNVDStateAt(d string, generation bool) (*NVDUpdateState, error) {
 	if !generation {
 		n = "update-state.json"
 	}
-	f, e := os.Open(filepath.Join(d, n))
+	data, e := os.ReadFile(filepath.Join(d, n))
 	if e != nil {
 		return nil, e
 	}
-	defer f.Close()
-	var s NVDUpdateState
-	if e = json.NewDecoder(f).Decode(&s); e != nil {
+	var raw struct {
+		*NVDUpdateState
+		CoveredUntil json.RawMessage `json:"covered_until"`
+	}
+	s := &NVDUpdateState{}
+	raw.NVDUpdateState = s
+	if e = json.Unmarshal(data, &raw); e != nil {
 		return nil, e
 	}
-	return &s, nil
+	if raw.CoveredUntil != nil {
+		s.coveredUntilPresent = true
+		if string(raw.CoveredUntil) == "null" || json.Unmarshal(raw.CoveredUntil, &s.CoveredUntil) != nil || s.CoveredUntil == "" {
+			return nil, fmt.Errorf("invalid NVD covered_until")
+		}
+		if _, e = time.Parse(time.RFC3339, s.CoveredUntil); e != nil {
+			return nil, fmt.Errorf("invalid NVD covered_until: %w", e)
+		}
+	}
+	return s, nil
 }
 func fetchNVDDescriptor(c *Client, ctx context.Context, name string) (nvdDescriptor, bool) {
 	b, status, e := c.cache.Get(ctx, "nvd", trimSlash(c.NVDFeedURL)+"/"+name+".meta", 0)
@@ -133,9 +147,21 @@ func (c *Client) UpdateNVD(ctx context.Context, o NVDUpdateOptions) (NVDUpdateSu
 	}
 	c.gcNVD(false)
 	base, gen := c.nvdPublishedDir()
-	state, _ := c.loadNVDState()
+	var state *NVDUpdateState
+	var stateErr error
+	if !o.Full {
+		state, stateErr = loadNVDStateAt(base, gen)
+	}
 	years := c.presentNVDYears()
-	if o.Full || !gen || state == nil || state.LastUpdate == "" || len(state.Years) == 0 {
+	if gen && !o.Full {
+		if stateErr != nil {
+			return NVDUpdateSummary{}, fmt.Errorf("NVD manifest unreadable; run hfai update --full: %w", stateErr)
+		}
+		if state.LastUpdate == "" || len(state.Years) == 0 {
+			return NVDUpdateSummary{}, fmt.Errorf("NVD manifest incomplete; run hfai update --full")
+		}
+	}
+	if o.Full || !gen {
 		if o.Full {
 			state = nil
 			base = ""
@@ -144,7 +170,7 @@ func (c *Client) UpdateNVD(ctx context.Context, o NVDUpdateOptions) (NVDUpdateSu
 	}
 	var covered time.Time
 	var err error
-	if state.CoveredUntil == "" {
+	if !state.coveredUntilPresent {
 		covered, err = time.Parse(time.RFC3339, state.LastUpdate)
 		if err != nil {
 			return NVDUpdateSummary{}, fmt.Errorf("invalid NVD update timestamp: %w", err)

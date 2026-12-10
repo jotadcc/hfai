@@ -386,35 +386,50 @@ func TestNVDIncrementalAPI(t *testing.T) {
 }
 
 func TestNVDInvalidCoverageFailsClosed(t *testing.T) {
-	s := newNVDServer(t, updateDocs())
-	c := s.client(t)
-	now := time.Date(2002, 6, 1, 0, 0, 0, 0, time.UTC)
-	runUpdate(t, c, now)
-	dir, _ := c.nvdPublishedDir()
-	state, err := c.loadNVDState()
-	if err != nil {
-		t.Fatal(err)
-	}
-	state.CoveredUntil = "invalid"
-	data, err := json.Marshal(state)
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, nvdStateName)
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if exists, stale := c.NVDLocalBaseStatus(now); !exists || !stale {
-		t.Fatalf("invalid coverage: exists=%v stale=%v", exists, stale)
-	}
-	_, err = c.UpdateNVD(context.Background(), NVDUpdateOptions{Now: now.Add(24 * time.Hour)})
-	if err == nil || !strings.Contains(err.Error(), "covered_until") || !strings.Contains(err.Error(), "hfai update --full") {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	current, ok := c.nvdPublishedDir()
-	after, readErr := os.ReadFile(path)
-	if !ok || current != dir || readErr != nil || string(after) != string(data) || s.hit("/api") != 0 {
-		t.Fatalf("generation changed: current=%s read error=%v API requests=%d", current, readErr, s.hit("/api"))
+	for _, tc := range []struct{ name, value string }{
+		{"invalid string", `"invalid"`}, {"empty string", `""`},
+		{"null", `null`}, {"number", `123`}, {"corrupt JSON", ``},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newNVDServer(t, updateDocs())
+			c := s.client(t)
+			now := time.Date(2002, 6, 1, 0, 0, 0, 0, time.UTC)
+			runUpdate(t, c, now)
+			dir, _ := c.nvdPublishedDir()
+			path := filepath.Join(dir, nvdStateName)
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(data, &fields); err != nil {
+				t.Fatal(err)
+			}
+			if tc.name == "corrupt JSON" {
+				data = []byte(`{"covered_until":`)
+			} else {
+				fields["covered_until"] = json.RawMessage(tc.value)
+				data, err = json.Marshal(fields)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(path, data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if exists, stale := c.NVDLocalBaseStatus(now); !exists || !stale {
+				t.Fatalf("invalid manifest: exists=%v stale=%v", exists, stale)
+			}
+			_, err = c.UpdateNVD(context.Background(), NVDUpdateOptions{Now: now.Add(24 * time.Hour)})
+			if err == nil || !strings.Contains(err.Error(), "hfai update --full") {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			current, ok := c.nvdPublishedDir()
+			after, readErr := os.ReadFile(path)
+			if !ok || current != dir || readErr != nil || string(after) != string(data) || s.hit("/api") != 0 || s.hit("/nvdcve-2.0-2002.json.gz") != 1 {
+				t.Fatalf("generation changed or downloads occurred: current=%s read error=%v", current, readErr)
+			}
+		})
 	}
 }
 

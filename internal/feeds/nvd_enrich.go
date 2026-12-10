@@ -146,7 +146,7 @@ func (c *Client) NVDLocalBaseStatus(now time.Time) (exists, stale bool) {
 		return true, true
 	}
 	timestamp := state.CoveredUntil
-	if timestamp == "" {
+	if !state.coveredUntilPresent {
 		timestamp = state.LastUpdate
 	}
 	last, perr := time.Parse(time.RFC3339, timestamp)
