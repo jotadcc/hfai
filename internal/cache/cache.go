@@ -871,11 +871,37 @@ func (c *Cache) attempt(ctx context.Context, r Request, existing *meta) (*http.R
 	if resp.StatusCode != http.StatusOK {
 		return resp, nil, resp.StatusCode, nil
 	}
-	body, err := io.ReadAll(resp.Body)
+	reader := io.Reader(resp.Body)
+	if hook, ok := ctx.Value(progressKey{}).(func(int64, int64)); ok {
+		hook(0, resp.ContentLength)
+		reader = &progressReader{reader: reader, total: resp.ContentLength, hook: hook}
+	}
+	body, err := io.ReadAll(reader)
 	if err != nil {
 		return nil, nil, 0, fmt.Errorf("cache: read body for %q: %w", r.Source, err)
 	}
 	return resp, body, resp.StatusCode, nil
+}
+
+type progressKey struct{}
+type progressReader struct {
+	reader      io.Reader
+	done, total int64
+	hook        func(int64, int64)
+}
+
+func (r *progressReader) Read(p []byte) (int, error) {
+	n, err := r.reader.Read(p)
+	if n > 0 {
+		r.done += int64(n)
+		r.hook(r.done, r.total)
+	}
+	return n, err
+}
+
+// WithProgress reports bytes read for each successful HTTP response, resetting on retries.
+func WithProgress(ctx context.Context, hook func(int64, int64)) context.Context {
+	return context.WithValue(ctx, progressKey{}, hook)
 }
 
 func (c *Cache) store(r Request, data []byte, m *meta) error {
