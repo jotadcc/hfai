@@ -1,0 +1,164 @@
+// Package progress renders compact terminal progress lines.
+package progress
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Live reports whether terminal animation is appropriate.
+func Live(isTerminal func() bool) bool { return os.Getenv("TERM") != "dumb" && isTerminal() }
+
+// Bar displays a byte or step count. A non-live bar emits only its final line.
+type Bar struct {
+	out             io.Writer
+	live            bool
+	width, previous int
+	now             func() time.Time
+	start, last     time.Time
+	label           string
+	done, total     int64
+	unit            string
+	active          bool
+	etaOverride     *time.Duration
+}
+
+func New(out io.Writer, live bool) *Bar {
+	width, err := strconv.Atoi(os.Getenv("COLUMNS"))
+	if err != nil || width <= 0 {
+		width = 80
+	}
+	if width < 40 {
+		width = 40
+	}
+	return &Bar{out: out, live: live, width: width, now: time.Now}
+}
+
+func (b *Bar) Start(label, unit string, total int64) {
+	b.Clear()
+	b.label, b.unit, b.total, b.done = label, unit, total, 0
+	b.start = b.now()
+	b.etaOverride = nil
+	b.last = time.Time{}
+	b.active = true
+	b.draw(true)
+}
+func (b *Bar) Update(done, total int64) {
+	if !b.active {
+		return
+	}
+	if done < b.done {
+		done = b.done
+	}
+	b.done, b.total = done, total
+	b.draw(false)
+}
+func (b *Bar) SetETA(d time.Duration) {
+	if d < 0 {
+		d = 0
+	}
+	b.etaOverride = &d
+}
+func (b *Bar) Clear() {
+	if b.live && b.previous > 0 {
+		fmt.Fprintf(b.out, "\r%s\r", strings.Repeat(" ", b.previous))
+		b.previous = 0
+	}
+	b.last = time.Time{}
+}
+func (b *Bar) Finish() {
+	if !b.active {
+		return
+	}
+	if b.live {
+		b.draw(true)
+		b.Clear()
+	} else {
+		fmt.Fprintln(b.out, b.line())
+	}
+	b.active = false
+}
+func (b *Bar) Abort() { b.Clear(); b.active = false }
+func (b *Bar) draw(force bool) {
+	if !b.live {
+		return
+	}
+	now := b.now()
+	if !force && !b.last.IsZero() && now.Sub(b.last) < 100*time.Millisecond {
+		return
+	}
+	line := b.line()
+	padding := b.previous - len(line)
+	if padding < 0 {
+		padding = 0
+	}
+	fmt.Fprintf(b.out, "\r%s%s", line, strings.Repeat(" ", padding))
+	b.previous = len(line)
+	b.last = now
+}
+func (b *Bar) line() string {
+	suffix := ""
+	eta := "ETA --:--"
+	if b.total > 0 {
+		pct := b.done * 100 / b.total
+		if pct > 100 {
+			pct = 100
+		}
+		if pct < 0 {
+			pct = 0
+		}
+		suffix = fmt.Sprintf(" %d%%", pct)
+		filled := int(pct / 10)
+		suffix = " [" + strings.Repeat("#", filled) + strings.Repeat(".", 10-filled) + "]" + suffix
+		elapsed := b.now().Sub(b.start)
+		if b.etaOverride != nil || (b.done > 0 && elapsed >= time.Second && b.done <= b.total) {
+			seconds := 0.0
+			if b.etaOverride != nil {
+				seconds = b.etaOverride.Seconds()
+			} else {
+				seconds = elapsed.Seconds() * float64(b.total-b.done) / float64(b.done)
+			}
+			if seconds >= 0 && seconds < 86400*30 {
+				n := int64(seconds)
+				if n >= 3600 {
+					eta = fmt.Sprintf("ETA %d:%02d:%02d", n/3600, n/60%60, n%60)
+				} else {
+					eta = fmt.Sprintf("ETA %d:%02d", n/60, n%60)
+				}
+			}
+		}
+	}
+	if b.unit == "bytes" {
+		suffix += " " + size(b.done)
+		if b.total > 0 {
+			suffix += "/" + size(b.total)
+		}
+	} else {
+		suffix += fmt.Sprintf(" %d/%d", b.done, b.total)
+	}
+	if b.total > 0 {
+		suffix += " " + eta
+	}
+	label := b.label
+	max := b.width - len(suffix) - 1
+	if max < 0 {
+		max = 0
+	}
+	if len(label) > max {
+		label = label[:max]
+	}
+	return label + suffix
+}
+func size(n int64) string {
+	if n < 1024 {
+		return fmt.Sprintf("%d B", n)
+	}
+	if n < 1024*1024 {
+		return fmt.Sprintf("%.1f KiB", float64(n)/1024)
+	}
+	return fmt.Sprintf("%.1f MiB", float64(n)/(1024*1024))
+}

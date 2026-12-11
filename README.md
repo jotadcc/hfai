@@ -253,13 +253,15 @@ to fetch the database first.
 | `hfai scan --no-color` | Disables terminal colors and icons. A non-empty `NO_COLOR` also disables them. |
 | `hfai scan --recent 7d` | Narrows the *displayed* findings in the terminal summary to those disclosed in the last 7 days — the score itself is unchanged |
 | `hfai scan --tracker-cross-check` | Opt in to the Ubuntu CVE Tracker cross-check (see [below](#the---tracker-cross-check-flag)); off unless passed |
-| `hfai update` | Downloads or refreshes the local NVD JSON 2.0 yearly feeds. The only command that contacts `nvd.nist.gov`. See [Limitations](#limitations) for what it downloads and the incremental behaviour |
+| `hfai update` | Downloads or refreshes the local NVD JSON 2.0 yearly feeds, showing progress on terminals. The only command that contacts `nvd.nist.gov`. See [Limitations](#limitations) for what it downloads and the incremental behaviour |
 | `hfai clean` | Deletes the local NVD database (`<cache>/nvd/`), reporting the space freed, after a confirmation prompt (skip with `--yes`) |
 | `hfai clean --all` | Deletes the entire HFAI feed cache (OSV, OVAL, KEV, NVD, …), not only NVD |
 | `hfai share` | Reuses the last scan (or runs a new one) and writes a shareable PNG card |
 | `hfai share --rescan` | Forces a fresh scan instead of reusing the saved one |
 | `hfai share -o PATH` | Writes the card to `PATH` instead of `./hfai-card.png` |
 | `hfai --version` / `--help` | Version and help, and exit immediately |
+
+A progress bar with estimated time remaining is shown on terminals; piped or non-interactive runs print plain lines.
 
 The subcommand, if given, must be the first argument; flags follow it
 (e.g. `hfai scan --recent 7d`, not `hfai --recent 7d scan`).
