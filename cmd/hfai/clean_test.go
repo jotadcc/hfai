@@ -97,8 +97,14 @@ func TestCleanAllRemovesWholeCache(t *testing.T) {
 	if code := cleanCommand(&out, &stderr, true, true); code != 0 {
 		t.Fatalf("code %d, stderr %q", code, stderr.String())
 	}
-	if _, err := os.Stat(root); !os.IsNotExist(err) {
-		t.Fatalf("cache root not removed: %v", err)
+	for _, name := range []string{feeds.NVDLockName, feeds.NVDUpdateLockName} {
+		if _, err := os.Stat(filepath.Join(root, name)); err != nil {
+			t.Fatalf("lock %s missing: %v", name, err)
+		}
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("remaining entries: %v, %v", entries, err)
 	}
 }
 
@@ -294,7 +300,36 @@ func TestCleanAllTakesLockThenRemovesRoot(t *testing.T) {
 	if code := cleanCommand(&out, &stderr, true, true); code != 0 {
 		t.Fatalf("code %d, stderr %q out %q", code, stderr.String(), out.String())
 	}
-	if _, err := os.Stat(root); !os.IsNotExist(err) {
-		t.Fatalf("cache root not removed: %v", err)
+	for _, name := range []string{feeds.NVDLockName, feeds.NVDUpdateLockName} {
+		if _, err := os.Stat(filepath.Join(root, name)); err != nil {
+			t.Fatalf("lock %s missing: %v", name, err)
+		}
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("remaining entries: %v, %v", entries, err)
+	}
+}
+
+func TestCleanAndUpdateRefuseUpdateLock(t *testing.T) {
+	root := seedCache(t)
+	useCleanRoot(t, root)
+	lock, err := feeds.AcquireNVDUpdateLock(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	for _, all := range []bool{false, true} {
+		var out, stderr bytes.Buffer
+		if code := cleanCommand(&out, &stderr, all, true); code == 0 || !strings.Contains(stderr.String(), "already running") {
+			t.Fatalf("clean code %d: %s", code, stderr.String())
+		}
+	}
+	var out, stderr bytes.Buffer
+	if code := updateCommand(&out, &stderr, false); code != 1 || !strings.Contains(stderr.String(), "Another hfai update is already running") {
+		t.Fatalf("update code %d: %s", code, stderr.String())
+	}
+	if _, err := os.Stat(filepath.Join(root, "nvd")); err != nil {
+		t.Fatal(err)
 	}
 }

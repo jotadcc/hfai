@@ -11,6 +11,7 @@ import (
 
 	"github.com/jotadcc/hfai/internal/correlate"
 	"github.com/jotadcc/hfai/internal/dpkg"
+	"github.com/jotadcc/hfai/internal/feeds"
 	"github.com/jotadcc/hfai/internal/inventory"
 )
 
@@ -328,5 +329,26 @@ func TestDefaultNVDDataQualityWarning(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "Warning: Some data is incomplete or out of date") || !strings.Contains(errout.String(), "No local NVD") {
 		t.Fatalf("output: %s; stderr: %s", &out, &errout)
+	}
+}
+
+func TestScanUpdateContinuesWhenUpdateLocked(t *testing.T) {
+	newScanNVDHarness(t)
+	root := t.TempDir()
+	lock, err := feeds.AcquireNVDUpdateLock(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	updateNVD = func(context.Context, io.Writer) error {
+		_, err := feeds.AcquireNVDUpdateLock(root)
+		return err
+	}
+	var out, stderr bytes.Buffer
+	if code := run([]string{"scan", "--update"}, &out, &stderr); code != 0 {
+		t.Fatalf("code %d: %s", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "Another hfai update is already running") || !strings.Contains(stderr.String(), "Continuing without NVD") || strings.Contains(stderr.String(), "hfai update failed") {
+		t.Fatalf("notice: %s", stderr.String())
 	}
 }

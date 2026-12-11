@@ -52,6 +52,8 @@ func (c *Client) EnrichNVD(ctx context.Context, res *correlate.Result) {
 	if len(years) == 0 {
 		return
 	}
+	// Scans pin immutable generations; publication atomically swaps the pointer,
+	// so scans do not need the update lock.
 	if lk, err := c.lockNVDShared(); err == nil {
 		defer func() { _ = UnlockNVD(lk); _ = lk.Close() }()
 	} else {
