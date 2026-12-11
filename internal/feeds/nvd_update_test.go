@@ -763,6 +763,66 @@ func TestNVDLegacyStateAllowsAbsentYearHash(t *testing.T) {
 	}
 }
 
+// The feed data and CVE records in this test are synthetic.
+func TestNVDGenerationDescriptorFailsClosed(t *testing.T) {
+	for _, problem := range []string{"mismatch", "missing", "invalid"} {
+		t.Run(problem, func(t *testing.T) {
+			s := newNVDServer(t, updateDocs())
+			c := s.client(t)
+			now := time.Date(2002, 6, 1, 0, 0, 0, 0, time.UTC)
+			runUpdate(t, c, now)
+			dir, _ := c.nvdPublishedDir()
+			metaPath := filepath.Join(dir, "nvdcve-2.0-2002.meta")
+			switch problem {
+			case "mismatch":
+				state, err := loadNVDStateAt(dir, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wrongHash := strings.Repeat("0", 64)
+				if strings.EqualFold(state.YearHashes["2002"], wrongHash) {
+					wrongHash = strings.Repeat("1", 64)
+				}
+				state.YearHashes["2002"] = wrongHash
+				data, err := json.Marshal(state)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, nvdStateName), data, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			case "missing":
+				if err := os.Remove(metaPath); err != nil {
+					t.Fatal(err)
+				}
+			case "invalid":
+				if err := os.WriteFile(metaPath, []byte("invalid"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s.mu.Lock()
+			s.hits = map[string]int{}
+			s.queries = nil
+			s.mu.Unlock()
+			_, err := c.UpdateNVD(context.Background(), NVDUpdateOptions{Now: now})
+			if err == nil || !strings.Contains(err.Error(), "hfai update --full") {
+				t.Fatalf("update error: %v", err)
+			}
+			res := correlate.Result{Findings: []correlate.Finding{{CVE: "CVE-2002-0001", Exposure: correlate.Unknown}}}
+			c.EnrichNVD(context.Background(), &res)
+			if res.Findings[0].CVSSBaseScore != nil || len(res.Coverage) != 1 || !strings.Contains(res.Coverage[0].Reason, "hfai update --full") {
+				t.Fatalf("result=%+v", res)
+			}
+			s.mu.Lock()
+			hits, queries := len(s.hits), len(s.queries)
+			s.mu.Unlock()
+			if hits != 0 || queries != 0 {
+				t.Fatalf("network requests: hits=%d queries=%d", hits, queries)
+			}
+		})
+	}
+}
+
 // The feed data and CVE records in these tests are synthetic.
 func TestNVDInvalidManifestScan(t *testing.T) {
 	for _, missingOverlay := range []bool{false, true} {

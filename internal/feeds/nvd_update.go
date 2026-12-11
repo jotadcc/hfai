@@ -120,6 +120,20 @@ func loadNVDStateAt(d string, generation bool) (*NVDUpdateState, error) {
 		return nil, e
 	}
 	if generation {
+		for _, year := range s.Years {
+			path := filepath.Join(d, "nvdcve-2.0-"+year+".meta")
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return nil, fmt.Errorf("read NVD metadata for %s: %w", year, err)
+			}
+			meta, err := parseNVDMeta(data)
+			if err != nil {
+				return nil, fmt.Errorf("parse NVD metadata for %s: %w", year, err)
+			}
+			if !strings.EqualFold(meta.hash, s.YearHashes[year]) {
+				return nil, fmt.Errorf("NVD metadata hash mismatch for %s", year)
+			}
+		}
 		entries, err := os.ReadDir(d)
 		if err != nil {
 			return nil, err
