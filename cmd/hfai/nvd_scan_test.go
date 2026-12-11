@@ -193,6 +193,47 @@ func TestScanUpdateFlagRunsUpdateWithoutStdin(t *testing.T) {
 	}
 }
 
+func TestScanUpdateProgressModes(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		live bool
+	}{
+		{"default", []string{"scan", "--update"}, true},
+		{"quiet", []string{"scan", "--update", "--quiet"}, false},
+		{"json", []string{"scan", "--update", "--json"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newScanNVDHarness(t)
+			t.Setenv("TERM", "xterm")
+			h.setTTY("")
+			updateNVD = func(ctx context.Context, out io.Writer) error {
+				h.updateCalls++
+				if p := updateProgress(ctx); p != nil {
+					p.Start("NVD feed", "bytes", 10)
+					p.Update(10, 10)
+					p.Finish()
+				}
+				_, _ = io.WriteString(out, "NVD update complete\n")
+				return nil
+			}
+			var out, stderr bytes.Buffer
+			if code := run(tc.args, &out, &stderr); code != 0 || h.updateCalls != 1 {
+				t.Fatalf("code=%d updates=%d stderr=%q", code, h.updateCalls, stderr.String())
+			}
+			if got := strings.Contains(stderr.String(), "NVD feed"); got != tc.live {
+				t.Fatalf("live progress=%v stderr=%q", got, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), "NVD update complete\n") || strings.Contains(stderr.String(), "\x1b") || (!tc.live && strings.Contains(stderr.String(), "\r")) {
+				t.Fatalf("stderr=%q", stderr.String())
+			}
+			if strings.Contains(out.String(), "NVD feed") || strings.Contains(out.String(), "NVD update complete") {
+				t.Fatalf("update output on stdout: %q", out.String())
+			}
+		})
+	}
+}
+
 func TestScanStaleBaseEnrichesWithNotice(t *testing.T) {
 	h := newScanNVDHarness(t)
 	nvdBaseStatus = func() (bool, bool) { return true, true } // present but stale

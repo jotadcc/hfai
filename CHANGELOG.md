@@ -6,6 +6,7 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 - Show update progress and estimated time remaining on terminals.
+- Suppress live update progress during scans with `--quiet` or `--json`.
 
 - Avoid listing the cache root for default clean and treat preserved lock files as an empty cache.
 
