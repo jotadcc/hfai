@@ -1149,6 +1149,42 @@ func TestNVDManifestMissingYearFailsClosed(t *testing.T) {
 	}
 }
 
+// The feed documents and CVE identifiers in this test are synthetic.
+func TestNVDDeltaAddsInterveningYears(t *testing.T) {
+	docs := updateDocs()
+	for year := 2003; year <= 2023; year++ {
+		y := strconv.Itoa(year)
+		docs["nvdcve-2.0-"+y] = yearDoc(y, "CVE-"+y+"-0001", 5)
+	}
+	s := newNVDServer(t, docs)
+	c := s.client(t)
+	now := time.Date(2023, 12, 31, 0, 0, 0, 0, time.UTC)
+	runUpdate(t, c, now)
+	s.set("nvdcve-2.0-2025", yearDoc("2025", "CVE-2025-0001", 5))
+	s.records = []json.RawMessage{apiRecord("CVE-2025-0001", now.Add(time.Hour), 9)}
+	sum, err := c.UpdateNVD(context.Background(), NVDUpdateOptions{Now: now.Add(24 * time.Hour)})
+	if err == nil || !strings.Contains(err.Error(), "yearly metadata unavailable: [2024]") {
+		t.Fatalf("missing descriptor: summary=%+v err=%v", sum, err)
+	}
+	// Earlier API chunks may publish; the failing chunk must not add 2025 without 2024.
+	if st, e := c.loadNVDState(); e != nil || len(st.Years) != 22 || st.Years[21] != "2023" {
+		t.Fatalf("state after failed update: %+v err=%v", st, e)
+	}
+	s.set("nvdcve-2.0-2024", yearDoc("2024", "CVE-2024-0001", 5))
+	runUpdate(t, c, now.Add(24*time.Hour))
+	state, err := c.loadNVDState()
+	if err != nil || len(state.Years) != 24 || state.Years[22] != "2024" || state.Years[23] != "2025" {
+		t.Fatalf("state=%+v err=%v", state, err)
+	}
+	s.records = nil
+	runUpdate(t, c, now.Add(48*time.Hour))
+	res := correlate.Result{Findings: []correlate.Finding{{CVE: "CVE-2024-0001", Exposure: correlate.VulnerableNoFix}, {CVE: "CVE-2025-0001", Exposure: correlate.VulnerableNoFix}}}
+	c.EnrichNVD(context.Background(), &res)
+	if len(res.Coverage) != 0 || res.Findings[0].CVSSBaseScore == nil || *res.Findings[0].CVSSBaseScore != 5 || res.Findings[1].CVSSBaseScore == nil || *res.Findings[1].CVSSBaseScore != 9 {
+		t.Fatalf("scan result: %+v", res)
+	}
+}
+
 func TestNVDMissingYearFileScanAndRepair(t *testing.T) {
 	docs := updateDocs()
 	docs["nvdcve-2.0-2003"] = yearDoc("2003", "CVE-2003-0001", 5)
@@ -1168,6 +1204,13 @@ func TestNVDMissingYearFileScanAndRepair(t *testing.T) {
 	res := scan()
 	if res.Findings[0].CVSSBaseScore != nil || len(res.Coverage) != 1 || !strings.Contains(res.Coverage[0].Reason, "missing or has a damaged feed for 2002 (1 findings)") || !strings.Contains(res.Coverage[0].Reason, "hfai update") || strings.Contains(res.Coverage[0].Reason, dir) {
 		t.Fatalf("result: %+v", res)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "nvdcve-2.0-2002.json.gz"), []byte("damaged"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	res = scan()
+	if len(res.Coverage) != 1 || !strings.Contains(res.Coverage[0].Reason, "(1 findings): ") || !strings.Contains(res.Coverage[0].Reason, "; run 'hfai update'") {
+		t.Fatalf("damaged feed result: %+v", res)
 	}
 	runUpdate(t, c, now.Add(time.Hour))
 	res = scan()
