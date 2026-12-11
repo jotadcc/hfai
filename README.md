@@ -193,6 +193,11 @@ hfai update
 hfai
 ```
 
+Only one update can run at a time; a competing `hfai update` exits 1 with a
+notice. Scans can continue during an update, while `hfai clean` waits for you
+to retry after the update finishes. Locks are released automatically if a
+process exits.
+
 `hfai update` fills the local cache (about 250 MB on the first run). Then
 `hfai` scans the machine. See [Data sources and their limits](#data-sources-and-their-limits)
 for how that cache is kept.

@@ -50,6 +50,13 @@ func cleanCommand(stdout, stderr io.Writer, all, yes bool) int {
 		return 4
 	}
 
+	updateLock, err := feeds.AcquireNVDUpdateLock(root)
+	if err != nil {
+		fmt.Fprintf(stderr, "clean: cannot clean while an update or another clean is running: %v\n", err)
+		return 4
+	}
+	defer updateLock.Close()
+
 	size, present, err := treeSize(target)
 	if err != nil {
 		fmt.Fprintf(stderr, "clean: %v\n", err)
@@ -76,12 +83,9 @@ func cleanCommand(stdout, stderr io.Writer, all, yes bool) int {
 		fmt.Fprintf(stderr, "clean: the NVD database is in use by a scan; nothing was deleted. Retry later.\n")
 		return 4
 	}
-	locked := true
 	defer func() {
-		if locked {
-			_ = feeds.UnlockNVD(f)
-			_ = f.Close()
-		}
+		_ = feeds.UnlockNVD(f)
+		_ = f.Close()
 	}()
 
 	if !yes {
@@ -95,14 +99,7 @@ func cleanCommand(stdout, stderr io.Writer, all, yes bool) int {
 	}
 
 	if all {
-		if err := removeAllExcept(root, feeds.NVDLockName); err != nil {
-			fmt.Fprintf(stderr, "clean: %v\n", err)
-			return 4
-		}
-		locked = false
-		_ = feeds.UnlockNVD(f)
-		_ = f.Close()
-		if err := os.RemoveAll(root); err != nil {
+		if err := removeAllExcept(root, feeds.NVDLockName, feeds.NVDUpdateLockName); err != nil {
 			fmt.Fprintf(stderr, "clean: %v\n", err)
 			return 4
 		}
@@ -114,16 +111,21 @@ func cleanCommand(stdout, stderr io.Writer, all, yes bool) int {
 	return 0
 }
 
-// removeAllExcept deletes every entry under root except name, which is the
-// flock file held by the caller. The lock itself is removed after it is
-// released, so the cache root can be removed completely.
-func removeAllExcept(root, name string) error {
+// removeAllExcept keeps the lock files so their inodes remain stable.
+func removeAllExcept(root string, names ...string) error {
 	es, err := os.ReadDir(root)
 	if err != nil {
 		return err
 	}
 	for _, e := range es {
-		if e.Name() == name {
+		keep := false
+		for _, name := range names {
+			if e.Name() == name {
+				keep = true
+				break
+			}
+		}
+		if keep {
 			continue
 		}
 		if err := removeTree(root, filepath.Join(root, e.Name())); err != nil {

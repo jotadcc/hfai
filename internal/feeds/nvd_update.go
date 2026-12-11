@@ -214,6 +214,11 @@ func (c *Client) errIfNoUsableNVD() error {
 }
 
 func (c *Client) UpdateNVD(ctx context.Context, o NVDUpdateOptions) (NVDUpdateSummary, error) {
+	lock, err := AcquireNVDUpdateLock(c.cache.Root())
+	if err != nil {
+		return NVDUpdateSummary{}, err
+	}
+	defer lock.Close()
 	if o.Out == nil {
 		o.Out = io.Discard
 	}
@@ -242,7 +247,7 @@ func (c *Client) UpdateNVD(ctx context.Context, o NVDUpdateOptions) (NVDUpdateSu
 		return c.fullNVD(ctx, o.Out, o.Now, base, state, years)
 	}
 	var covered time.Time
-	var err error
+	err = nil
 	if !state.coveredUntilPresent {
 		covered, err = time.Parse(time.RFC3339, state.LastUpdate)
 		if err != nil {

@@ -3,6 +3,7 @@ package feeds
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -989,4 +990,57 @@ func TestNVDDamagedGenerationFailsClosed(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestUpdateLockPreventsGCAndRequests(t *testing.T) {
+	s := newNVDServer(t, updateDocs())
+	c := s.client(t)
+	stage := filepath.Join(c.nvdCachePath(), "staging-active")
+	if err := os.MkdirAll(stage, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := AcquireNVDUpdateLock(c.cache.Root())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.UpdateNVD(context.Background(), NVDUpdateOptions{Now: time.Date(2002, 6, 1, 0, 0, 0, 0, time.UTC)})
+	if !errors.Is(err, ErrNVDUpdateInProgress) {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := os.Stat(stage); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	hits := len(s.hits)
+	s.mu.Unlock()
+	if hits != 0 {
+		t.Fatalf("made %d requests", hits)
+	}
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	runUpdate(t, c, time.Date(2002, 6, 1, 0, 0, 0, 0, time.UTC))
+	lock, err = AcquireNVDUpdateLock(c.cache.Root())
+	if err != nil {
+		t.Fatalf("lock after success: %v", err)
+	}
+	// A scan can read the published generation while the update lock is held.
+	res := correlate.Result{Findings: []correlate.Finding{{CVE: "CVE-2002-0001", Exposure: correlate.VulnerableNoFix}}}
+	c.EnrichNVD(context.Background(), &res)
+	if res.Findings[0].CVSSBaseScore == nil {
+		t.Fatal("scan did not enrich while update lock held")
+	}
+	lock.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = c.UpdateNVD(ctx, NVDUpdateOptions{Full: true, Now: time.Date(2002, 6, 1, 0, 0, 0, 0, time.UTC)})
+	if err == nil {
+		t.Fatal("expected cancelled update to fail")
+	}
+	lock, err = AcquireNVDUpdateLock(c.cache.Root())
+	if err != nil {
+		t.Fatalf("lock after failure: %v", err)
+	}
+	lock.Close()
+	runUpdate(t, c, time.Date(2002, 6, 1, 0, 0, 0, 0, time.UTC))
 }
