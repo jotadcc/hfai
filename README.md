@@ -464,10 +464,10 @@ and never changes the exit code — the scan itself still succeeded.
   the 2002–2015 feeds were about 1–6 MB each compressed, 2024 about 25 MB,
   2025 about 26 MB, 2026 about 51 MB, totalling about 254 MB compressed.
   `update` prints the estimated download size before starting. After the
-  first download, `update` is incremental: within an 8-day window it applies
-  only the small NVD "modified"/"recent" feeds (and downloads nothing when
-  nothing changed); after that it re-downloads only the yearly feeds whose
-  content changed. `hfai clean` frees the local NVD database (and
+  first download, `update` retrieves changes through the NVD API in 30-day
+  chunks and reuses intact yearly feeds. Missing or corrupt yearly feeds are
+  repaired; `hfai update --full` rebuilds the entire database. If an update
+  fails, the last published data remains available for scans. `hfai clean` frees the local NVD database (and
   `hfai clean --all` the whole cache). Use `hfai scan --no-nvd` to skip NVD
   enrichment entirely. See `docs/data-sources.md` §NVD JSON 2.0 yearly feeds.
 - A low score is a score band, not a guarantee: it can still include real,
@@ -535,3 +535,7 @@ See [`SECURITY.md`](SECURITY.md) for how to report a vulnerability.
 ## License
 
 Licensed under the [Apache License 2.0](LICENSE). See [`NOTICE`](NOTICE) for attribution.
+
+NVD updates use the CVE API after the initial download. Intact yearly feeds are
+reused; `hfai update --full` explicitly rebuilds them. Failed updates exit 1
+and leave the last completed generation available to scans.

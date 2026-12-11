@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -20,30 +21,36 @@ import (
 )
 
 const (
-	nvdFirstYear      = 2002
-	nvdModifiedWindow = 8 * 24 * time.Hour
-	nvdProbeLimit     = 25
-	nvdStateSchema    = 2
-	nvdOverlaySchema  = 1
-	nvdStateName      = "manifest.json"
-	nvdOverlayName    = "modified-overlay.jsonl"
+	nvdFirstYear     = 2002
+	nvdGapPageSize   = 2000
+	nvdGapSpacing    = 6 * time.Second
+	nvdProbeLimit    = 25
+	nvdStateSchema   = 2
+	nvdOverlaySchema = 1
+	nvdStateName     = "manifest.json"
+	nvdOverlayName   = "modified-overlay.jsonl"
 )
 
 type NVDUpdateState struct {
-	SchemaVersion int               `json:"schema_version"`
-	LastUpdate    string            `json:"last_update"`
-	Years         []string          `json:"years"`
-	YearHashes    map[string]string `json:"year_hashes"`
-	ModifiedHash  string            `json:"modified_hash,omitempty"`
-	RecentHash    string            `json:"recent_hash,omitempty"`
+	SchemaVersion       int               `json:"schema_version"`
+	LastUpdate          string            `json:"last_update"`
+	Years               []string          `json:"years"`
+	YearHashes          map[string]string `json:"year_hashes"`
+	ModifiedHash        string            `json:"modified_hash,omitempty"`
+	RecentHash          string            `json:"recent_hash,omitempty"`
+	CoveredUntil        string            `json:"covered_until,omitempty"`
+	YearFileSHA256      map[string]string `json:"year_file_sha256,omitempty"`
+	coveredUntilPresent bool
 }
 
 type NVDUpdateOptions struct {
-	Now time.Time
-	Out io.Writer
+	Now  time.Time
+	Out  io.Writer
+	Full bool
 }
 type NVDUpdateSummary struct {
-	Incremental, UpToDate                     bool
+	Incremental, UpToDate, GapUpdate          bool
+	CVEsApplied                               int
 	YearsUpdated, YearsUnchanged, YearsFailed []string
 	EstimatedBytes, BytesDownloaded           int64
 	CachePath                                 string
@@ -53,8 +60,9 @@ type nvdDescriptor struct {
 	meta nvdMeta
 }
 type overlayDelta struct {
-	ups map[string]NVDSeverity
-	rej []string
+	ups   map[string]NVDSeverity
+	rej   []string
+	times map[string]time.Time
 }
 
 func (c *Client) nvdCachePath() string { return filepath.Join(c.cache.Root(), "nvd") }
@@ -80,16 +88,107 @@ func loadNVDStateAt(d string, generation bool) (*NVDUpdateState, error) {
 	if !generation {
 		n = "update-state.json"
 	}
-	f, e := os.Open(filepath.Join(d, n))
+	data, e := os.ReadFile(filepath.Join(d, n))
 	if e != nil {
 		return nil, e
 	}
-	defer f.Close()
-	var s NVDUpdateState
-	if e = json.NewDecoder(f).Decode(&s); e != nil {
+	var raw struct {
+		*NVDUpdateState
+		CoveredUntil   json.RawMessage `json:"covered_until"`
+		YearFileSHA256 json.RawMessage `json:"year_file_sha256"`
+	}
+	s := &NVDUpdateState{}
+	raw.NVDUpdateState = s
+	if e = json.Unmarshal(data, &raw); e != nil {
 		return nil, e
 	}
-	return &s, nil
+	if raw.CoveredUntil != nil {
+		s.coveredUntilPresent = true
+		if string(raw.CoveredUntil) == "null" || json.Unmarshal(raw.CoveredUntil, &s.CoveredUntil) != nil || s.CoveredUntil == "" {
+			return nil, fmt.Errorf("invalid NVD covered_until")
+		}
+		if _, e = time.Parse(time.RFC3339, s.CoveredUntil); e != nil {
+			return nil, fmt.Errorf("invalid NVD covered_until: %w", e)
+		}
+	}
+	if raw.YearFileSHA256 != nil {
+		if string(raw.YearFileSHA256) == "null" || json.Unmarshal(raw.YearFileSHA256, &s.YearFileSHA256) != nil {
+			return nil, fmt.Errorf("invalid NVD year_file_sha256")
+		}
+	}
+	if e = validateNVDState(s, generation); e != nil {
+		return nil, e
+	}
+	if generation {
+		for _, year := range s.Years {
+			path := filepath.Join(d, "nvdcve-2.0-"+year+".meta")
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return nil, fmt.Errorf("read NVD metadata for %s: %w", year, err)
+			}
+			meta, err := parseNVDMeta(data)
+			if err != nil {
+				return nil, fmt.Errorf("parse NVD metadata for %s: %w", year, err)
+			}
+			if !strings.EqualFold(meta.hash, s.YearHashes[year]) {
+				return nil, fmt.Errorf("NVD metadata hash mismatch for %s", year)
+			}
+		}
+		entries, err := os.ReadDir(d)
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range entries {
+			if year, ok := nvdYearFromBlobName(entry.Name()); ok && !entry.IsDir() {
+				if _, listed := s.YearHashes[year]; !listed {
+					return nil, fmt.Errorf("unlisted NVD year blob %s", year)
+				}
+			}
+		}
+	}
+	return s, nil
+}
+
+func validateNVDState(s *NVDUpdateState, generation bool) error {
+	schema := 1 // The pre-generation update-state.json format.
+	if generation {
+		schema = nvdStateSchema
+	}
+	if s.SchemaVersion != schema {
+		return fmt.Errorf("invalid NVD state schema %d", s.SchemaVersion)
+	}
+	if _, err := time.Parse(time.RFC3339, s.LastUpdate); err != nil {
+		return fmt.Errorf("invalid NVD last_update: %w", err)
+	}
+	if len(s.Years) == 0 {
+		return fmt.Errorf("NVD state has no years")
+	}
+	seen := make(map[string]bool, len(s.Years))
+	for _, year := range s.Years {
+		if len(year) != 4 || strings.Trim(year, "0123456789") != "" || seen[year] {
+			return fmt.Errorf("invalid or duplicate NVD year %q", year)
+		}
+		seen[year] = true
+		if generation && strings.TrimSpace(s.YearHashes[year]) == "" {
+			return fmt.Errorf("missing NVD year hash for %s", year)
+		}
+	}
+	for year, hash := range s.YearHashes {
+		if !seen[year] {
+			return fmt.Errorf("unlisted NVD year hash for %s", year)
+		}
+		decoded, err := hex.DecodeString(hash)
+		if err != nil || len(decoded) != sha256.Size {
+			return fmt.Errorf("invalid NVD year hash for %s", year)
+		}
+	}
+	for year, hash := range s.YearFileSHA256 {
+		decoded, err := hex.DecodeString(hash)
+		if !seen[year] || err != nil || len(decoded) != sha256.Size {
+			return fmt.Errorf("invalid NVD file hash for %s", year)
+		}
+	}
+	return nil
 }
 func fetchNVDDescriptor(c *Client, ctx context.Context, name string) (nvdDescriptor, bool) {
 	b, status, e := c.cache.Get(ctx, "nvd", trimSlash(c.NVDFeedURL)+"/"+name+".meta", 0)
@@ -126,14 +225,181 @@ func (c *Client) UpdateNVD(ctx context.Context, o NVDUpdateOptions) (NVDUpdateSu
 	}
 	c.gcNVD(false)
 	base, gen := c.nvdPublishedDir()
-	state, _ := c.loadNVDState()
+	var state *NVDUpdateState
+	var stateErr error
+	if !o.Full {
+		state, stateErr = loadNVDStateAt(base, gen)
+	}
+	if !o.Full && stateErr != nil && (gen || !os.IsNotExist(stateErr)) {
+		return NVDUpdateSummary{}, fmt.Errorf("NVD manifest unreadable; run hfai update --full: %w", stateErr)
+	}
 	years := c.presentNVDYears()
-	if gen && state != nil && state.LastUpdate != "" && c.nvdBaseIntact(years) {
-		if last, e := time.Parse(time.RFC3339, state.LastUpdate); e == nil && o.Now.Sub(last) <= nvdModifiedWindow {
-			return c.incrementalNVD(ctx, o.Out, o.Now, base, state, years)
+	if o.Full || !gen {
+		if o.Full {
+			state = nil
+			base = ""
+		}
+		return c.fullNVD(ctx, o.Out, o.Now, base, state, years)
+	}
+	var covered time.Time
+	var err error
+	if !state.coveredUntilPresent {
+		covered, err = time.Parse(time.RFC3339, state.LastUpdate)
+		if err != nil {
+			return NVDUpdateSummary{}, fmt.Errorf("invalid NVD update timestamp: %w", err)
+		}
+		covered = covered.Add(-24 * time.Hour)
+	} else {
+		covered, err = time.Parse(time.RFC3339, state.CoveredUntil)
+		if err != nil {
+			return NVDUpdateSummary{}, fmt.Errorf("invalid NVD covered_until; run hfai update --full: %w", err)
 		}
 	}
-	return c.fullNVD(ctx, o.Out, o.Now, base, state, years)
+	// A published generation always has an overlay, including an empty one.
+	if !nvdOverlayPresentAt(base) {
+		return NVDUpdateSummary{}, fmt.Errorf("NVD overlay missing; run hfai update --full")
+	}
+	if _, err := loadNVDOverlayAt(base); err != nil {
+		return NVDUpdateSummary{}, fmt.Errorf("NVD overlay unreadable; run hfai update --full: %w", err)
+	}
+	start := covered
+	repairs := map[string]nvdDescriptor{}
+	for _, y := range state.Years {
+		name := "nvdcve-2.0-" + y
+		raw, e := os.ReadFile(filepath.Join(base, name+".meta"))
+		m, me := parseNVDMeta(raw)
+		body, be := os.ReadFile(filepath.Join(base, name+".json.gz"))
+		valid := e == nil && me == nil && be == nil && int64(len(body)) == m.gzSize
+		if valid {
+			hash := sha256.Sum256(body)
+			if expected := state.YearFileSHA256[y]; expected != "" {
+				valid = hex.EncodeToString(hash[:]) == expected
+			} else {
+				_, e = parseNVDGzip(body, map[string]bool{}, &m)
+				valid = e == nil
+			}
+		}
+		if !valid {
+			d, ok := fetchNVDDescriptor(c, ctx, name)
+			if !ok {
+				return c.nvdIncrementalError(ctx, o.Out, fmt.Errorf("metadata unavailable for year %s", y))
+			}
+			t, e := time.Parse(time.RFC3339, d.meta.lastModified)
+			if e != nil {
+				return c.nvdIncrementalError(ctx, o.Out, fmt.Errorf("invalid metadata time for year %s; run hfai update --full", y))
+			}
+			if t.Before(start) {
+				start = t
+			}
+			repairs[y] = d
+		}
+	}
+	age := int(o.Now.Sub(covered).Hours() / 24)
+	chunks := int((o.Now.Sub(start) + 30*24*time.Hour - 1) / (30 * 24 * time.Hour))
+	if chunks < 1 {
+		chunks = 1
+	}
+	fmt.Fprintf(o.Out, "NVD database is %d days old; fetching CVE changes since %s from the NVD API (at least %d requests, about %ds) — no yearly feeds are downloaded unless missing or corrupt.\n", age, start.UTC().Format("2006-01-02"), chunks, (chunks-1)*6)
+	sum := NVDUpdateSummary{Incremental: true, GapUpdate: true, CachePath: c.nvdCachePath()}
+	cursor := start
+	seen := map[string]time.Time{}
+	// Repairs prune old overlay entries, so publish only after the entire replay
+	// succeeds. Ordinary incremental runs continue to publish each chunk.
+	var staged *overlayDelta
+	if len(repairs) > 0 {
+		staged = &overlayDelta{ups: map[string]NVDSeverity{}}
+	}
+	for i := 0; i < chunks; i++ {
+		if i > 0 {
+			spacing := nvdGapSpacing
+			if c.NVDAPIKey != "" {
+				spacing = time.Second
+			}
+			sleep := c.NVDGapSleep
+			if sleep != nil {
+				if e := sleep(ctx, spacing); e != nil {
+					return c.nvdIncrementalError(ctx, o.Out, e)
+				}
+			} else {
+				t := time.NewTimer(spacing)
+				select {
+				case <-ctx.Done():
+					t.Stop()
+					return NVDUpdateSummary{}, ctx.Err()
+				case <-t.C:
+				}
+			}
+		}
+		end := cursor.Add(30 * 24 * time.Hour)
+		if end.After(o.Now) || i == chunks-1 {
+			end = o.Now
+		}
+		fmt.Fprintf(o.Out, "NVD API chunk %d/%d through %s\n", i+1, chunks, end.UTC().Format(time.RFC3339))
+		queryStart := cursor
+		if i > 0 {
+			queryStart = queryStart.Add(time.Hour)
+		}
+		delta, count, downloaded, e := c.fetchNVDGap(ctx, o.Out, queryStart, end)
+		if e != nil {
+			return c.nvdIncrementalError(ctx, o.Out, e)
+		}
+		for id, tm := range delta.times {
+			if old, ok := seen[id]; ok && !tm.After(old) {
+				delete(delta.ups, id)
+				for j, rejected := range delta.rej {
+					if rejected == id {
+						delta.rej = append(delta.rej[:j], delta.rej[j+1:]...)
+						break
+					}
+				}
+			} else {
+				seen[id] = tm
+			}
+		}
+		if staged != nil {
+			for id, v := range delta.ups {
+				staged.ups[id] = v
+				for j, rejected := range staged.rej {
+					if rejected == id {
+						staged.rej = append(staged.rej[:j], staged.rej[j+1:]...)
+						break
+					}
+				}
+			}
+			for _, id := range delta.rej {
+				delete(staged.ups, id)
+				staged.rej = append(staged.rej, id)
+			}
+			delta = staged
+		}
+		sum.CVEsApplied += count
+		sum.BytesDownloaded += downloaded
+		if staged != nil && i < chunks-1 {
+			cursor = end
+			continue
+		}
+		updatedAt := o.Now
+		if end.Before(o.Now) {
+			updatedAt = end
+		}
+		sum, e = c.publishNVDDeltaWithRepairs(ctx, o.Out, end, updatedAt, base, state, state.Years, delta, repairs, sum)
+		if e != nil {
+			return c.nvdIncrementalError(ctx, o.Out, e)
+		}
+		base, _ = c.nvdPublishedDir()
+		state, e = c.loadNVDState()
+		if e != nil {
+			return sum, e
+		}
+		repairs = nil
+		cursor = end
+	}
+	if sum.CVEsApplied == 0 {
+		sum.UpToDate = true
+		fmt.Fprintf(o.Out, "NVD database is up to date (no CVE changes since %s).\n", start.UTC().Format("2006-01-02"))
+	}
+	return sum, nil
+
 }
 func (c *Client) fullNVD(ctx context.Context, out io.Writer, now time.Time, base string, prev *NVDUpdateState, cached []string) (NVDUpdateSummary, error) {
 	s := NVDUpdateSummary{CachePath: c.nvdCachePath()}
@@ -175,6 +441,7 @@ func (c *Client) fullNVD(ctx context.Context, out io.Writer, now time.Time, base
 		return s, fmt.Errorf("feeds: NVD update: required yearly metadata unavailable: %v", s.YearsFailed)
 	}
 	var delta *overlayDelta
+	var deltaTimes []string
 	modifiedHash, recentHash := "", ""
 	if md, ok := fetchNVDDescriptor(c, ctx, "nvdcve-2.0-modified"); ok {
 		if ups, rej, err := c.fetchNVDModified(ctx, "nvdcve-2.0-modified", md.meta); err == nil {
@@ -183,43 +450,41 @@ func (c *Client) fullNVD(ctx context.Context, out io.Writer, now time.Time, base
 				if ru, rr, recentErr := c.fetchNVDModified(ctx, "nvdcve-2.0-recent", rd.meta); recentErr == nil {
 					ups, rej = mergeNVDOverlayDeltas(ru, rr, ups, rej)
 					recentHash = rd.meta.hash
+					deltaTimes = append(deltaTimes, rd.meta.lastModified)
 				}
 			}
-			delta = &overlayDelta{ups, rej}
+			delta = &overlayDelta{ups: ups, rej: rej}
+			deltaTimes = append(deltaTimes, md.meta.lastModified)
 		}
 	}
-	return c.publishNVD(ctx, out, now, base, prev, years, desc, delta, modifiedHash, recentHash, s)
+	covered := now
+	for _, d := range desc {
+		deltaTimes = append(deltaTimes, d.meta.lastModified)
+	}
+	for _, timestamp := range deltaTimes {
+		t, err := time.Parse(time.RFC3339, timestamp)
+		if err != nil {
+			return s, fmt.Errorf("invalid feed metadata time: %w", err)
+		}
+		if t.Before(covered) {
+			covered = t
+		}
+	}
+	return c.publishNVD(ctx, out, now, covered, base, prev, years, desc, delta, modifiedHash, recentHash, s)
 }
-func (c *Client) incrementalNVD(ctx context.Context, out io.Writer, now time.Time, base string, prev *NVDUpdateState, years []string) (NVDUpdateSummary, error) {
-	s := NVDUpdateSummary{Incremental: true, CachePath: c.nvdCachePath(), YearsUnchanged: append([]string{}, years...)}
-	md, ok := fetchNVDDescriptor(c, ctx, "nvdcve-2.0-modified")
-	if !ok {
-		return s, c.errIfNoUsableNVD()
-	}
-	rd, rok := fetchNVDDescriptor(c, ctx, "nvdcve-2.0-recent")
-	if md.meta.hash == prev.ModifiedHash && (!rok || rd.meta.hash == prev.RecentHash) && c.nvdBaseIntact(years) {
-		s.UpToDate = true
-		fmt.Fprintf(out, "NVD database is already up to date; nothing to download (%s).\n", s.CachePath)
-		c.gcNVD(true)
-		return s, nil
-	}
-	u, r, e := c.fetchNVDModified(ctx, "nvdcve-2.0-modified", md.meta)
-	if e != nil {
-		return s, c.errIfNoUsableNVD()
-	}
-	s.BytesDownloaded += md.meta.gzSize
-	if rok {
-		if ru, rr, x := c.fetchNVDModified(ctx, "nvdcve-2.0-recent", rd.meta); x == nil {
-			u, r = mergeNVDOverlayDeltas(ru, rr, u, r)
-			s.BytesDownloaded += rd.meta.gzSize
-		}
-	}
+func (c *Client) publishNVDDelta(ctx context.Context, out io.Writer, now time.Time, base string, prev *NVDUpdateState, years []string, delta *overlayDelta, mh, rh string, s NVDUpdateSummary) (NVDUpdateSummary, error) {
+	return c.publishNVDDeltaWithRepairs(ctx, out, now, now, base, prev, years, delta, nil, s)
+}
+func (c *Client) publishNVDDeltaWithRepairs(ctx context.Context, out io.Writer, now, updatedAt time.Time, base string, prev *NVDUpdateState, years []string, delta *overlayDelta, repairs map[string]nvdDescriptor, s NVDUpdateSummary) (NVDUpdateSummary, error) {
 	set := map[string]bool{}
 	for _, y := range years {
 		set[y] = true
 	}
 	desc := map[string]nvdDescriptor{}
-	for y := range nvdRecordYears(u, r) {
+	for y, d := range repairs {
+		desc[y] = d
+	}
+	for y := range nvdRecordYears(delta.ups, delta.rej) {
 		if !set[y] && c.yearInUpdateRange(y, now) {
 			d, x := fetchNVDDescriptor(c, ctx, "nvdcve-2.0-"+y)
 			if !x {
@@ -231,28 +496,23 @@ func (c *Client) incrementalNVD(ctx context.Context, out io.Writer, now time.Tim
 		}
 	}
 	if len(s.YearsFailed) > 0 {
-		return s, c.errIfNoUsableNVD()
+		return s, fmt.Errorf("yearly metadata unavailable: %v", s.YearsFailed)
 	}
 	all := make([]string, 0, len(set))
 	for y := range set {
 		all = append(all, y)
 	}
 	sort.Strings(all)
-	rh := ""
-	if rok {
-		rh = rd.meta.hash
-	}
-	return c.publishNVD(ctx, out, now, base, prev, all, desc, &overlayDelta{u, r}, md.meta.hash, rh, s)
+	return c.publishNVD(ctx, out, updatedAt, now, base, prev, all, desc, delta, "", "", s)
 }
 
-func (c *Client) publishNVD(ctx context.Context, out io.Writer, now time.Time, base string, prev *NVDUpdateState, years []string, desc map[string]nvdDescriptor, delta *overlayDelta, mh, rh string, s NVDUpdateSummary) (NVDUpdateSummary, error) {
+func (c *Client) publishNVD(ctx context.Context, out io.Writer, now, covered time.Time, base string, prev *NVDUpdateState, years []string, desc map[string]nvdDescriptor, delta *overlayDelta, mh, rh string, s NVDUpdateSummary) (NVDUpdateSummary, error) {
 	root := c.nvdCachePath()
-	id := fmt.Sprintf("%d-%d", now.UnixNano(), os.Getpid())
-	stage := filepath.Join(root, "staging-"+id)
-	gen := "gen-" + id
-	if e := os.Mkdir(stage, 0o755); e != nil {
+	stage, e := os.MkdirTemp(root, "staging-")
+	if e != nil {
 		return s, e
 	}
+	gen := "gen-" + strings.TrimPrefix(filepath.Base(stage), "staging-")
 	done := false
 	defer func() {
 		if !done {
@@ -279,7 +539,11 @@ func (c *Client) publishNVD(ctx context.Context, out io.Writer, now time.Time, b
 		if prev != nil {
 			old = prev.YearHashes[y]
 		}
-		reuse := old == d.meta.hash
+		reuse := old != "" && old == d.meta.hash
+		if s.Incremental {
+			_, refresh := desc[y]
+			reuse = !refresh
+		}
 		if base == root && c.legacyYearHash(y) == d.meta.hash {
 			reuse = true
 		}
@@ -312,7 +576,11 @@ func (c *Client) publishNVD(ctx context.Context, out io.Writer, now time.Time, b
 		if prev != nil {
 			old = prev.YearHashes[y]
 		}
-		reuse := old == d.meta.hash
+		reuse := old != "" && old == d.meta.hash
+		if s.Incremental {
+			_, refresh := desc[y]
+			reuse = !refresh
+		}
 		if base == root && c.legacyYearHash(y) == d.meta.hash {
 			reuse = true
 		}
@@ -321,6 +589,9 @@ func (c *Client) publishNVD(ctx context.Context, out io.Writer, now time.Time, b
 			reuseErr = copyLegacyNVDYear(base, stage, y, d.raw)
 		} else if reuse {
 			reuseErr = copyNVDYear(base, stage, y)
+		}
+		if reuse && reuseErr != nil && s.Incremental {
+			return s, fmt.Errorf("copy year %s: %w", y, reuseErr)
 		}
 		if reuse && reuseErr == nil {
 			s.YearsUnchanged = appendUnique(s.YearsUnchanged, y)
@@ -340,10 +611,15 @@ func (c *Client) publishNVD(ctx context.Context, out io.Writer, now time.Time, b
 	}
 	if len(s.YearsFailed) > 0 {
 		c.printNVDSummary(out, s)
-		return s, c.errIfNoUsableNVD()
+		return s, fmt.Errorf("yearly feed download failed: %v", s.YearsFailed)
 	}
 	ov := map[string]*NVDSeverity{}
-	if old, e := loadNVDOverlayAt(base); e == nil {
+	if s.Incremental && !nvdOverlayPresentAt(base) {
+		return s, fmt.Errorf("NVD overlay missing; run hfai update --full")
+	}
+	if old, e := loadNVDOverlayAt(base); e != nil && s.Incremental {
+		return s, fmt.Errorf("NVD overlay unreadable; run hfai update --full: %w", e)
+	} else if e == nil && prev != nil {
 		for id, v := range old {
 			m := nvdCVEYear.FindStringSubmatch(id)
 			if m == nil || !changed[nvdFeedYear(m[1])] {
@@ -363,11 +639,18 @@ func (c *Client) publishNVD(ctx context.Context, out io.Writer, now time.Time, b
 	if e := writeNVDOverlayAt(stage, ov); e != nil {
 		return s, e
 	}
-	st := NVDUpdateState{nvdStateSchema, now.UTC().Format(time.RFC3339), years, yh, mh, rh}
-	if delta == nil && prev != nil {
-		st.ModifiedHash = prev.ModifiedHash
-		st.RecentHash = prev.RecentHash
+	hashes := map[string]string{}
+	for _, y := range years {
+		b, e := os.ReadFile(filepath.Join(stage, "nvdcve-2.0-"+y+".json.gz"))
+		if e != nil {
+			return s, e
+		}
+		h := sha256.Sum256(b)
+		hashes[y] = hex.EncodeToString(h[:])
 	}
+
+	st := NVDUpdateState{SchemaVersion: nvdStateSchema, LastUpdate: now.UTC().Format(time.RFC3339), CoveredUntil: covered.UTC().Format(time.RFC3339), Years: years, YearHashes: yh, YearFileSHA256: hashes}
+
 	if e := writeJSONSync(filepath.Join(stage, nvdStateName), st); e != nil {
 		return s, e
 	}
@@ -421,13 +704,42 @@ func (c *Client) downloadNVDYear(ctx context.Context, dir, y string, d nvdDescri
 	return ce
 }
 func copyNVDYear(a, b, y string) error {
-	for _, x := range []string{".json.gz", ".meta", ".index.jsonl"} {
+	for _, x := range []string{".json.gz", ".meta"} {
 		n := "nvdcve-2.0-" + y + x
 		if e := linkCopy(filepath.Join(a, n), filepath.Join(b, n)); e != nil {
 			return e
 		}
 	}
-	return nil
+	name := "nvdcve-2.0-" + y
+	raw, err := os.ReadFile(filepath.Join(a, name+".meta"))
+	if err != nil {
+		return err
+	}
+	m, err := parseNVDMeta(raw)
+	if err != nil {
+		return err
+	}
+	body, err := os.ReadFile(filepath.Join(a, name+".json.gz"))
+	if err != nil {
+		return err
+	}
+	if f, e := os.Open(filepath.Join(a, name+".index.jsonl")); e == nil {
+		_, e = readNVDIndex(f, m.hash, raw, len(body), map[string]bool{})
+		f.Close()
+		if e == nil {
+			return linkCopy(filepath.Join(a, name+".index.jsonl"), filepath.Join(b, name+".index.jsonl"))
+		}
+	}
+	f, err := os.OpenFile(filepath.Join(b, name+".index.jsonl"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+	if err != nil {
+		return err
+	}
+	_, err = writeNVDIndex(f, body, raw, m.hash, nil)
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	return closeErr
 }
 
 func copyLegacyNVDYear(src, dst, year string, descriptor []byte) error {
@@ -542,6 +854,132 @@ func (c *Client) gcNVD(legacy bool) {
 			_ = os.Remove(filepath.Join(r, n))
 		}
 	}
+}
+
+// fetchNVDGap collects and validates every page before publishing anything.
+func (c *Client) fetchNVDGap(ctx context.Context, out io.Writer, last, now time.Time) (*overlayDelta, int, int64, error) {
+	type page struct {
+		Total           *int              `json:"totalResults"`
+		Start           *int              `json:"startIndex"`
+		Results         *int              `json:"resultsPerPage"`
+		Vulnerabilities []json.RawMessage `json:"vulnerabilities"`
+	}
+	type record struct {
+		modified time.Time
+		severity NVDSeverity
+		rejected bool
+	}
+	records := map[string]record{}
+	total, requests, index := -1, 0, 0
+	var downloaded int64
+	spacing := nvdGapSpacing
+	header := map[string]string(nil)
+	if c.NVDAPIKey != "" {
+		spacing = time.Second // NVD permits 50 requests per 30 seconds with a key.
+		header = map[string]string{"apiKey": c.NVDAPIKey}
+	}
+	sleep := c.NVDGapSleep
+	if sleep == nil {
+		sleep = func(ctx context.Context, d time.Duration) error {
+			t := time.NewTimer(d)
+			defer t.Stop()
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-t.C:
+				return nil
+			}
+		}
+	}
+	for {
+		u, err := url.Parse(c.NVDBaseURL)
+		if err != nil {
+			return nil, 0, 0, err
+		}
+		q := u.Query()
+		q.Set("lastModStartDate", last.Add(-time.Hour).UTC().Format("2006-01-02T15:04:05.000Z"))
+		q.Set("lastModEndDate", now.UTC().Format("2006-01-02T15:04:05.000Z"))
+		q.Set("resultsPerPage", strconv.Itoa(nvdGapPageSize))
+		q.Set("startIndex", strconv.Itoa(index))
+		u.RawQuery = q.Encode()
+		var body []byte
+		for attempt := 0; ; attempt++ {
+			if requests > 0 {
+				if err := sleep(ctx, spacing); err != nil {
+					return nil, 0, 0, err
+				}
+			}
+			var status int
+			body, status, err = c.cache.GetOnceWithHeaders(ctx, "nvd", u.String(), c.NVDUpdateTimeout, header)
+			requests++
+			if (status == 429 || status == 503) && attempt == 0 {
+				continue
+			}
+			if err != nil || status != 200 {
+				if status != 0 {
+					return nil, 0, 0, fmt.Errorf("HTTP %d", status)
+				}
+				return nil, 0, 0, fmt.Errorf("request failed: %w", err)
+			}
+			break
+		}
+		downloaded += int64(len(body))
+		var p page
+		if err := json.Unmarshal(body, &p); err != nil {
+			return nil, 0, 0, fmt.Errorf("invalid API response")
+		}
+		if p.Total == nil || p.Start == nil || p.Results == nil || p.Vulnerabilities == nil || *p.Total < 0 || *p.Start != index || *p.Results < 0 {
+			return nil, 0, 0, fmt.Errorf("invalid API pagination")
+		}
+		if total < 0 {
+			total = *p.Total
+
+			pages := (total + nvdGapPageSize - 1) / nvdGapPageSize
+			if pages == 0 {
+				pages = 1
+			}
+			fmt.Fprintf(out, "Applying %d modified CVEs (%d requests, about %ds)...\n", total, pages, (pages-1)*int(spacing/time.Second))
+		}
+		if *p.Total != total || len(p.Vulnerabilities) != min(nvdGapPageSize, total-index) || (*p.Results < len(p.Vulnerabilities) || *p.Results > nvdGapPageSize) {
+			return nil, 0, 0, fmt.Errorf("inconsistent API pagination")
+		}
+		count := 0
+		err = parseNVDRecordsWithTime(bytes.NewReader(body), func(id, status, modified string, severity NVDSeverity, has bool) error {
+			count++
+			tm, err := time.Parse(time.RFC3339Nano, modified)
+			if err != nil {
+				tm, err = time.Parse("2006-01-02T15:04:05.999999999", modified)
+			}
+			if err != nil {
+				return fmt.Errorf("invalid lastModified")
+			}
+			if old, ok := records[id]; !ok || tm.After(old.modified) {
+				records[id] = record{tm, severity, status == "Rejected" || !has}
+			}
+			return nil
+		})
+		if err != nil || count != len(p.Vulnerabilities) {
+			return nil, 0, 0, fmt.Errorf("invalid API records")
+		}
+		index += len(p.Vulnerabilities)
+		if index == total {
+			break
+		}
+	}
+	u := map[string]NVDSeverity{}
+	var r []string
+	for id, v := range records {
+		if v.rejected {
+			r = append(r, id)
+		} else {
+			u[id] = v.severity
+		}
+	}
+	times := map[string]time.Time{}
+	for id, v := range records {
+		times[id] = v.modified
+	}
+	return &overlayDelta{ups: u, rej: r, times: times}, total, downloaded, nil
 }
 
 func (c *Client) fetchNVDModified(ctx context.Context, n string, m nvdMeta) (map[string]NVDSeverity, []string, error) {
@@ -760,4 +1198,12 @@ func humanBytes(n int64) string {
 		e++
 	}
 	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(d), "KMGTPE"[e])
+}
+
+func (c *Client) nvdIncrementalError(ctx context.Context, out io.Writer, err error) (NVDUpdateSummary, error) {
+	if ctx.Err() != nil {
+		return NVDUpdateSummary{}, ctx.Err()
+	}
+	fmt.Fprintf(out, "NVD API unavailable (%v). The most recently published NVD database was left unchanged and hfai scan keeps using it. Try again later, or run 'hfai update --full' to rebuild from the yearly feeds.\n", err)
+	return NVDUpdateSummary{}, err
 }

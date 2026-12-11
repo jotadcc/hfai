@@ -22,9 +22,10 @@ type nvdMetric struct {
 
 type nvdVulnerability struct {
 	CVE struct {
-		ID      string `json:"id"`
-		Status  string `json:"vulnStatus"`
-		Metrics struct {
+		ID           string `json:"id"`
+		LastModified string `json:"lastModified"`
+		Status       string `json:"vulnStatus"`
+		Metrics      struct {
 			V31 []nvdMetric `json:"cvssMetricV31"`
 			V30 []nvdMetric `json:"cvssMetricV30"`
 			V40 []nvdMetric `json:"cvssMetricV40"`
@@ -65,6 +66,10 @@ func parseNVDEach(r io.Reader, emit func(string, NVDSeverity) error) error {
 // dropped from the local index/overlay. Each vulnerability is decoded
 // independently so memory does not grow with the size of the feed.
 func parseNVDRecords(r io.Reader, emit func(id, status string, score NVDSeverity, hasScore bool) error) error {
+	return parseNVDRecordsWithTime(r, func(id, status, _ string, score NVDSeverity, has bool) error { return emit(id, status, score, has) })
+}
+
+func parseNVDRecordsWithTime(r io.Reader, emit func(id, status, modified string, score NVDSeverity, hasScore bool) error) error {
 	d := json.NewDecoder(r)
 	tok, err := d.Token()
 	if err != nil || tok != json.Delim('{') {
@@ -101,7 +106,7 @@ func parseNVDRecords(r io.Reader, emit func(id, status string, score NVDSeverity
 			}
 			m := v.CVE.Metrics
 			score, ok := bestCVSS(m.V31, m.V30, m.V40, m.V2)
-			if err := emit(v.CVE.ID, v.CVE.Status, score, ok); err != nil {
+			if err := emit(v.CVE.ID, v.CVE.Status, v.CVE.LastModified, score, ok); err != nil {
 				return err
 			}
 		}

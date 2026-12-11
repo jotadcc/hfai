@@ -54,14 +54,14 @@ const nvdNoBaseExplain = "No local NVD (National Vulnerability Database, run by 
 
 const nvdNoBaseNotice = "No local NVD (National Vulnerability Database, run by NIST) database; continuing without NVD severity. Run 'hfai update' to download it."
 
-const nvdStaleNotice = "Local NVD database is stale (last update over 8 days ago); run 'hfai update' to refresh."
+const nvdStaleNotice = "Local NVD database is stale (coverage over 8 days old); run 'hfai update' to refresh."
 
 func nvdNoBaseGap() correlate.CoverageGap {
 	return correlate.CoverageGap{Source: "nvd", Reason: "no local database; results may be imprecise. Run 'hfai update' to download it so findings can be enriched with severity.", Advisory: true}
 }
 
 func nvdStaleGap() correlate.CoverageGap {
-	return correlate.CoverageGap{Source: "nvd", Reason: "local database is stale (last update over 8 days ago); run 'hfai update' to refresh.", Advisory: true}
+	return correlate.CoverageGap{Source: "nvd", Reason: "local database is stale (coverage over 8 days old); run 'hfai update' to refresh.", Advisory: true}
 }
 
 // applyNVD decides whether NVD severity enrichment runs for this scan and
@@ -124,11 +124,22 @@ func askNVDUpdate(stderr io.Writer, jsonOutput bool) (asked, yes bool) {
 
 // updateCommand implements `hfai update`: it downloads or refreshes the local
 // NVD database, printing progress and a summary to stdout. It exits non-zero
-// only when it could not leave a usable base.
-func updateCommand(stdout, stderr io.Writer) int {
-	if err := updateNVD(context.Background(), stdout); err != nil {
+// when the update fails, including when an existing base remains usable.
+func updateCommand(stdout, stderr io.Writer, full bool) int {
+	runUpdate := updateNVD
+	if full {
+		runUpdate = func(ctx context.Context, out io.Writer) error {
+			c, err := cache.New(cacheConfig)
+			if err != nil {
+				return err
+			}
+			_, err = feeds.NewClient(c).UpdateNVD(ctx, feeds.NVDUpdateOptions{Now: now(), Out: out, Full: true})
+			return err
+		}
+	}
+	if err := runUpdate(context.Background(), stdout); err != nil {
 		fmt.Fprintf(stderr, "update: %v\n", err)
-		return 4
+		return 1
 	}
 	return 0
 }

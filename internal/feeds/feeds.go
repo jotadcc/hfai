@@ -80,6 +80,9 @@ type Client struct {
 	// small descriptors or other feeds. Injectable for tests.
 	NVDUpdateTimeout time.Duration
 
+	// NVDGapSleep controls spacing between API requests; nil uses a context-aware timer.
+	NVDGapSleep func(context.Context, time.Duration) error
+
 	// NVDAPIKey is sent as the apiKey header when non-empty. Read from the
 	// NVD_API_KEY environment variable by NewClient; never committed.
 	NVDAPIKey string
