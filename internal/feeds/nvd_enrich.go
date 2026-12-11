@@ -78,6 +78,10 @@ func (c *Client) enrichNVDAt(dir string, generation bool, years map[string]map[s
 		res.Coverage = append(res.Coverage, correlate.CoverageGap{Source: "nvd", Reason: "incremental overlay is missing; not applying cached NVD severity. Run 'hfai update --full' to rebuild it", Advisory: true})
 		return
 	}
+	if generation && len(c.presentNVDYears()) == 0 {
+		res.Coverage = append(res.Coverage, correlate.CoverageGap{Source: "nvd", Reason: "local generation has no usable yearly feeds; not applying cached NVD severity. Run 'hfai update --full' to rebuild it", Advisory: true})
+		return
+	}
 	keys := make([]string, 0, len(years))
 	for y := range years {
 		keys = append(keys, y)
@@ -136,18 +140,24 @@ func applyNVDScore(f *correlate.Finding, s NVDSeverity) {
 	f.CVSSMetricType = s.Type
 }
 
-// NVDLocalBaseStatus reports whether a usable local NVD base exists and whether
+// NVDLocalBaseStatus reports whether a local NVD base or published generation exists and whether
 // it is stale (no update-state file, or coverage is older than
 // eight days). It performs no network I/O. A base exists
-// when at least one validated yearly feed is present, so leftover cache from the
-// previous "scan downloads NVD" behaviour still counts.
+// when a generation is published or at least one validated legacy yearly feed
+// is present. A damaged generation is reported as stale.
 func (c *Client) NVDLocalBaseStatus(now time.Time) (exists, stale bool) {
 	exists = len(c.presentNVDYears()) > 0
 	if !exists {
-		return false, true
+		_, generation := c.nvdPublishedDir()
+		return generation, true
 	}
-	if dir, generation := c.nvdPublishedDir(); generation && !nvdOverlayPresentAt(dir) {
-		return true, true
+	if dir, generation := c.nvdPublishedDir(); generation {
+		if !nvdOverlayPresentAt(dir) {
+			return true, true
+		}
+		if _, err := loadNVDOverlayAt(dir); err != nil {
+			return true, true
+		}
 	}
 	state, err := c.loadNVDState()
 	if err != nil || state == nil || state.LastUpdate == "" {

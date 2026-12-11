@@ -684,9 +684,7 @@ func TestNVDStateValidationFailsClosed(t *testing.T) {
 			schema = nvdStateSchema
 		}
 		base := fmt.Sprintf(`"schema_version":%d,"last_update":"2002-06-01T00:00:00Z","years":["2002"]`, schema)
-		if generation {
-			base += `,"year_hashes":{"2002":"hash"}`
-		}
+		base += `,"year_hashes":{"2002":"hash"}`
 		cases := map[string]string{
 			"object": `{}`, "null": `null`, "array": `[]`,
 			"empty years":         `{` + strings.Replace(base, `"years":["2002"]`, `"years":[]`, 1) + `}`,
@@ -701,6 +699,8 @@ func TestNVDStateValidationFailsClosed(t *testing.T) {
 		if generation {
 			cases["missing hash"] = `{` + strings.Replace(base, `,"year_hashes":{"2002":"hash"}`, `,"year_hashes":{}`, 1) + `}`
 		}
+		cases["extra hash"] = `{` + strings.Replace(base, `"2002":"hash"`, `"2002":"hash","2003":"hash"`, 1) + `}`
+		cases["extra file hash"] = `{` + base + `,"year_file_sha256":{"2003":"` + strings.Repeat("a", 64) + `"}}`
 		for name, data := range cases {
 			t.Run(fmt.Sprintf("generation=%t/%s", generation, name), func(t *testing.T) {
 				s := newNVDServer(t, updateDocs())
@@ -872,5 +872,51 @@ func TestNVDFullCoverageUsesEarliestDescriptor(t *testing.T) {
 	overlay, err := c.loadNVDOverlay()
 	if err != nil || overlay["CVE-2002-0001"] == nil || overlay["CVE-2002-0001"].Score != 9 {
 		t.Fatalf("overlay=%v err=%v", overlay, err)
+	}
+}
+
+// The feed data and CVE records in this test are synthetic.
+func TestNVDDamagedGenerationFailsClosed(t *testing.T) {
+	for _, damage := range []string{"unlisted blob", "no usable blobs", "missing overlay", "damaged manifest"} {
+		t.Run(damage, func(t *testing.T) {
+			s := newNVDServer(t, updateDocs())
+			c := s.client(t)
+			now := time.Date(2002, 6, 1, 0, 0, 0, 0, time.UTC)
+			runUpdate(t, c, now)
+			dir, _ := c.nvdPublishedDir()
+			switch damage {
+			case "unlisted blob":
+				if err := os.WriteFile(filepath.Join(dir, "nvdcve-2.0-2003.json.gz"), []byte("invalid"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			case "no usable blobs", "missing overlay", "damaged manifest":
+				if err := os.Remove(filepath.Join(dir, "nvdcve-2.0-2002.json.gz")); err != nil {
+					t.Fatal(err)
+				}
+				if damage == "missing overlay" {
+					if err := os.Remove(filepath.Join(dir, nvdOverlayName)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if damage == "damaged manifest" {
+					if err := os.WriteFile(filepath.Join(dir, nvdStateName), []byte("invalid"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if exists, stale := c.NVDLocalBaseStatus(now); !exists || !stale {
+				t.Fatalf("exists=%v stale=%v", exists, stale)
+			}
+			res := correlate.Result{Findings: []correlate.Finding{{CVE: "CVE-2002-0001", Exposure: correlate.Unknown}}}
+			c.EnrichNVD(context.Background(), &res)
+			if res.Findings[0].CVSSBaseScore != nil || len(res.Coverage) != 1 || !res.Coverage[0].Advisory || !strings.Contains(res.Coverage[0].Reason, "hfai update --full") {
+				t.Fatalf("result=%+v", res)
+			}
+			if damage == "unlisted blob" {
+				if _, err := c.UpdateNVD(context.Background(), NVDUpdateOptions{Now: now}); err == nil || !strings.Contains(err.Error(), "hfai update --full") {
+					t.Fatalf("update error: %v", err)
+				}
+			}
+		})
 	}
 }

@@ -119,6 +119,19 @@ func loadNVDStateAt(d string, generation bool) (*NVDUpdateState, error) {
 	if e = validateNVDState(s, generation); e != nil {
 		return nil, e
 	}
+	if generation {
+		entries, err := os.ReadDir(d)
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range entries {
+			if year, ok := nvdYearFromBlobName(entry.Name()); ok && !entry.IsDir() {
+				if _, listed := s.YearHashes[year]; !listed {
+					return nil, fmt.Errorf("unlisted NVD year blob %s", year)
+				}
+			}
+		}
+	}
 	return s, nil
 }
 
@@ -144,6 +157,11 @@ func validateNVDState(s *NVDUpdateState, generation bool) error {
 		seen[year] = true
 		if generation && strings.TrimSpace(s.YearHashes[year]) == "" {
 			return fmt.Errorf("missing NVD year hash for %s", year)
+		}
+	}
+	for year := range s.YearHashes {
+		if !seen[year] {
+			return fmt.Errorf("unlisted NVD year hash for %s", year)
 		}
 	}
 	for year, hash := range s.YearFileSHA256 {
