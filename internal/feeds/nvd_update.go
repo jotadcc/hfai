@@ -173,6 +173,20 @@ func validateNVDState(s *NVDUpdateState, generation bool) error {
 			return fmt.Errorf("missing NVD year hash for %s", year)
 		}
 	}
+	if generation {
+		maxYear := nvdFirstYear - 1
+		for _, year := range s.Years {
+			y, _ := strconv.Atoi(year) // Years were validated above.
+			if y > maxYear {
+				maxYear = y
+			}
+		}
+		for year := nvdFirstYear; year <= maxYear; year++ {
+			if !seen[strconv.Itoa(year)] {
+				return fmt.Errorf("NVD manifest lists no feed for %d; run 'hfai update --full'", year)
+			}
+		}
+	}
 	for year, hash := range s.YearHashes {
 		if !seen[year] {
 			return fmt.Errorf("unlisted NVD year hash for %s", year)

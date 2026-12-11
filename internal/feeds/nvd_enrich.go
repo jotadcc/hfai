@@ -91,7 +91,7 @@ func (c *Client) enrichNVDAt(dir string, generation bool, years map[string]map[s
 	sort.Strings(keys)
 	scoresByYear := map[string]map[string]NVDSeverity{}
 	for _, y := range keys {
-		scores, ok, err := c.localNVDYearAt(dir, generation, y, years[y])
+		scores, ok, _ := c.localNVDYearAt(dir, generation, y, years[y])
 		if !ok {
 			// Overlay entries can still cover some of this year's findings even
 			// when the yearly base is missing; only count the ones nothing covers.
@@ -102,11 +102,11 @@ func (c *Client) enrichNVDAt(dir string, generation bool, years map[string]map[s
 				}
 			}
 			if count > 0 {
-				reason := err
-				if reason == nil {
-					reason = errNoLocalNVDBase
+				reason := fmt.Sprintf("the local NVD database is missing or has a damaged feed for %s (%d findings); run 'hfai update' to repair it", y, count)
+				if !generation && len(c.presentNVDYears()) == 0 {
+					reason = fmt.Sprintf("severity unavailable for %d findings (%v); they stay at the uncertainty floor", count, errNoLocalNVDBase)
 				}
-				res.Coverage = append(res.Coverage, correlate.CoverageGap{Source: "nvd", Reason: fmt.Sprintf("severity unavailable for %d findings (%v); they stay at the uncertainty floor", count, reason), Advisory: true, FindingCount: count})
+				res.Coverage = append(res.Coverage, correlate.CoverageGap{Source: "nvd", Reason: reason, Advisory: true, FindingCount: count})
 			}
 			continue
 		}
