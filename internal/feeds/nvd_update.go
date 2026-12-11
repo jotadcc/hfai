@@ -440,6 +440,15 @@ func (c *Client) fullNVD(ctx context.Context, out io.Writer, now time.Time, base
 		set[y] = true
 		desc[strconv.Itoa(y)] = d
 	}
+	maxYear := nvdFirstYear - 1
+	for y := range set {
+		if y > maxYear {
+			maxYear = y
+		}
+	}
+	for y := nvdFirstYear; y <= maxYear; y++ {
+		set[y] = true
+	}
 	years := make([]string, 0, len(set))
 	for y := range set {
 		years = append(years, strconv.Itoa(y))

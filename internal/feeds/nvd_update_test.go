@@ -159,6 +159,51 @@ func runUpdate(t *testing.T, c *Client, now time.Time) NVDUpdateSummary {
 	return s
 }
 
+// The feed data in this test is synthetic.
+func TestNVDFullUpdateFillsGapBeforeCachedFutureYear(t *testing.T) {
+	docs := updateDocs()
+	for year := 2003; year <= 2025; year++ {
+		if year != 2024 {
+			docs["nvdcve-2.0-"+strconv.Itoa(year)] = `{"vulnerabilities":[]}`
+		}
+	}
+	s := newNVDServer(t, docs)
+	c := s.client(t)
+	if _, _, err := c.FetchNVDYearForUpdate(context.Background(), "2025", nil); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2023, 6, 1, 0, 0, 0, 0, time.UTC)
+	summary, err := c.UpdateNVD(context.Background(), NVDUpdateOptions{Now: now, Full: true})
+	if err == nil || len(summary.YearsFailed) != 1 || summary.YearsFailed[0] != "2024" {
+		t.Fatalf("summary=%+v error=%v", summary, err)
+	}
+	if _, published := c.nvdPublishedDir(); published {
+		t.Fatal("generation published despite missing metadata")
+	}
+
+	s.set("nvdcve-2.0-2024", `{"vulnerabilities":[]}`)
+	summary, err = c.UpdateNVD(context.Background(), NVDUpdateOptions{Now: now, Full: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, published := c.nvdPublishedDir()
+	if !published {
+		t.Fatal("generation was not published")
+	}
+	state, err := loadNVDStateAt(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.Years) != 2025-nvdFirstYear+1 {
+		t.Fatalf("years=%v", state.Years)
+	}
+	for i, year := range state.Years {
+		if want := strconv.Itoa(nvdFirstYear + i); year != want {
+			t.Fatalf("years[%d]=%s, want %s", i, year, want)
+		}
+	}
+}
+
 func TestUpdateNVDColdPublishesGeneration(t *testing.T) {
 	s := newNVDServer(t, updateDocs())
 	c := s.client(t)
