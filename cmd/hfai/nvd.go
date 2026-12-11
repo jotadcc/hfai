@@ -13,6 +13,7 @@ import (
 	"github.com/jotadcc/hfai/internal/cache"
 	"github.com/jotadcc/hfai/internal/correlate"
 	"github.com/jotadcc/hfai/internal/feeds"
+	"github.com/jotadcc/hfai/internal/progress"
 )
 
 // Terminal detection and stdin are injected so the missing-database prompt is
@@ -47,8 +48,21 @@ var updateNVD = func(ctx context.Context, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	_, err = feeds.NewClient(c).UpdateNVD(ctx, feeds.NVDUpdateOptions{Now: now(), Out: out})
+	_, err = feeds.NewClient(c).UpdateNVD(ctx, feeds.NVDUpdateOptions{Now: now(), Out: out, Progress: updateProgress(ctx)})
 	return err
+}
+
+type updateProgressKey struct{}
+
+func updateProgress(ctx context.Context) feeds.NVDProgress {
+	p, _ := ctx.Value(updateProgressKey{}).(feeds.NVDProgress)
+	return p
+}
+func withUpdateProgress(ctx context.Context, stderr io.Writer) context.Context {
+	if progress.Live(stderrIsTerminal) {
+		return context.WithValue(ctx, updateProgressKey{}, progress.New(stderr, true))
+	}
+	return ctx
 }
 
 const nvdNoBaseExplain = "No local NVD (National Vulnerability Database, run by NIST) database found. Without it, results may be imprecise.\nRunning 'hfai update' downloads the database so findings can be enriched with CVSS severity."
@@ -85,7 +99,7 @@ func applyNVD(ctx context.Context, stdout, stderr io.Writer, res *correlate.Resu
 			asked, yes = askNVDUpdate(stderr, opts.jsonOutput)
 		}
 		if yes {
-			if err := updateNVD(ctx, stderr); err != nil {
+			if err := updateNVD(withUpdateProgress(ctx, stderr), stderr); err != nil {
 				if errors.Is(err, feeds.ErrNVDUpdateInProgress) {
 					fmt.Fprintf(stderr, "%v Continuing without NVD.\n", err)
 				} else {
@@ -138,13 +152,28 @@ func updateCommand(stdout, stderr io.Writer, full bool) int {
 			if err != nil {
 				return err
 			}
-			_, err = feeds.NewClient(c).UpdateNVD(ctx, feeds.NVDUpdateOptions{Now: now(), Out: out, Full: true})
+			_, err = feeds.NewClient(c).UpdateNVD(ctx, feeds.NVDUpdateOptions{Now: now(), Out: out, Full: true, Progress: updateProgress(ctx)})
 			return err
 		}
 	}
-	if err := runUpdate(context.Background(), stdout); err != nil {
+	counted := &updateOutput{Writer: stdout}
+	if err := runUpdate(withUpdateProgress(context.Background(), stderr), counted); err != nil {
 		fmt.Fprintf(stderr, "update: %v\n", err)
 		return 1
 	}
+	if counted.bytes == 0 {
+		fmt.Fprintln(stdout, "NVD update complete.")
+	}
 	return 0
+}
+
+type updateOutput struct {
+	io.Writer
+	bytes int
+}
+
+func (w *updateOutput) Write(p []byte) (int, error) {
+	n, err := w.Writer.Write(p)
+	w.bytes += n
+	return n, err
 }

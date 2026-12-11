@@ -19,6 +19,7 @@ import (
 
 	"github.com/jotadcc/hfai/internal/cache"
 	"github.com/jotadcc/hfai/internal/correlate"
+	"github.com/jotadcc/hfai/internal/progress"
 )
 
 type nvdServer struct {
@@ -1043,4 +1044,178 @@ func TestUpdateLockPreventsGCAndRequests(t *testing.T) {
 	}
 	lock.Close()
 	runUpdate(t, c, time.Date(2002, 6, 1, 0, 0, 0, 0, time.UTC))
+}
+
+type recordedProgress struct {
+	labels           []string
+	updates          [][2]int64
+	finishes, aborts int
+	etas             []time.Duration
+}
+
+func (p *recordedProgress) Start(label, unit string, total int64) { p.labels = append(p.labels, label) }
+func (p *recordedProgress) Update(done, total int64) {
+	p.updates = append(p.updates, [2]int64{done, total})
+}
+func (p *recordedProgress) Clear()                 {}
+func (p *recordedProgress) Finish()                { p.finishes++ }
+func (p *recordedProgress) Abort()                 { p.aborts++ }
+func (p *recordedProgress) SetETA(d time.Duration) { p.etas = append(p.etas, d) }
+
+func TestNVDProgressMultipleChunks(t *testing.T) {
+	s := newNVDServer(t, updateDocs())
+	c := s.client(t)
+	now := time.Date(2002, 6, 1, 0, 0, 0, 0, time.UTC)
+	runUpdate(t, c, now)
+	// These records and identifiers are synthetic.
+	for i := 0; i < nvdGapPageSize+1; i++ {
+		s.records = append(s.records, apiRecord(fmt.Sprintf("CVE-2002-%04d", i+2), now.Add(time.Hour), 5))
+	}
+	p := &recordedProgress{}
+	_, err := c.UpdateNVD(context.Background(), NVDUpdateOptions{Now: now.Add(65 * 24 * time.Hour), Progress: p})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(p.labels) != "[NVD API chunk 1/3, page NVD API chunk 2/3, page NVD API chunk 3/3, page]" || fmt.Sprint(p.updates) != "[[1 2] [2 2] [1 1] [1 1]]" || p.finishes != 3 {
+		t.Fatalf("progress=%+v", p)
+	}
+	if len(p.etas) != 4 || p.etas[0] != 5*nvdGapSpacing || p.etas[3] != 0 {
+		t.Fatalf("ETA=%v", p.etas)
+	}
+}
+
+func TestNVDProgressSharedWriter(t *testing.T) {
+	s := newNVDServer(t, updateDocs())
+	c := s.client(t)
+	now := time.Date(2002, 6, 1, 0, 0, 0, 0, time.UTC)
+	runUpdate(t, c, now)
+	var out strings.Builder
+	_, err := c.UpdateNVD(context.Background(), NVDUpdateOptions{Now: now.Add(time.Hour), Out: &out, Progress: progress.New(&out, true)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := out.String()
+	i := strings.Index(text, "Applying 0 modified CVEs")
+	if i < 1 || text[i-1] != '\r' {
+		t.Fatalf("text was not preceded by a cleared line: %q", text)
+	}
+	end := strings.IndexByte(text[i:], '\n') + i
+	if end < i || end+1 >= len(text) || text[end+1] != '\r' || !strings.Contains(text[end+1:], "chunk 1/1") {
+		t.Fatalf("progress was not redrawn: %q", text)
+	}
+}
+
+func TestNVDProgressClearedOnFailureAndCancel(t *testing.T) {
+	for _, cancelRequest := range []bool{false, true} {
+		t.Run(fmt.Sprint(cancelRequest), func(t *testing.T) {
+			s := newNVDServer(t, updateDocs())
+			c := s.client(t)
+			now := time.Date(2002, 6, 1, 0, 0, 0, 0, time.UTC)
+			runUpdate(t, c, now)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if cancelRequest {
+				s.onAPI = func(int) { cancel() }
+			} else {
+				s.apiStatus = http.StatusServiceUnavailable
+			}
+			var live strings.Builder
+			_, err := c.UpdateNVD(ctx, NVDUpdateOptions{Now: now.Add(time.Hour), Progress: progress.New(&live, true)})
+			if err == nil || !strings.HasSuffix(live.String(), "\r") {
+				t.Fatalf("err=%v progress=%q", err, live.String())
+			}
+		})
+	}
+}
+
+type interruptedBody struct {
+	io.ReadCloser
+	read bool
+}
+
+func (b *interruptedBody) Read(p []byte) (int, error) {
+	if b.read {
+		return 0, io.ErrUnexpectedEOF
+	}
+	b.read = true
+	if len(p) > 16 {
+		p = p[:16]
+	}
+	return b.ReadCloser.Read(p)
+}
+
+type retryTransport struct {
+	base        http.RoundTripper
+	interrupted bool
+	path        string
+}
+
+func (t *retryTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(r)
+	if err == nil && strings.HasSuffix(r.URL.Path, "2002.json.gz") && !t.interrupted {
+		t.interrupted = true
+		t.path = r.URL.Path
+		resp.Body = &interruptedBody{ReadCloser: resp.Body}
+	}
+	return resp, err
+}
+func TestNVDProgressDownloadRetry(t *testing.T) {
+	s := newNVDServer(t, updateDocs())
+	transport := &retryTransport{base: http.DefaultTransport}
+	ch, err := cache.New(cache.Config{Root: t.TempDir(), HTTPClient: &http.Client{Transport: transport}, Sleep: func(time.Duration) {}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := NewClient(ch)
+	c.NVDFeedURL = s.srv.URL
+	p := &recordedProgress{}
+	_, err = c.UpdateNVD(context.Background(), NVDUpdateOptions{Now: time.Date(2002, 6, 1, 0, 0, 0, 0, time.UTC), Progress: p})
+	if err != nil || !transport.interrupted || s.hit(transport.path) != 2 {
+		t.Fatalf("err=%v path=%s hits=%d", err, transport.path, s.hit(transport.path))
+	}
+	var last int64
+	for _, u := range p.updates {
+		if u[0] < last || u[0] > u[1] {
+			t.Fatalf("updates=%v", p.updates)
+		}
+		last = u[0]
+	}
+	if len(p.updates) < 3 || p.updates[len(p.updates)-1][0] != p.updates[len(p.updates)-1][1] {
+		t.Fatalf("updates=%v", p.updates)
+	}
+}
+
+// The feed and records are synthetic.
+func TestNVDProgressAndSuccessfulOutput(t *testing.T) {
+	s := newNVDServer(t, updateDocs())
+	c := s.client(t)
+	now := time.Date(2002, 6, 1, 0, 0, 0, 0, time.UTC)
+	p := &recordedProgress{}
+	var out strings.Builder
+	_, err := c.UpdateNVD(context.Background(), NVDUpdateOptions{Now: now, Out: &out, Progress: p})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Len() == 0 || len(p.updates) == 0 || p.finishes == 0 {
+		t.Fatalf("output=%q progress=%+v", out.String(), p)
+	}
+	last := int64(0)
+	for _, u := range p.updates {
+		if u[0] < last || u[0] > u[1] {
+			t.Fatalf("updates=%v", p.updates)
+		}
+		last = u[0]
+	}
+	if u := p.updates[len(p.updates)-1]; u[0] != u[1] {
+		t.Fatalf("last=%v", u)
+	}
+	p = &recordedProgress{}
+	out.Reset()
+	_, err = c.UpdateNVD(context.Background(), NVDUpdateOptions{Now: now.Add(time.Hour), Out: &out, Progress: p})
+	if err != nil || !strings.Contains(out.String(), "up to date") {
+		t.Fatalf("err=%v output=%q", err, out.String())
+	}
+	if len(p.labels) != 1 || !strings.Contains(p.labels[0], "chunk 1/1") || len(p.updates) != 1 || p.updates[0] != [2]int64{1, 1} {
+		t.Fatalf("progress=%+v", p)
+	}
 }

@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jotadcc/hfai/internal/cache"
 )
 
 const (
@@ -44,10 +46,27 @@ type NVDUpdateState struct {
 }
 
 type NVDUpdateOptions struct {
-	Now  time.Time
-	Out  io.Writer
-	Full bool
+	Now      time.Time
+	Out      io.Writer
+	Full     bool
+	Progress NVDProgress
 }
+
+// NVDProgress receives progress updates for downloads and API requests.
+type NVDProgress interface {
+	Start(label, unit string, total int64)
+	Update(done, total int64)
+	Clear()
+	Finish()
+	Abort()
+}
+type nvdProgressKey struct{}
+
+func nvdProgress(ctx context.Context) NVDProgress {
+	p, _ := ctx.Value(nvdProgressKey{}).(NVDProgress)
+	return p
+}
+
 type NVDUpdateSummary struct {
 	Incremental, UpToDate, GapUpdate          bool
 	CVEsApplied                               int
@@ -214,6 +233,10 @@ func (c *Client) errIfNoUsableNVD() error {
 }
 
 func (c *Client) UpdateNVD(ctx context.Context, o NVDUpdateOptions) (NVDUpdateSummary, error) {
+	if o.Progress != nil {
+		ctx = context.WithValue(ctx, nvdProgressKey{}, o.Progress)
+		defer o.Progress.Abort()
+	}
 	lock, err := AcquireNVDUpdateLock(c.cache.Root())
 	if err != nil {
 		return NVDUpdateSummary{}, err
@@ -311,6 +334,7 @@ func (c *Client) UpdateNVD(ctx context.Context, o NVDUpdateOptions) (NVDUpdateSu
 	// Repairs prune old overlay entries, so publish only after the entire replay
 	// succeeds. Ordinary incremental runs continue to publish each chunk.
 	var staged *overlayDelta
+	pagesSeen := 0
 	if len(repairs) > 0 {
 		staged = &overlayDelta{ups: map[string]NVDSeverity{}}
 	}
@@ -339,12 +363,30 @@ func (c *Client) UpdateNVD(ctx context.Context, o NVDUpdateOptions) (NVDUpdateSu
 		if end.After(o.Now) || i == chunks-1 {
 			end = o.Now
 		}
+		if o.Progress != nil {
+			o.Progress.Clear()
+		}
 		fmt.Fprintf(o.Out, "NVD API chunk %d/%d through %s\n", i+1, chunks, end.UTC().Format(time.RFC3339))
+		if o.Progress != nil {
+			o.Progress.Start(fmt.Sprintf("NVD API chunk %d/%d, page", i+1, chunks), "steps", 1)
+		}
 		queryStart := cursor
 		if i > 0 {
 			queryStart = queryStart.Add(time.Hour)
 		}
+		ctx = context.WithValue(ctx, gapProgressKey{}, gapProgress{chunk: i, chunks: chunks, pagesSeen: pagesSeen})
 		delta, count, downloaded, e := c.fetchNVDGap(ctx, o.Out, queryStart, end)
+		pagesSeen += (count + nvdGapPageSize - 1) / nvdGapPageSize
+		if count == 0 {
+			pagesSeen++
+		}
+		if o.Progress != nil {
+			if e == nil {
+				o.Progress.Finish()
+			} else {
+				o.Progress.Abort()
+			}
+		}
 		if e != nil {
 			return c.nvdIncrementalError(ctx, o.Out, e)
 		}
@@ -604,11 +646,25 @@ func (c *Client) publishNVD(ctx context.Context, out io.Writer, now, covered tim
 		}
 		changed[y] = true
 		s.EstimatedBytes += d.meta.gzSize
-		fmt.Fprintf(out, "  %s (%s) ... ", y, humanBytes(d.meta.gzSize))
+		p := nvdProgress(ctx)
+		if p == nil {
+			fmt.Fprintf(out, "  %s (%s) ... ", y, humanBytes(d.meta.gzSize))
+		}
+		if p != nil {
+			p.Start("NVD "+y+fmt.Sprintf(" feed %d/%d", len(s.YearsUpdated)+len(s.YearsUnchanged)+1, len(years)), "bytes", d.meta.gzSize)
+		}
 		if e := c.downloadNVDYear(ctx, stage, y, d); e != nil {
+			if p != nil {
+				p.Abort()
+				fmt.Fprintf(out, "  %s (%s) ... ", y, humanBytes(d.meta.gzSize))
+			}
 			s.YearsFailed = append(s.YearsFailed, y)
 			fmt.Fprintf(out, "failed: %v\n", e)
 		} else {
+			if p != nil {
+				p.Finish()
+				fmt.Fprintf(out, "  %s (%s) ... ", y, humanBytes(d.meta.gzSize))
+			}
 			s.YearsUpdated = append(s.YearsUpdated, y)
 			s.BytesDownloaded += d.meta.gzSize
 			fmt.Fprintln(out, "done")
@@ -681,6 +737,26 @@ func (c *Client) publishNVD(ctx context.Context, out io.Writer, now, covered tim
 }
 func (c *Client) downloadNVDYear(ctx context.Context, dir, y string, d nvdDescriptor) error {
 	n := "nvdcve-2.0-" + y
+	if p := nvdProgress(ctx); p != nil {
+		var reported int64
+		ctx = cache.WithProgress(ctx, func(done, total int64) {
+			if d.meta.gzSize > 0 {
+				total = d.meta.gzSize
+			}
+			if total > 0 && done > total {
+				done = total
+			}
+			if done < reported {
+				done = reported
+			} else {
+				reported = done
+			}
+			if total <= 0 {
+				total = d.meta.gzSize
+			}
+			p.Update(done, total)
+		})
+	}
 	b, status, e := c.cache.Get(ctx, "nvd", trimSlash(c.NVDFeedURL)+"/"+n+".json.gz", c.NVDUpdateTimeout)
 	if e != nil || status != 200 {
 		if e == nil {
@@ -861,6 +937,9 @@ func (c *Client) gcNVD(legacy bool) {
 	}
 }
 
+type gapProgressKey struct{}
+type gapProgress struct{ chunk, chunks, pagesSeen int }
+
 // fetchNVDGap collects and validates every page before publishing anything.
 func (c *Client) fetchNVDGap(ctx context.Context, out io.Writer, last, now time.Time) (*overlayDelta, int, int64, error) {
 	type page struct {
@@ -943,7 +1022,26 @@ func (c *Client) fetchNVDGap(ctx context.Context, out io.Writer, last, now time.
 			if pages == 0 {
 				pages = 1
 			}
+			if p := nvdProgress(ctx); p != nil {
+				p.Clear()
+			}
 			fmt.Fprintf(out, "Applying %d modified CVEs (%d requests, about %ds)...\n", total, pages, (pages-1)*int(spacing/time.Second))
+		}
+		if p := nvdProgress(ctx); p != nil {
+			pages := (total + nvdGapPageSize - 1) / nvdGapPageSize
+			if pages < 1 {
+				pages = 1
+			}
+			done := index/nvdGapPageSize + 1
+			if g, ok := ctx.Value(gapProgressKey{}).(gapProgress); ok {
+				remaining := pages - done
+				average := (g.pagesSeen + pages + g.chunk) / (g.chunk + 1)
+				remaining += (g.chunks - g.chunk - 1) * average
+				if timed, ok := p.(interface{ SetETA(time.Duration) }); ok {
+					timed.SetETA(time.Duration(remaining) * spacing)
+				}
+			}
+			p.Update(int64(done), int64(pages))
 		}
 		if *p.Total != total || len(p.Vulnerabilities) != min(nvdGapPageSize, total-index) || (*p.Results < len(p.Vulnerabilities) || *p.Results > nvdGapPageSize) {
 			return nil, 0, 0, fmt.Errorf("inconsistent API pagination")
