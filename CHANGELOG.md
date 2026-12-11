@@ -5,6 +5,8 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- Show a live activity indicator during terminal scans.
+
 - Show update progress and estimated time remaining on terminals.
 - Suppress live update progress during scans with `--quiet` or `--json`.
 
