@@ -159,9 +159,13 @@ func validateNVDState(s *NVDUpdateState, generation bool) error {
 			return fmt.Errorf("missing NVD year hash for %s", year)
 		}
 	}
-	for year := range s.YearHashes {
+	for year, hash := range s.YearHashes {
 		if !seen[year] {
 			return fmt.Errorf("unlisted NVD year hash for %s", year)
+		}
+		decoded, err := hex.DecodeString(hash)
+		if err != nil || len(decoded) != sha256.Size {
+			return fmt.Errorf("invalid NVD year hash for %s", year)
 		}
 	}
 	for year, hash := range s.YearFileSHA256 {

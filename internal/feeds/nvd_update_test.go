@@ -684,7 +684,8 @@ func TestNVDStateValidationFailsClosed(t *testing.T) {
 			schema = nvdStateSchema
 		}
 		base := fmt.Sprintf(`"schema_version":%d,"last_update":"2002-06-01T00:00:00Z","years":["2002"]`, schema)
-		base += `,"year_hashes":{"2002":"hash"}`
+		hash := strings.Repeat("a", 64)
+		base += `,"year_hashes":{"2002":"` + hash + `"}`
 		cases := map[string]string{
 			"object": `{}`, "null": `null`, "array": `[]`,
 			"empty years":         `{` + strings.Replace(base, `"years":["2002"]`, `"years":[]`, 1) + `}`,
@@ -695,11 +696,13 @@ func TestNVDStateValidationFailsClosed(t *testing.T) {
 			"duplicate year":      `{` + strings.Replace(base, `"years":["2002"]`, `"years":["2002","2002"]`, 1) + `}`,
 			"wrong type":          `{` + strings.Replace(base, `"years":["2002"]`, `"years":42`, 1) + `}`,
 			"bad file hash":       `{` + base + `,"year_file_sha256":{"2002":"bad"}}`,
+			"short year hash":     `{` + strings.Replace(base, hash, "bad", 1) + `}`,
+			"non-hex year hash":   `{` + strings.Replace(base, hash, strings.Repeat("z", 64), 1) + `}`,
 		}
 		if generation {
-			cases["missing hash"] = `{` + strings.Replace(base, `,"year_hashes":{"2002":"hash"}`, `,"year_hashes":{}`, 1) + `}`
+			cases["missing hash"] = `{` + strings.Replace(base, `,"year_hashes":{"2002":"`+hash+`"}`, `,"year_hashes":{}`, 1) + `}`
 		}
-		cases["extra hash"] = `{` + strings.Replace(base, `"2002":"hash"`, `"2002":"hash","2003":"hash"`, 1) + `}`
+		cases["extra hash"] = `{` + strings.Replace(base, `"2002":"`+hash+`"`, `"2002":"`+hash+`","2003":"`+hash+`"`, 1) + `}`
 		cases["extra file hash"] = `{` + base + `,"year_file_sha256":{"2003":"` + strings.Repeat("a", 64) + `"}}`
 		for name, data := range cases {
 			t.Run(fmt.Sprintf("generation=%t/%s", generation, name), func(t *testing.T) {
@@ -750,6 +753,13 @@ func TestNVDStateValidationFailsClosed(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestNVDLegacyStateAllowsAbsentYearHash(t *testing.T) {
+	state := &NVDUpdateState{SchemaVersion: 1, LastUpdate: "2002-06-01T00:00:00Z", Years: []string{"2002"}}
+	if err := validateNVDState(state, false); err != nil {
+		t.Fatal(err)
 	}
 }
 
