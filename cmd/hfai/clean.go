@@ -50,14 +50,23 @@ func cleanCommand(stdout, stderr io.Writer, all, yes bool) int {
 		fmt.Fprintf(stderr, "clean: refusing to delete %s outside the cache root %s\n", target, root)
 		return 4
 	}
-	entries, err := os.ReadDir(root)
-	if os.IsNotExist(err) || (err == nil && len(entries) == 0) {
+	_, err = os.Lstat(target)
+	absent := os.IsNotExist(err)
+	if all && err == nil {
+		entries, readErr := os.ReadDir(root)
+		if readErr == nil {
+			absent = true
+			for _, entry := range entries {
+				if entry.Name() != feeds.NVDLockName && entry.Name() != feeds.NVDUpdateLockName {
+					absent = false
+					break
+				}
+			}
+		}
+	}
+	if absent {
 		fmt.Fprintf(stdout, "Nothing to delete: %s is not present (%s).\n", desc, target)
 		return 0
-	}
-	if err != nil {
-		fmt.Fprintf(stderr, "clean: cannot acquire the update lock: %v\n", err)
-		return 4
 	}
 
 	updateLock, err := feeds.AcquireNVDUpdateLock(root)

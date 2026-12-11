@@ -5,6 +5,8 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- Avoid listing the cache root for default clean and treat preserved lock files as an empty cache.
+
 - Keep NVD API keys on the original host across redirects, avoid creating cache locks for an empty cache, and report lock failures accurately.
 
 - Serialize NVD updates with a separate lock and prevent cleaning during an update; scans remain concurrent.
