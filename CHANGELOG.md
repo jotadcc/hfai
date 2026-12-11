@@ -5,6 +5,8 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- Serialize NVD updates with a separate lock and prevent cleaning during an update; scans remain concurrent.
+
 - Reuse intact NVD yearly feeds and incrementally publish API changes; add `hfai update --full` for a complete rebuild.
 
 - Improve installer PATH setup and explain NVD in user-facing text.

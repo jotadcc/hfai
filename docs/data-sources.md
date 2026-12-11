@@ -183,6 +183,14 @@ usable, including any completed chunks. The command exits 1; retry later or run
 `hfai update --full` to rebuild all yearly feeds and discard the old overlay.
 A normal update never refreshes an intact yearly feed, even the current year.
 
+**Update concurrency.** Updates take a separate non-blocking exclusive flock on
+`nvd-update.lock` beside `nvd/` for the entire run. A competing update exits 1
+with a notice; clean also refuses while an update is running. Scans do not take
+this lock: they pin immutable generations and publication swaps the pointer
+atomically. Both lock files remain after `hfai clean --all` to preserve their
+inodes. The operating system releases flock locks on process death, so no stale
+lock cleanup is needed. Unsupported flock operations fail with an error.
+
 **State and publication.** Each update is assembled under `nvd/staging-<id>/`
 and renamed to an immutable `nvd/gen-<id>/` only after its yearly blobs,
 descriptors, indexes, overlay and `manifest.json` have been written and synced.

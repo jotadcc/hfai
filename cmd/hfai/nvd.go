@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -85,7 +86,11 @@ func applyNVD(ctx context.Context, stdout, stderr io.Writer, res *correlate.Resu
 		}
 		if yes {
 			if err := updateNVD(ctx, stderr); err != nil {
-				fmt.Fprintf(stderr, "hfai update failed: %v; continuing without NVD\n", err)
+				if errors.Is(err, feeds.ErrNVDUpdateInProgress) {
+					fmt.Fprintf(stderr, "%v Continuing without NVD.\n", err)
+				} else {
+					fmt.Fprintf(stderr, "hfai update failed: %v; continuing without NVD\n", err)
+				}
 				res.Coverage = append(res.Coverage, nvdNoBaseGap())
 				return
 			}

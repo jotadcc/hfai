@@ -1,6 +1,8 @@
 package feeds
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -11,10 +13,45 @@ import (
 const (
 	// NVDLockName is the flock file kept beside the nvd/ directory so clean
 	// can delete nvd/ without unlinking the lock it holds.
-	NVDLockName     = "nvd.lock"
-	nvdCurrentName  = "current"
-	nvdPreviousName = "previous"
+	NVDLockName = "nvd.lock"
+	// NVDUpdateLockName serializes updates and clean without blocking scans.
+	NVDUpdateLockName = "nvd-update.lock"
+	nvdCurrentName    = "current"
+	nvdPreviousName   = "previous"
 )
+
+// ErrNVDUpdateInProgress identifies a concurrent NVD update or clean.
+var ErrNVDUpdateInProgress = errors.New("NVD update already running")
+
+type nvdUpdateLockedError struct{ path string }
+
+func (e *nvdUpdateLockedError) Error() string {
+	return fmt.Sprintf("Another hfai update is already running (lock %s). Wait for it to finish and try again.", e.path)
+}
+func (e *nvdUpdateLockedError) Unwrap() error { return ErrNVDUpdateInProgress }
+
+// AcquireNVDUpdateLock takes the non-blocking update lock. Close the returned
+// file to release it; the lock is also released automatically on process death.
+func AcquireNVDUpdateLock(cacheRoot string) (*os.File, error) {
+	if err := os.MkdirAll(cacheRoot, 0o755); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(cacheRoot, NVDUpdateLockName)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	ok, err := TryLockNVDExclusive(f)
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if !ok {
+		_ = f.Close()
+		return nil, &nvdUpdateLockedError{path: path}
+	}
+	return f, nil
+}
 
 // NVDLockPath returns the flock path beside nvd/ under the cache root.
 func NVDLockPath(cacheRoot string) string {
