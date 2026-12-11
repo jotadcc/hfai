@@ -9,6 +9,8 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Reject incomplete NVD generation manifests and direct users to rebuild them.
 - Explain missing or damaged NVD yearly feeds and how to repair them.
+- Show a live activity indicator during terminal scans.
+
 - Show update progress and estimated time remaining on terminals.
 - Show update progress on stderr with terminal-width-aware display and print the final summary on stdout.
 - Suppress live update progress during scans with `--quiet` or `--json`.
