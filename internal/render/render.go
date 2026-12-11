@@ -8,9 +8,12 @@ import (
 	"fmt"
 	version "github.com/knqyf263/go-deb-version"
 	"io"
+	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/jotadcc/hfai/internal/correlate"
@@ -52,10 +55,11 @@ const (
 )
 
 type writer struct {
-	w     io.Writer
-	color bool
-	width int
-	err   error
+	w         io.Writer
+	color     bool
+	width     int
+	err       error
+	truncated bool
 }
 
 func (p *writer) printf(format string, args ...any) {
@@ -139,7 +143,7 @@ func Summary(w io.Writer, res score.Result, findings []correlate.Finding, nonRun
 	if len(res.Notices) > 0 {
 		p.printf("\n%s\n", p.paint(colorBold, "Notices"))
 		for _, n := range res.Notices {
-			for i, line := range wrap(n, width-4) {
+			for i, line := range wrap(cleanText(n), width-4) {
 				p.printf("  %s%s\n", bullet(i), line)
 			}
 		}
@@ -148,29 +152,51 @@ func Summary(w io.Writer, res score.Result, findings []correlate.Finding, nonRun
 	if len(res.Gaps) > 0 {
 		p.printf("\n%s\n", p.paint(colorBold, "Could not assess"))
 		for _, g := range res.Gaps {
-			for i, line := range wrap(g, width-4) {
+			for i, line := range wrap(cleanText(g), width-4) {
 				p.printf("  %s%s\n", bullet(i), line)
 			}
 		}
 	}
-	if len(res.Notes) > 0 && !opts.Detailed {
-		msg := "Some data is incomplete or out of date (see --detailed)"
-		if res.IncompleteFindings > 0 {
-			msg = fmt.Sprintf("%d findings have incomplete data (see --detailed)", res.IncompleteFindings)
-		}
-		p.printf("\n")
-		p.printWrapped("", p.icon("⚠", "Warning:")+" "+msg)
-	}
-	if len(res.Notes) > 0 && opts.Detailed {
+	if len(res.Notes) > 0 {
 		p.printf("\n%s\n", p.paint(colorBold, "Data quality"))
-		for _, n := range res.Notes {
+		hidden := 0
+		for i, n := range res.Notes {
+			n = cleanText(n)
+			if !opts.Detailed {
+				hiddenNote := i >= 2
+				sentences := strings.Split(n, ". ")
+				var kept []string
+				for i, sentence := range sentences {
+					if (i != 0 || hiddenNote) && !strings.Contains(sentence, "hfai update") && !strings.Contains(sentence, "--full") {
+						p.truncated = true
+						continue
+					}
+					if i < len(sentences)-1 {
+						sentence += "."
+					}
+					kept = append(kept, sentence)
+				}
+				short := strings.Join(kept, " ")
+				if short == "" && hiddenNote {
+					hidden++
+					continue
+				}
+				n = notePath.ReplaceAllStringFunc(short, func(path string) string { return filepath.Base(path) })
+				if n != short {
+					p.truncated = true
+				}
+			}
 			for i, line := range wrap(n, width-4) {
 				p.printf("  %s%s\n", bullet(i), line)
 			}
 		}
+		if hidden > 0 {
+			p.printf("  (+%d more in --detailed)\n", hidden)
+			p.truncated = true
+		}
 	}
 
-	otherKernels(p, nonRunningKernels)
+	otherKernels(p, nonRunningKernels, opts.Detailed)
 
 	if !res.Unavailable {
 		if opts.Detailed {
@@ -182,7 +208,23 @@ func Summary(w io.Writer, res score.Result, findings []correlate.Finding, nonRun
 	actions(p, res, opts)
 	findingsList(p, res, findings, opts)
 	informationalFindings(p, res, opts)
+	if p.truncated {
+		p.printf("\n")
+		p.printWrapped("", "Showing the top items only. Run hfai --detailed for the full list.")
+	}
 	return p.err
+}
+
+var notePath = regexp.MustCompile(`/(?:[^\s/]+/)+[^\s]+`)
+
+func cleanText(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
+	return strings.Join(strings.Fields(s), " ")
 }
 
 // informationalFindings lists the Debian "unimportant" findings scored at zero
@@ -194,6 +236,7 @@ func informationalFindings(p *writer, res score.Result, opts Options) {
 		return
 	}
 	if !opts.Detailed {
+		p.truncated = true
 		p.printf("\n%s\n", p.paint(colorDim, fmt.Sprintf("%d low-priority Debian notes are not scored; see --detailed", len(res.Informational))))
 		return
 	}
@@ -201,12 +244,7 @@ func informationalFindings(p *writer, res score.Result, opts Options) {
 	for _, l := range wrap("marked unimportant by Debian; shown with their real exposure, not counted toward the score", p.width-2) {
 		p.printf("  %s\n", p.paint(colorDim, l))
 	}
-	const maxShown = 15
-	for i, inf := range res.Informational {
-		if i == maxShown {
-			p.printf("  ... and %d more\n", len(res.Informational)-maxShown)
-			break
-		}
+	for _, inf := range res.Informational {
 		cve := inf.CVE
 		if cve == "" {
 			cve = "(no CVE)"
@@ -224,14 +262,15 @@ func informationalFindings(p *writer, res score.Result, opts Options) {
 // the running kernel image is scored (docs/scoring.md §Running kernel is the
 // only scored kernel image); these are shown for transparency, with no score or
 // exposure, and collapsed to a count when there are many.
-func otherKernels(p *writer, imgs []correlate.NonRunningKernelImage) {
+func otherKernels(p *writer, imgs []correlate.NonRunningKernelImage, detailed bool) {
 	if len(imgs) == 0 {
 		return
 	}
 	p.printf("\n%s\n", p.paint(colorBold, "Other installed kernel images (not scored)"))
 	const maxShown = 3
 	for i, img := range imgs {
-		if i == maxShown {
+		if !detailed && i == maxShown {
+			p.truncated = true
 			p.printf("  %s\n", p.paint(colorDim, fmt.Sprintf("... and %d more", len(imgs)-maxShown)))
 			break
 		}
@@ -370,6 +409,7 @@ func explainSimple(p *writer, res score.Result) {
 		p.printf("  No exposed findings contribute to the score.\n")
 	}
 	if res.Explain.Tail.Count > 0 {
+		p.truncated = true
 		p.printf("  and %d more packages add to the score\n", res.Explain.Tail.Count)
 	}
 }
@@ -459,7 +499,8 @@ func actions(p *writer, res score.Result, opts Options) {
 		g.statuses[remediationText(a.Status)] = true
 	}
 	for i, key := range order {
-		if !opts.Detailed && i == 8 {
+		if !opts.Detailed && i == 5 {
+			p.truncated = true
 			p.printf("  ... and %d more (use --detailed to see all)\n", len(order)-i)
 			break
 		}
@@ -756,9 +797,9 @@ func findingsList(p *writer, res score.Result, findings []correlate.Finding, opt
 		shown := len(list)
 		limit := opts.MaxFindings
 		if limit <= 0 {
-			limit = 9
-			if opts.Detailed {
-				limit = 15
+			limit = len(list)
+			if !opts.Detailed {
+				limit = 5
 			}
 		}
 		if shown > limit {
@@ -781,14 +822,15 @@ func findingsList(p *writer, res score.Result, findings []correlate.Finding, opt
 	}
 	limit := opts.MaxFindings
 	if limit <= 0 {
-		limit = 9
-		if opts.Detailed {
-			limit = 15
+		limit = len(list)
+		if !opts.Detailed {
+			limit = 5
 		}
 	}
 	for i, c := range list {
 		if i == limit {
-			p.printf("  ... and %d more\n", len(list)-limit)
+			p.truncated = true
+			p.printf("  ... and %d more (use --detailed to see all)\n", len(list)-limit)
 			break
 		}
 		cve := c.CVE

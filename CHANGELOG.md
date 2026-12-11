@@ -5,6 +5,10 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- Keep data-quality recovery commands in the default scan summary and sanitize control characters in notes, notices, and gaps.
+
+- Shorten the default scan summary and add `--verbose` and `-v` aliases for the complete `--detailed` view.
+
 - Avoid listing the cache root for default clean and treat preserved lock files as an empty cache.
 
 - Keep NVD API keys on the original host across redirects, avoid creating cache locks for an empty cache, and report lock failures accurately.

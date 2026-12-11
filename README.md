@@ -220,7 +220,7 @@ Flags:
                          without asking, then scan
   --quiet                (scan) suppress scan progress
   --json                 (scan) output JSON
-  --detailed             (scan) show the full explanation
+  --detailed, --verbose, -v  (scan) show the full breakdown
   --no-color             (scan) disable color and icons
   --recent DURATION      (scan) filter by a positive number of days or hours (e.g. 7d)
   --tracker-cross-check  (scan) opt into the Ubuntu CVE Tracker cross-check (off by
@@ -249,7 +249,7 @@ to fetch the database first.
 | `hfai scan --no-nvd` | Skips NVD CVSS severity enrichment for this scan (no prompt, no download). Scan-only — `hfai share --no-nvd` is rejected with a usage error (exit 1) |
 | `hfai scan --quiet` | Suppresses interactive scan progress on stderr. |
 | `hfai scan --json` | Writes a single JSON object to stdout instead of the terminal summary, with two top-level keys: `result` (the score — see `internal/score.Result`) and `findings` (the correlation findings — see `internal/correlate.Finding`). In `--json` mode HFAI never prompts; a missing NVD database is reported in the result coverage/notes. `--recent` only narrows the *terminal* summary; `--json` always includes every finding regardless of `--recent`. Scan-only — `hfai share --json` is rejected with a usage error (exit 1) |
-| `hfai scan --detailed` | Shows data-quality notes, the full score breakdown, and all priority packages. JSON output is unchanged. |
+| `hfai scan --detailed` (aliases: `--verbose`, `-v`) | Shows the full score breakdown, data-quality notes, priority packages, findings, and informational entries. JSON output is unchanged. |
 | `hfai scan --no-color` | Disables terminal colors and icons. A non-empty `NO_COLOR` also disables them. |
 | `hfai scan --recent 7d` | Narrows the *displayed* findings in the terminal summary to those disclosed in the last 7 days — the score itself is unchanged |
 | `hfai scan --tracker-cross-check` | Opt in to the Ubuntu CVE Tracker cross-check (see [below](#the---tracker-cross-check-flag)); off unless passed |
@@ -264,7 +264,7 @@ to fetch the database first.
 The subcommand, if given, must be the first argument; flags follow it
 (e.g. `hfai scan --recent 7d`, not `hfai --recent 7d scan`).
 
-The default view shows a concise score explanation, priority packages, a limited findings list, and a short data-quality warning when needed. Use `--detailed` for the full explanation, data-quality notes, and informational section. Both flags also work with the default command, for example `hfai --detailed --no-color`.
+The default view shows up to five score factors, priority packages, and findings, plus up to two data-quality notes, any additional recovery instructions, and a count of informational entries. Use `--detailed` (or `--verbose` or `-v`) for the full breakdown, notes, and lists. These flags also work with the default command, for example `hfai --detailed --no-color`.
 
 ## Sample output
 
@@ -284,7 +284,8 @@ Critical 1   High 1   Medium 2
 
   This one doesn't wait for a quiet weekend — start with the findings below.
 
-Warning: Some data is incomplete or out of date (see --detailed)
+Data quality
+  - less than 90% of findings were resolved to a definite state
 
 Why this score
   1. linux (CVE-SYNTHETIC-0001): high severity, the vendor lists a fix
