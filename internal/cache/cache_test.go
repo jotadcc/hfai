@@ -366,3 +366,48 @@ func TestCacheIdentityAndFailures(t *testing.T) {
 		t.Fatalf("refetch: %+v %v", result, err)
 	}
 }
+
+func TestAPIKeyRedirectPolicy(t *testing.T) {
+	var received string
+	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { received = r.Header.Get("apiKey") }))
+	defer destination.Close()
+	var origin *httptest.Server
+	origin = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/same":
+			http.Redirect(w, r, "/result", http.StatusFound)
+		case "/other":
+			http.Redirect(w, r, destination.URL, http.StatusFound)
+		default:
+			received = r.Header.Get("apiKey")
+		}
+	}))
+	defer origin.Close()
+	called := 0
+	client := origin.Client()
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error { called++; return nil }
+	c, err := New(Config{Root: t.TempDir(), HTTPClient: client})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ path, want string }{{"/same", "synthetic-key"}, {"/other", ""}} {
+		received = "unset"
+		_, _, err := c.GetOnceWithHeaders(context.Background(), "synthetic", origin.URL+tc.path, 0, map[string]string{"apiKey": "synthetic-key"})
+		if err != nil || received != tc.want {
+			t.Fatalf("%s: received %q, error %v", tc.path, received, err)
+		}
+	}
+	if called != 2 {
+		t.Fatalf("caller redirect policy called %d times", called)
+	}
+	stop := errors.New("redirect rejected")
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return stop }
+	c, err = New(Config{Root: t.TempDir(), HTTPClient: client})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = c.GetOnceWithHeaders(context.Background(), "synthetic", origin.URL+"/same", 0, map[string]string{"apiKey": "synthetic-key"})
+	if !errors.Is(err, stop) {
+		t.Fatalf("caller rejection: %v", err)
+	}
+}
