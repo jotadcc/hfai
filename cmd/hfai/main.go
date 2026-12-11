@@ -87,7 +87,7 @@ var now = time.Now
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 func usage(w io.Writer) {
-	fmt.Fprintln(w, "Usage: hfai [scan|share|update|clean] [flags]\n\nCommands:\n  scan       assess this host (default)\n  share      create a share card\n  update     download or refresh the local NVD (National Vulnerability Database, run by NIST)\n  clean      delete the local NVD database (or the whole cache with --all)\n\nFlags:\n  --no-nvd               (scan) skip NVD severity enrichment\n  --update               (scan) if no local NVD database is present, run update\n                         without asking, then scan\n  --json                 (scan) output JSON\n  --detailed             (scan) show the full explanation\n  --no-color             (scan) disable color and icons\n  --quiet                (scan) suppress scan progress\n  --recent DURATION      (scan) filter by a positive number of days or hours (e.g. 7d)\n  --tracker-cross-check  (scan) opt into the Ubuntu CVE Tracker cross-check (off by\n                         default; Canonical states that API is a work in progress,\n                         not intended for production/automated use — HFAI uses it\n                         only as a fail-soft cross-check)\n  --rescan               (share) ignore the saved scan and assess again\n  -o, --output PATH      (share) write the card to PATH (default ./hfai-card.png)\n  --full                 (update) rebuild all yearly feeds\n  --yes                  (clean) do not ask for confirmation\n  --all                  (clean) delete the entire HFAI feed cache, not only NVD\n  --version, -version    print version information\n  --help, -h             show this help")
+	fmt.Fprintln(w, "Usage: hfai [scan|share|update|clean] [flags]\n\nCommands:\n  scan       assess this host (default)\n  share      create a share card\n  update     download or refresh the local NVD (National Vulnerability Database, run by NIST)\n  clean      delete the local NVD database (or the whole cache with --all)\n\nFlags:\n  --no-nvd               (scan) skip NVD severity enrichment\n  --update               (scan) if no local NVD database is present, run update\n                         without asking, then scan\n  --json                 (scan) output JSON\n  --detailed, --verbose, -v  (scan) show the full breakdown\n  --no-color             (scan) disable color and icons\n  --quiet                (scan) suppress scan progress\n  --recent DURATION      (scan) filter by a positive number of days or hours (e.g. 7d)\n  --tracker-cross-check  (scan) opt into the Ubuntu CVE Tracker cross-check (off by\n                         default; Canonical states that API is a work in progress,\n                         not intended for production/automated use — HFAI uses it\n                         only as a fail-soft cross-check)\n  --rescan               (share) ignore the saved scan and assess again\n  -o, --output PATH      (share) write the card to PATH (default ./hfai-card.png)\n  --full                 (update) rebuild all yearly feeds\n  --yes                  (clean) do not ask for confirmation\n  --all                  (clean) delete the entire HFAI feed cache, not only NVD\n  --version, -version    print version information\n  --help, -h             show this help")
 }
 
 var recentPattern = regexp.MustCompile(`^[0-9]+[dh]$`)
@@ -188,12 +188,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 				return 1
 			}
 			quiet = true
-		case arg == "--detailed" || arg == "--no-color":
+		case arg == "--detailed" || arg == "--verbose" || arg == "-v" || arg == "--no-color":
 			if command != "scan" {
 				usage(stderr)
 				return 1
 			}
-			if arg == "--detailed" {
+			if arg != "--no-color" {
 				detailed = true
 			} else {
 				noColor = true

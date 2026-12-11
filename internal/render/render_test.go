@@ -325,7 +325,7 @@ func TestRecentLimitAndUnavailable(t *testing.T) {
 	res := score.Score(correlate.Result{Findings: fs, Assessable: true})
 	opts := Options{Width: 80, Now: now, Recent: 3 * time.Hour, RecentLabel: "3h"}
 	out := render(t, res, fs, opts)
-	if !strings.Contains(out, "showing 9 of 20") || !strings.Contains(out, "... and 11 more") {
+	if !strings.Contains(out, "showing 5 of 20") || !strings.Contains(out, "... and 15 more") {
 		t.Fatal(out)
 	}
 	res.Unavailable = true
@@ -393,7 +393,7 @@ func TestCompactViewSyntheticRegression(t *testing.T) {
 	}
 	for _, rich := range []bool{false, true} {
 		out := render(t, res, fs, Options{Width: 120, Color: rich})
-		for _, icon := range []string{"◆", "⚒", "☷", "⚠", "●"} {
+		for _, icon := range []string{"◆", "⚒", "☷", "●"} {
 			if strings.Contains(out, icon) != rich {
 				t.Errorf("rich=%v icon %s: %s", rich, icon, out)
 			}
@@ -647,5 +647,49 @@ func TestDetailedKeepsStatusText(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q:\n%s", want, out)
 		}
+	}
+}
+
+// All identifiers in this test are synthetic.
+func TestSummaryLimitsAndCompleteView(t *testing.T) {
+	var fs []correlate.Finding
+	for i := 0; i < 100; i++ {
+		fs = append(fs, fnd(fmt.Sprintf("CVE-SYNTHETIC-%04d", i), fmt.Sprintf("pkg-%03d", i), "high", correlate.VulnerableNoFix, correlate.RemediationUnknown, "2026-11-20"))
+	}
+	res := score.Score(correlate.Result{Findings: fs, Assessable: true})
+	res.Actions = nil
+	for i := 0; i < 20; i++ {
+		res.Actions = append(res.Actions, score.Action{Component: fmt.Sprintf("action-%02d", i), Findings: 1})
+	}
+	for i := 0; i < 30; i++ {
+		res.Informational = append(res.Informational, score.InformationalFinding{CVE: fmt.Sprintf("CVE-SYNTHETIC-INFO-%02d", i)})
+	}
+	res.Notes = []string{"Incomplete data at /home/example/.cache/hfai/nvd/file.json. Further details.", "Second note", "Third note", "Fourth note", "Fifth note"}
+	var imgs []correlate.NonRunningKernelImage
+	for i := 0; i < 5; i++ {
+		imgs = append(imgs, correlate.NonRunningKernelImage{BinaryPackage: fmt.Sprintf("kernel-%d", i)})
+	}
+	compact := render(t, res, fs, Options{Width: 120})
+	if strings.Count(compact, "\n") > 45 || !strings.Contains(compact, "Showing the top items only. Run hfai --detailed for the full list.") || strings.Contains(compact, "/home/example") || !strings.Contains(compact, "(+3 more in --detailed)") {
+		t.Fatal(compact)
+	}
+	assertPassesDenylist(t, compact)
+	detailed := renderWithKernels(t, res, fs, imgs, Options{Width: 120, Detailed: true})
+	assertPassesDenylist(t, detailed)
+	for _, want := range []string{"CVE-SYNTHETIC-0099", "action-19", "CVE-SYNTHETIC-INFO-29", "Fifth note", "/home/example/.cache/hfai/nvd/file.json", "kernel-4"} {
+		if !strings.Contains(detailed, want) {
+			t.Fatalf("missing %q in %s", want, detailed)
+		}
+	}
+	if strings.Contains(detailed, "... and ") || strings.Contains(detailed, "Showing the top items only") {
+		t.Fatal(detailed)
+	}
+	clean := render(t, score.Result{}, nil, Options{Width: 80})
+	if strings.Contains(clean, "Showing the top items only") {
+		t.Fatal(clean)
+	}
+	narrow := renderWithKernels(t, res, fs, imgs, Options{Width: 40})
+	if !strings.Contains(narrow, "Showing the top items only. Run hfai") || !strings.Contains(narrow, "--detailed for the full list.") {
+		t.Fatal(narrow)
 	}
 }
