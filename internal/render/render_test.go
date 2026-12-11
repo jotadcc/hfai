@@ -716,3 +716,35 @@ func TestCompactNoteKeepsRecoveryGuidance(t *testing.T) {
 		t.Fatalf("missing full note in %s", detailed)
 	}
 }
+
+func TestDynamicTextControls(t *testing.T) {
+	value := "First\rsecond \x1b[31mred\x00 text\nnext \u0085end café"
+	res := score.Result{Notes: []string{value}, Notices: []string{value}, Gaps: []string{value}}
+	for _, detailed := range []bool{false, true} {
+		for _, color := range []bool{false, true} {
+			out := render(t, res, nil, Options{Width: 200, Detailed: detailed, Color: color})
+			assertPassesDenylist(t, out)
+			plain := out
+			for _, code := range []string{colorReset, colorDim, colorBold, colorLow, colorModerate, colorHigh, colorCritical} {
+				plain = strings.ReplaceAll(plain, code, "")
+			}
+			if strings.ContainsAny(plain, "\r\x1b\x00\u0085") || strings.Count(plain, "First second [31mred text next end café") != 3 {
+				t.Fatalf("unsafe or missing text (detailed=%t color=%t): %q", detailed, color, out)
+			}
+		}
+	}
+}
+
+func TestCompactLaterRecoveryGuidance(t *testing.T) {
+	res := score.Result{Notes: []string{"First note", "Second note", "Third note", "NVD unavailable. Run 'hfai update --full' to rebuild it.", "Fifth note"}}
+	out := render(t, res, nil, Options{Width: 200})
+	assertPassesDenylist(t, out)
+	for _, want := range []string{"Run 'hfai update --full' to rebuild it.", "(+2 more in --detailed)"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in %s", want, out)
+		}
+	}
+	if strings.Contains(out, "NVD unavailable") {
+		t.Fatalf("unexpected note text in %s", out)
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/jotadcc/hfai/internal/correlate"
@@ -142,7 +143,7 @@ func Summary(w io.Writer, res score.Result, findings []correlate.Finding, nonRun
 	if len(res.Notices) > 0 {
 		p.printf("\n%s\n", p.paint(colorBold, "Notices"))
 		for _, n := range res.Notices {
-			for i, line := range wrap(n, width-4) {
+			for i, line := range wrap(cleanText(n), width-4) {
 				p.printf("  %s%s\n", bullet(i), line)
 			}
 		}
@@ -151,24 +152,22 @@ func Summary(w io.Writer, res score.Result, findings []correlate.Finding, nonRun
 	if len(res.Gaps) > 0 {
 		p.printf("\n%s\n", p.paint(colorBold, "Could not assess"))
 		for _, g := range res.Gaps {
-			for i, line := range wrap(g, width-4) {
+			for i, line := range wrap(cleanText(g), width-4) {
 				p.printf("  %s%s\n", bullet(i), line)
 			}
 		}
 	}
 	if len(res.Notes) > 0 {
 		p.printf("\n%s\n", p.paint(colorBold, "Data quality"))
+		hidden := 0
 		for i, n := range res.Notes {
-			if !opts.Detailed && i == 2 {
-				p.printf("  (+%d more in --detailed)\n", len(res.Notes)-i)
-				p.truncated = true
-				break
-			}
+			n = cleanText(n)
 			if !opts.Detailed {
+				hiddenNote := i >= 2
 				sentences := strings.Split(n, ". ")
 				var kept []string
 				for i, sentence := range sentences {
-					if i != 0 && !strings.Contains(sentence, "hfai update") && !strings.Contains(sentence, "--full") {
+					if (i != 0 || hiddenNote) && !strings.Contains(sentence, "hfai update") && !strings.Contains(sentence, "--full") {
 						p.truncated = true
 						continue
 					}
@@ -178,6 +177,10 @@ func Summary(w io.Writer, res score.Result, findings []correlate.Finding, nonRun
 					kept = append(kept, sentence)
 				}
 				short := strings.Join(kept, " ")
+				if short == "" && hiddenNote {
+					hidden++
+					continue
+				}
 				n = notePath.ReplaceAllStringFunc(short, func(path string) string { return filepath.Base(path) })
 				if n != short {
 					p.truncated = true
@@ -186,6 +189,10 @@ func Summary(w io.Writer, res score.Result, findings []correlate.Finding, nonRun
 			for i, line := range wrap(n, width-4) {
 				p.printf("  %s%s\n", bullet(i), line)
 			}
+		}
+		if hidden > 0 {
+			p.printf("  (+%d more in --detailed)\n", hidden)
+			p.truncated = true
 		}
 	}
 
@@ -209,6 +216,16 @@ func Summary(w io.Writer, res score.Result, findings []correlate.Finding, nonRun
 }
 
 var notePath = regexp.MustCompile(`/(?:[^\s/]+/)+[^\s]+`)
+
+func cleanText(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
+	return strings.Join(strings.Fields(s), " ")
+}
 
 // informationalFindings lists the Debian "unimportant" findings scored at zero
 // weight (§5.3). They do not contribute to the score, but they are shown here
