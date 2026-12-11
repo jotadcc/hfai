@@ -152,11 +152,11 @@ func (c *Client) UpdateNVD(ctx context.Context, o NVDUpdateOptions) (NVDUpdateSu
 	if !o.Full {
 		state, stateErr = loadNVDStateAt(base, gen)
 	}
+	if !o.Full && stateErr != nil && (gen || !os.IsNotExist(stateErr)) {
+		return NVDUpdateSummary{}, fmt.Errorf("NVD manifest unreadable; run hfai update --full: %w", stateErr)
+	}
 	years := c.presentNVDYears()
 	if gen && !o.Full {
-		if stateErr != nil {
-			return NVDUpdateSummary{}, fmt.Errorf("NVD manifest unreadable; run hfai update --full: %w", stateErr)
-		}
 		if state.LastUpdate == "" || len(state.Years) == 0 {
 			return NVDUpdateSummary{}, fmt.Errorf("NVD manifest incomplete; run hfai update --full")
 		}
@@ -368,7 +368,7 @@ func (c *Client) fullNVD(ctx context.Context, out io.Writer, now time.Time, base
 		return s, fmt.Errorf("feeds: NVD update: required yearly metadata unavailable: %v", s.YearsFailed)
 	}
 	var delta *overlayDelta
-	var modifiedTime string
+	var deltaTimes []string
 	modifiedHash, recentHash := "", ""
 	if md, ok := fetchNVDDescriptor(c, ctx, "nvdcve-2.0-modified"); ok {
 		if ups, rej, err := c.fetchNVDModified(ctx, "nvdcve-2.0-modified", md.meta); err == nil {
@@ -377,30 +377,24 @@ func (c *Client) fullNVD(ctx context.Context, out io.Writer, now time.Time, base
 				if ru, rr, recentErr := c.fetchNVDModified(ctx, "nvdcve-2.0-recent", rd.meta); recentErr == nil {
 					ups, rej = mergeNVDOverlayDeltas(ru, rr, ups, rej)
 					recentHash = rd.meta.hash
+					deltaTimes = append(deltaTimes, rd.meta.lastModified)
 				}
 			}
 			delta = &overlayDelta{ups: ups, rej: rej}
-			modifiedTime = md.meta.lastModified
+			deltaTimes = append(deltaTimes, md.meta.lastModified)
 		}
 	}
 	covered := now
-	if delta != nil {
-		t, err := time.Parse(time.RFC3339, modifiedTime)
+	for _, d := range desc {
+		deltaTimes = append(deltaTimes, d.meta.lastModified)
+	}
+	for _, timestamp := range deltaTimes {
+		t, err := time.Parse(time.RFC3339, timestamp)
 		if err != nil {
-			return s, fmt.Errorf("invalid modified feed metadata time: %w", err)
+			return s, fmt.Errorf("invalid feed metadata time: %w", err)
 		}
 		if t.Before(covered) {
 			covered = t
-		}
-	} else {
-		for _, d := range desc {
-			t, err := time.Parse(time.RFC3339, d.meta.lastModified)
-			if err != nil {
-				return s, fmt.Errorf("invalid yearly feed metadata time: %w", err)
-			}
-			if t.Before(covered) {
-				covered = t
-			}
 		}
 	}
 	return c.publishNVD(ctx, out, now, covered, base, prev, years, desc, delta, modifiedHash, recentHash, s)

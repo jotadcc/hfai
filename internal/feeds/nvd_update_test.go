@@ -657,3 +657,121 @@ func TestNVDMissingOverlayFailsClosed(t *testing.T) {
 		t.Fatalf("err=%v current=%s", err, current)
 	}
 }
+
+// The feed data and CVE records in these tests are synthetic.
+func TestNVDInvalidManifestScan(t *testing.T) {
+	for _, missingOverlay := range []bool{false, true} {
+		for _, data := range []string{`{"covered_until":null}`, `{"covered_until":""}`, `{"covered_until":123}`, `{"covered_until":"invalid"}`, `{"covered_until":`} {
+			t.Run(fmt.Sprintf("overlay_missing=%t/state=%s", missingOverlay, data), func(t *testing.T) {
+				s := newNVDServer(t, updateDocs())
+				c := s.client(t)
+				now := time.Date(2002, 6, 1, 0, 0, 0, 0, time.UTC)
+				runUpdate(t, c, now)
+				dir, _ := c.nvdPublishedDir()
+				if err := os.WriteFile(filepath.Join(dir, nvdStateName), []byte(data), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if missingOverlay {
+					if err := os.Remove(filepath.Join(dir, nvdOverlayName)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				s.mu.Lock()
+				before := len(s.hits)
+				for _, count := range s.hits {
+					before += count
+				}
+				s.mu.Unlock()
+				res := correlate.Result{Findings: []correlate.Finding{{CVE: "CVE-2002-0001", Exposure: correlate.Unknown}}}
+				c.EnrichNVD(context.Background(), &res)
+				if res.Findings[0].CVSSBaseScore != nil || res.Findings[0].Exposure != correlate.Unknown || len(res.Coverage) != 1 || !res.Coverage[0].Advisory || !strings.Contains(res.Coverage[0].Reason, "manifest unreadable") || !strings.Contains(res.Coverage[0].Reason, "hfai update --full") {
+					t.Fatalf("result=%+v", res)
+				}
+				if exists, stale := c.NVDLocalBaseStatus(now); !exists || !stale {
+					t.Fatalf("exists=%v stale=%v", exists, stale)
+				}
+				s.mu.Lock()
+				after := len(s.hits)
+				for _, count := range s.hits {
+					after += count
+				}
+				s.mu.Unlock()
+				if before != after {
+					t.Fatal("scan accessed network")
+				}
+			})
+		}
+	}
+}
+
+func TestNVDLegacyStateMigration(t *testing.T) {
+	for _, invalid := range []bool{false, true} {
+		t.Run(fmt.Sprintf("invalid=%t", invalid), func(t *testing.T) {
+			s := newNVDServer(t, updateDocs())
+			c := s.client(t)
+			now := time.Date(2002, 6, 1, 0, 0, 0, 0, time.UTC)
+			if err := os.MkdirAll(c.nvdCachePath(), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			feed := s.feeds["nvdcve-2.0-2002"]
+			for name, data := range map[string][]byte{"nvdcve-2.0-2002.json.gz": feed.body, "nvdcve-2.0-2002.meta": []byte(feed.meta)} {
+				if err := os.WriteFile(filepath.Join(c.nvdCachePath(), name), data, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if invalid {
+				if err := os.WriteFile(filepath.Join(c.nvdCachePath(), "update-state.json"), []byte(`{"covered_until":null}`), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := c.UpdateNVD(context.Background(), NVDUpdateOptions{Now: now})
+			if invalid {
+				if err == nil || !strings.Contains(err.Error(), "hfai update --full") || s.hit("/nvdcve-2.0-2002.json.gz") != 0 {
+					t.Fatalf("err=%v downloads=%d", err, s.hit("/nvdcve-2.0-2002.json.gz"))
+				}
+				_, err = c.UpdateNVD(context.Background(), NVDUpdateOptions{Now: now, Full: true})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, generation := c.nvdPublishedDir(); !generation {
+				t.Fatal("generation not published")
+			}
+		})
+	}
+}
+
+func TestNVDFullCoverageUsesEarliestDescriptor(t *testing.T) {
+	s := newNVDServer(t, updateDocs())
+	c := s.client(t)
+	now := time.Date(2002, 6, 10, 0, 0, 0, 0, time.UTC)
+	yearTime := now.Add(-5 * 24 * time.Hour)
+	s.mu.Lock()
+	for name, feed := range s.feeds {
+		timestamp := now.Add(-24 * time.Hour)
+		if name == "nvdcve-2.0-2002" {
+			timestamp = yearTime
+		}
+		feed.meta = strings.Replace(feed.meta, "2002-06-01T00:00:00Z", timestamp.Format(time.RFC3339), 1)
+		s.feeds[name] = feed
+	}
+	s.mu.Unlock()
+	_, err := c.UpdateNVD(context.Background(), NVDUpdateOptions{Now: now, Full: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := c.loadNVDState()
+	if err != nil || state.CoveredUntil != yearTime.Format(time.RFC3339) {
+		t.Fatalf("state=%+v err=%v", state, err)
+	}
+	s.records = []json.RawMessage{apiRecord("CVE-2002-0001", yearTime.Add(time.Hour), 9)}
+	runUpdate(t, c, now.Add(time.Hour))
+	q, err := url.ParseQuery(s.queries[0])
+	if err != nil || q.Get("lastModStartDate") != yearTime.Add(-time.Hour).Format("2006-01-02T15:04:05.000Z") {
+		t.Fatalf("query=%v err=%v", q, err)
+	}
+	overlay, err := c.loadNVDOverlay()
+	if err != nil || overlay["CVE-2002-0001"] == nil || overlay["CVE-2002-0001"].Score != 9 {
+		t.Fatalf("overlay=%v err=%v", overlay, err)
+	}
+}

@@ -3,6 +3,7 @@ package feeds
 import (
 	"context"
 	"fmt"
+	"os"
 	"regexp"
 	"sort"
 	"time"
@@ -66,7 +67,11 @@ func (c *Client) enrichNVDAt(dir string, generation bool, years map[string]map[s
 		res.Coverage = append(res.Coverage, correlate.CoverageGap{Source: "nvd", Reason: fmt.Sprintf("incremental overlay unreadable (%v); not applying cached NVD severity. Run 'hfai update --full' to rebuild it", err), Advisory: true})
 		return
 	}
-	st, _ := loadNVDStateAt(dir, generation)
+	st, stateErr := loadNVDStateAt(dir, generation)
+	if stateErr != nil && (generation || !os.IsNotExist(stateErr)) {
+		res.Coverage = append(res.Coverage, correlate.CoverageGap{Source: "nvd", Reason: fmt.Sprintf("manifest unreadable (%v); not applying cached NVD severity. Run 'hfai update --full' to rebuild it", stateErr), Advisory: true})
+		return
+	}
 	if st != nil && (st.ModifiedHash != "" || st.CoveredUntil != "") && !nvdOverlayPresentAt(dir) {
 		// An applied incremental overlay is gone; yearly scores may predate
 		// withdrawals or updates that lived only in that overlay.

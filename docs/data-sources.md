@@ -202,7 +202,9 @@ take the same exclusive lock before deleting; if a scan holds it they warn and
 exit with an error, even when `--yes` is passed (`--yes` only skips the
 confirmation prompt). The manifest records `last_update`, `covered_until` (the instant through which
 changes are complete), years, descriptor hashes, and `year_file_sha256` hashes
-of the compressed files. Older modified/recent hash fields remain readable.
+of the compressed files. After a full load, `covered_until` is the earliest
+descriptor timestamp among all yearly feeds and any applied modified/recent
+feeds, capped at the update time. Older modified/recent hash fields remain readable.
 
 Records marked Rejected are ignored (and dropped by an incremental update). NVD
 supplies severity only, never exposure or remediation.
