@@ -159,6 +159,51 @@ func runUpdate(t *testing.T, c *Client, now time.Time) NVDUpdateSummary {
 	return s
 }
 
+// The feed data in this test is synthetic.
+func TestNVDFullUpdateFillsGapBeforeCachedFutureYear(t *testing.T) {
+	docs := updateDocs()
+	for year := 2003; year <= 2025; year++ {
+		if year != 2024 {
+			docs["nvdcve-2.0-"+strconv.Itoa(year)] = `{"vulnerabilities":[]}`
+		}
+	}
+	s := newNVDServer(t, docs)
+	c := s.client(t)
+	if _, _, err := c.FetchNVDYearForUpdate(context.Background(), "2025", nil); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2023, 6, 1, 0, 0, 0, 0, time.UTC)
+	summary, err := c.UpdateNVD(context.Background(), NVDUpdateOptions{Now: now, Full: true})
+	if err == nil || len(summary.YearsFailed) != 1 || summary.YearsFailed[0] != "2024" {
+		t.Fatalf("summary=%+v error=%v", summary, err)
+	}
+	if _, published := c.nvdPublishedDir(); published {
+		t.Fatal("generation published despite missing metadata")
+	}
+
+	s.set("nvdcve-2.0-2024", `{"vulnerabilities":[]}`)
+	summary, err = c.UpdateNVD(context.Background(), NVDUpdateOptions{Now: now, Full: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, published := c.nvdPublishedDir()
+	if !published {
+		t.Fatal("generation was not published")
+	}
+	state, err := loadNVDStateAt(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.Years) != 2025-nvdFirstYear+1 {
+		t.Fatalf("years=%v", state.Years)
+	}
+	for i, year := range state.Years {
+		if want := strconv.Itoa(nvdFirstYear + i); year != want {
+			t.Fatalf("years[%d]=%s, want %s", i, year, want)
+		}
+	}
+}
+
 func TestUpdateNVDColdPublishesGeneration(t *testing.T) {
 	s := newNVDServer(t, updateDocs())
 	c := s.client(t)
@@ -983,6 +1028,9 @@ func TestNVDDamagedGenerationFailsClosed(t *testing.T) {
 			if res.Findings[0].CVSSBaseScore != nil || len(res.Coverage) != 1 || !res.Coverage[0].Advisory || !strings.Contains(res.Coverage[0].Reason, "hfai update --full") {
 				t.Fatalf("result=%+v", res)
 			}
+			if damage == "no usable blobs" && !strings.Contains(res.Coverage[0].Reason, "local generation has no usable yearly feeds") {
+				t.Fatalf("result=%+v", res)
+			}
 			if damage == "unlisted blob" {
 				if _, err := c.UpdateNVD(context.Background(), NVDUpdateOptions{Now: now}); err == nil || !strings.Contains(err.Error(), "hfai update --full") {
 					t.Fatalf("update error: %v", err)
@@ -1043,4 +1091,175 @@ func TestUpdateLockPreventsGCAndRequests(t *testing.T) {
 	}
 	lock.Close()
 	runUpdate(t, c, time.Date(2002, 6, 1, 0, 0, 0, 0, time.UTC))
+}
+
+// All CVEs and feed records in these regression tests are synthetic.
+func TestNVDEarlyCVEsFullAndIncremental(t *testing.T) {
+	docs := updateDocs()
+	docs["nvdcve-2.0-2002"] = `{"vulnerabilities":[{"cve":{"id":"CVE-1999-0001","metrics":{"cvssMetricV31":[{"type":"Primary","cvssData":{"baseScore":5.0}}]}}},{"cve":{"id":"CVE-2000-0001","metrics":{"cvssMetricV31":[{"type":"Primary","cvssData":{"baseScore":5.0}}]}}},{"cve":{"id":"CVE-2001-0001","metrics":{"cvssMetricV31":[{"type":"Primary","cvssData":{"baseScore":5.0}}]}}}]}`
+	s := newNVDServer(t, docs)
+	c := s.client(t)
+	now := time.Date(2002, 6, 1, 0, 0, 0, 0, time.UTC)
+	if _, err := c.UpdateNVD(context.Background(), NVDUpdateOptions{Now: now, Full: true}); err != nil {
+		t.Fatal(err)
+	}
+	scan := func(want float64) {
+		t.Helper()
+		res := correlate.Result{}
+		for _, id := range []string{"CVE-1999-0001", "CVE-2000-0001", "CVE-2001-0001"} {
+			res.Findings = append(res.Findings, correlate.Finding{CVE: id, Exposure: correlate.VulnerableNoFix})
+		}
+		c.EnrichNVD(context.Background(), &res)
+		if len(res.Coverage) != 0 {
+			t.Fatalf("coverage: %+v", res.Coverage)
+		}
+		for i, f := range res.Findings {
+			expected := 5.0
+			if i == 2 {
+				expected = want
+			}
+			if f.CVSSBaseScore == nil || *f.CVSSBaseScore != expected {
+				t.Fatalf("finding: %+v", f)
+			}
+		}
+	}
+	scan(5)
+	s.records = []json.RawMessage{apiRecord("CVE-2001-0001", now.Add(time.Hour), 9)}
+	sum := runUpdate(t, c, now.Add(9*24*time.Hour))
+	if !sum.GapUpdate || sum.CVEsApplied != 1 {
+		t.Fatalf("summary: %+v", sum)
+	}
+	scan(9)
+	dir, _ := c.nvdPublishedDir()
+	if err := os.WriteFile(filepath.Join(dir, "nvdcve-2.0-2002.json.gz"), []byte("damaged"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	s.records = nil
+	runUpdate(t, c, now.Add(10*24*time.Hour))
+	overlay, err := c.loadNVDOverlay()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := overlay["CVE-2001-0001"]; ok {
+		t.Fatalf("stale overlay: %v", overlay)
+	}
+	scan(5)
+	if s.hit("/nvdcve-2.0-2002.json.gz") != 2 {
+		t.Fatal("2002 feed was not repaired")
+	}
+	for _, year := range []string{"1999", "2000", "2001"} {
+		for _, ext := range []string{".meta", ".json.gz"} {
+			if s.hit("/nvdcve-2.0-"+year+ext) != 0 {
+				t.Fatalf("requested %s%s", year, ext)
+			}
+		}
+	}
+}
+
+func TestNVDManifestMissingYearFailsClosed(t *testing.T) {
+	docs := updateDocs()
+	docs["nvdcve-2.0-2003"] = yearDoc("2003", "CVE-2003-0001", 5)
+	docs["nvdcve-2.0-2004"] = yearDoc("2004", "CVE-2004-0001", 5)
+	s := newNVDServer(t, docs)
+	c := s.client(t)
+	now := time.Date(2004, 6, 1, 0, 0, 0, 0, time.UTC)
+	runUpdate(t, c, now)
+	dir, _ := c.nvdPublishedDir()
+	state, err := c.loadNVDState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.LastUpdate = "2005-01-01T00:00:00Z"
+	if err := validateNVDState(state, true); err != nil {
+		t.Fatalf("manifest ending before last_update year: %v", err)
+	}
+	state.Years = []string{"2002", "2004"}
+	delete(state.YearHashes, "2003")
+	delete(state.YearFileSHA256, "2003")
+	data, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(dir, nvdStateName), data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.UpdateNVD(context.Background(), NVDUpdateOptions{Now: now.Add(time.Hour)})
+	if err == nil || !strings.Contains(err.Error(), "manifest lists no feed for 2003") || !strings.Contains(err.Error(), "hfai update --full") {
+		t.Fatalf("update error: %v", err)
+	}
+	res := correlate.Result{Findings: []correlate.Finding{{CVE: "CVE-2002-0001", Exposure: correlate.VulnerableNoFix}}}
+	c.EnrichNVD(context.Background(), &res)
+	if res.Findings[0].CVSSBaseScore != nil || len(res.Coverage) != 1 || !strings.Contains(res.Coverage[0].Reason, "manifest unreadable") || !strings.Contains(res.Coverage[0].Reason, "manifest lists no feed for 2003") || !strings.Contains(res.Coverage[0].Reason, "hfai update --full") {
+		t.Fatalf("result: %+v", res)
+	}
+}
+
+// The feed documents and CVE identifiers in this test are synthetic.
+func TestNVDDeltaAddsInterveningYears(t *testing.T) {
+	docs := updateDocs()
+	for year := 2003; year <= 2023; year++ {
+		y := strconv.Itoa(year)
+		docs["nvdcve-2.0-"+y] = yearDoc(y, "CVE-"+y+"-0001", 5)
+	}
+	s := newNVDServer(t, docs)
+	c := s.client(t)
+	now := time.Date(2023, 12, 31, 0, 0, 0, 0, time.UTC)
+	runUpdate(t, c, now)
+	s.set("nvdcve-2.0-2025", yearDoc("2025", "CVE-2025-0001", 5))
+	s.records = []json.RawMessage{apiRecord("CVE-2025-0001", now.Add(time.Hour), 9)}
+	sum, err := c.UpdateNVD(context.Background(), NVDUpdateOptions{Now: now.Add(24 * time.Hour)})
+	if err == nil || !strings.Contains(err.Error(), "yearly metadata unavailable: [2024]") {
+		t.Fatalf("missing descriptor: summary=%+v err=%v", sum, err)
+	}
+	// Earlier API chunks may publish; the failing chunk must not add 2025 without 2024.
+	if st, e := c.loadNVDState(); e != nil || len(st.Years) != 22 || st.Years[21] != "2023" {
+		t.Fatalf("state after failed update: %+v err=%v", st, e)
+	}
+	s.set("nvdcve-2.0-2024", yearDoc("2024", "CVE-2024-0001", 5))
+	runUpdate(t, c, now.Add(24*time.Hour))
+	state, err := c.loadNVDState()
+	if err != nil || len(state.Years) != 24 || state.Years[22] != "2024" || state.Years[23] != "2025" {
+		t.Fatalf("state=%+v err=%v", state, err)
+	}
+	s.records = nil
+	runUpdate(t, c, now.Add(48*time.Hour))
+	res := correlate.Result{Findings: []correlate.Finding{{CVE: "CVE-2024-0001", Exposure: correlate.VulnerableNoFix}, {CVE: "CVE-2025-0001", Exposure: correlate.VulnerableNoFix}}}
+	c.EnrichNVD(context.Background(), &res)
+	if len(res.Coverage) != 0 || res.Findings[0].CVSSBaseScore == nil || *res.Findings[0].CVSSBaseScore != 5 || res.Findings[1].CVSSBaseScore == nil || *res.Findings[1].CVSSBaseScore != 9 {
+		t.Fatalf("scan result: %+v", res)
+	}
+}
+
+func TestNVDMissingYearFileScanAndRepair(t *testing.T) {
+	docs := updateDocs()
+	docs["nvdcve-2.0-2003"] = yearDoc("2003", "CVE-2003-0001", 5)
+	s := newNVDServer(t, docs)
+	c := s.client(t)
+	now := time.Date(2003, 6, 1, 0, 0, 0, 0, time.UTC)
+	runUpdate(t, c, now)
+	dir, _ := c.nvdPublishedDir()
+	if err := os.Remove(filepath.Join(dir, "nvdcve-2.0-2002.json.gz")); err != nil {
+		t.Fatal(err)
+	}
+	scan := func() correlate.Result {
+		res := correlate.Result{Findings: []correlate.Finding{{CVE: "CVE-2002-0001", Exposure: correlate.VulnerableNoFix}}}
+		c.EnrichNVD(context.Background(), &res)
+		return res
+	}
+	res := scan()
+	if res.Findings[0].CVSSBaseScore != nil || len(res.Coverage) != 1 || !strings.Contains(res.Coverage[0].Reason, "missing or has a damaged feed for 2002 (1 findings)") || !strings.Contains(res.Coverage[0].Reason, "hfai update") || strings.Contains(res.Coverage[0].Reason, dir) {
+		t.Fatalf("result: %+v", res)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "nvdcve-2.0-2002.json.gz"), []byte("damaged"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	res = scan()
+	if len(res.Coverage) != 1 || !strings.Contains(res.Coverage[0].Reason, "(1 findings): ") || !strings.Contains(res.Coverage[0].Reason, "; run 'hfai update'") {
+		t.Fatalf("damaged feed result: %+v", res)
+	}
+	runUpdate(t, c, now.Add(time.Hour))
+	res = scan()
+	if s.hit("/nvdcve-2.0-2002.json.gz") != 2 || res.Findings[0].CVSSBaseScore == nil || len(res.Coverage) != 0 {
+		t.Fatalf("repair result: %+v", res)
+	}
 }
