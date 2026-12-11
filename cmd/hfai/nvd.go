@@ -99,7 +99,11 @@ func applyNVD(ctx context.Context, stdout, stderr io.Writer, res *correlate.Resu
 			asked, yes = askNVDUpdate(stderr, opts.jsonOutput)
 		}
 		if yes {
-			if err := updateNVD(withUpdateProgress(ctx, stderr), stderr); err != nil {
+			updateCtx := ctx
+			if !opts.quiet && !opts.jsonOutput {
+				updateCtx = withUpdateProgress(ctx, stderr)
+			}
+			if err := updateNVD(updateCtx, stderr); err != nil {
 				if errors.Is(err, feeds.ErrNVDUpdateInProgress) {
 					fmt.Fprintf(stderr, "%v Continuing without NVD.\n", err)
 				} else {
