@@ -29,6 +29,7 @@ const DefaultNVDUpdateTimeout = 10 * time.Minute
 type nvdMeta struct {
 	size, gzSize int64
 	hash         string
+	lastModified string
 }
 
 func parseNVDMeta(b []byte) (nvdMeta, error) {
@@ -46,7 +47,7 @@ func parseNVDMeta(b []byte) (nvdMeta, error) {
 	if e1 != nil || e2 != nil || e3 != nil || size <= 0 || gz <= 0 || len(decoded) != sha256.Size {
 		return nvdMeta{}, fmt.Errorf("invalid NVD metadata")
 	}
-	return nvdMeta{size, gz, hash}, nil
+	return nvdMeta{size, gz, hash, values["lastModifiedDate"]}, nil
 }
 func parseNVDGzip(b []byte, wanted map[string]bool, m *nvdMeta) (map[string]NVDSeverity, error) {
 	if m != nil && int64(len(b)) != m.gzSize {

@@ -5,6 +5,8 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- Reuse intact NVD yearly feeds and incrementally publish API changes; add `hfai update --full` for a complete rebuild.
+
 - Improve installer PATH setup and explain NVD in user-facing text.
 - Add a compact default scan summary, `--detailed` for the full breakdown, and `--no-color` for plain output. The plain-language “How to fix” section shows the update command for supported distributions when fixes are available.
 - Read CVE-1999, CVE-2000, and CVE-2001 severity from the 2002 NVD yearly feed.
@@ -21,12 +23,9 @@ v0.1.0:
   later years by probing their `.meta`), prints the estimated download size
   (sum of `gzSize`) before downloading, and keeps the existing per-year
   guarantees (atomic validated replacement, last-known-good fallback,
-  compact index). Subsequent updates are incremental: within an 8-day
-  window they apply only the small `modified`/`recent` feeds as an overlay
-  (downloading nothing when unchanged), and after that re-download only the
-  yearly feeds whose content changed plus any newly published year. A
-  schema-versioned `update-state.json` records the last update time, the
-  years present, and the modified/recent hashes.
+  compact index). Subsequent updates retrieve changes through the NVD CVE
+  API in chunks and reuse intact yearly feeds. The manifest records coverage
+  and local checksums; `hfai update --full` rebuilds all yearly feeds.
 - `hfai clean` deletes the local NVD database (`<cache>/nvd/`) and reports
   the space freed, after a `[y/N]` confirmation (skip with `--yes`);
   `hfai clean --all` deletes the entire HFAI feed cache. Deletion never
@@ -106,7 +105,7 @@ v0.1.0:
   `--json`) offers to run `hfai update` first; otherwise it continues
   without NVD, leaving those findings at the uncertainty floor and noting
   the gap in the summary, notes and `--json` coverage. A stale local base
-  (older than the 8-day window, or with no update-state) is enriched from
+  (coverage older than eight days, or with no update-state) is enriched from
   as-is with a staleness notice, never re-downloaded mid-scan. The
   first-scan "~250 MB NVD download" cost is gone from the scan path; it now
   belongs to the explicit `hfai update`.
