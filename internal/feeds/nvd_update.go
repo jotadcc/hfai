@@ -94,7 +94,8 @@ func loadNVDStateAt(d string, generation bool) (*NVDUpdateState, error) {
 	}
 	var raw struct {
 		*NVDUpdateState
-		CoveredUntil json.RawMessage `json:"covered_until"`
+		CoveredUntil   json.RawMessage `json:"covered_until"`
+		YearFileSHA256 json.RawMessage `json:"year_file_sha256"`
 	}
 	s := &NVDUpdateState{}
 	raw.NVDUpdateState = s
@@ -110,7 +111,48 @@ func loadNVDStateAt(d string, generation bool) (*NVDUpdateState, error) {
 			return nil, fmt.Errorf("invalid NVD covered_until: %w", e)
 		}
 	}
+	if raw.YearFileSHA256 != nil {
+		if string(raw.YearFileSHA256) == "null" || json.Unmarshal(raw.YearFileSHA256, &s.YearFileSHA256) != nil {
+			return nil, fmt.Errorf("invalid NVD year_file_sha256")
+		}
+	}
+	if e = validateNVDState(s, generation); e != nil {
+		return nil, e
+	}
 	return s, nil
+}
+
+func validateNVDState(s *NVDUpdateState, generation bool) error {
+	schema := 1 // The pre-generation update-state.json format.
+	if generation {
+		schema = nvdStateSchema
+	}
+	if s.SchemaVersion != schema {
+		return fmt.Errorf("invalid NVD state schema %d", s.SchemaVersion)
+	}
+	if _, err := time.Parse(time.RFC3339, s.LastUpdate); err != nil {
+		return fmt.Errorf("invalid NVD last_update: %w", err)
+	}
+	if len(s.Years) == 0 {
+		return fmt.Errorf("NVD state has no years")
+	}
+	seen := make(map[string]bool, len(s.Years))
+	for _, year := range s.Years {
+		if len(year) != 4 || strings.Trim(year, "0123456789") != "" || seen[year] {
+			return fmt.Errorf("invalid or duplicate NVD year %q", year)
+		}
+		seen[year] = true
+		if generation && strings.TrimSpace(s.YearHashes[year]) == "" {
+			return fmt.Errorf("missing NVD year hash for %s", year)
+		}
+	}
+	for year, hash := range s.YearFileSHA256 {
+		decoded, err := hex.DecodeString(hash)
+		if !seen[year] || err != nil || len(decoded) != sha256.Size {
+			return fmt.Errorf("invalid NVD file hash for %s", year)
+		}
+	}
+	return nil
 }
 func fetchNVDDescriptor(c *Client, ctx context.Context, name string) (nvdDescriptor, bool) {
 	b, status, e := c.cache.Get(ctx, "nvd", trimSlash(c.NVDFeedURL)+"/"+name+".meta", 0)
@@ -156,11 +198,6 @@ func (c *Client) UpdateNVD(ctx context.Context, o NVDUpdateOptions) (NVDUpdateSu
 		return NVDUpdateSummary{}, fmt.Errorf("NVD manifest unreadable; run hfai update --full: %w", stateErr)
 	}
 	years := c.presentNVDYears()
-	if gen && !o.Full {
-		if state.LastUpdate == "" || len(state.Years) == 0 {
-			return NVDUpdateSummary{}, fmt.Errorf("NVD manifest incomplete; run hfai update --full")
-		}
-	}
 	if o.Full || !gen {
 		if o.Full {
 			state = nil

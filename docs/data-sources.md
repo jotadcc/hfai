@@ -205,6 +205,9 @@ changes are complete), years, descriptor hashes, and `year_file_sha256` hashes
 of the compressed files. After a full load, `covered_until` is the earliest
 descriptor timestamp among all yearly feeds and any applied modified/recent
 feeds, capped at the update time. Older modified/recent hash fields remain readable.
+Generation manifests and legacy update states are validated before use; an
+invalid state or missing generation overlay requires `hfai update --full` and
+cached NVD severity is withheld until rebuilt. Older valid states remain readable.
 
 Records marked Rejected are ignored (and dropped by an incremental update). NVD
 supplies severity only, never exposure or remediation.

@@ -72,7 +72,7 @@ func (c *Client) enrichNVDAt(dir string, generation bool, years map[string]map[s
 		res.Coverage = append(res.Coverage, correlate.CoverageGap{Source: "nvd", Reason: fmt.Sprintf("manifest unreadable (%v); not applying cached NVD severity. Run 'hfai update --full' to rebuild it", stateErr), Advisory: true})
 		return
 	}
-	if st != nil && (st.ModifiedHash != "" || st.CoveredUntil != "") && !nvdOverlayPresentAt(dir) {
+	if (generation || (st != nil && (st.ModifiedHash != "" || st.CoveredUntil != ""))) && !nvdOverlayPresentAt(dir) {
 		// An applied incremental overlay is gone; yearly scores may predate
 		// withdrawals or updates that lived only in that overlay.
 		res.Coverage = append(res.Coverage, correlate.CoverageGap{Source: "nvd", Reason: "incremental overlay is missing; not applying cached NVD severity. Run 'hfai update --full' to rebuild it", Advisory: true})
@@ -145,6 +145,9 @@ func (c *Client) NVDLocalBaseStatus(now time.Time) (exists, stale bool) {
 	exists = len(c.presentNVDYears()) > 0
 	if !exists {
 		return false, true
+	}
+	if dir, generation := c.nvdPublishedDir(); generation && !nvdOverlayPresentAt(dir) {
+		return true, true
 	}
 	state, err := c.loadNVDState()
 	if err != nil || state == nil || state.LastUpdate == "" {

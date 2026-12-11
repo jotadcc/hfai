@@ -643,6 +643,24 @@ func TestNVDMissingOverlayFailsClosed(t *testing.T) {
 	now := time.Date(2002, 6, 1, 0, 0, 0, 0, time.UTC)
 	runUpdate(t, c, now)
 	dir, _ := c.nvdPublishedDir()
+	state, err := loadNVDStateAt(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.ModifiedHash, state.RecentHash, state.CoveredUntil = "", "", ""
+	state.YearFileSHA256 = nil
+	data, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, nvdStateName), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	valid := correlate.Result{Findings: []correlate.Finding{{CVE: "CVE-2002-0001", Exposure: correlate.VulnerableNoFix}}}
+	c.EnrichNVD(context.Background(), &valid)
+	if valid.Findings[0].CVSSBaseScore == nil || len(valid.Coverage) != 0 {
+		t.Fatalf("older generation result=%+v", valid)
+	}
 	if err := os.Remove(filepath.Join(dir, nvdOverlayName)); err != nil {
 		t.Fatal(err)
 	}
@@ -651,10 +669,87 @@ func TestNVDMissingOverlayFailsClosed(t *testing.T) {
 	if res.Findings[0].CVSSBaseScore != nil || len(res.Coverage) == 0 || !strings.Contains(res.Coverage[0].Reason, "overlay is missing") {
 		t.Fatalf("result=%+v", res)
 	}
-	_, err := c.UpdateNVD(context.Background(), NVDUpdateOptions{Now: now.Add(24 * time.Hour)})
+	_, err = c.UpdateNVD(context.Background(), NVDUpdateOptions{Now: now.Add(24 * time.Hour)})
 	current, _ := c.nvdPublishedDir()
 	if err == nil || !strings.Contains(err.Error(), "--full") || current != dir {
 		t.Fatalf("err=%v current=%s", err, current)
+	}
+}
+
+// All records and dates in this test are synthetic.
+func TestNVDStateValidationFailsClosed(t *testing.T) {
+	for _, generation := range []bool{false, true} {
+		schema := 1
+		if generation {
+			schema = nvdStateSchema
+		}
+		base := fmt.Sprintf(`"schema_version":%d,"last_update":"2002-06-01T00:00:00Z","years":["2002"]`, schema)
+		if generation {
+			base += `,"year_hashes":{"2002":"hash"}`
+		}
+		cases := map[string]string{
+			"object": `{}`, "null": `null`, "array": `[]`,
+			"empty years":         `{` + strings.Replace(base, `"years":["2002"]`, `"years":[]`, 1) + `}`,
+			"missing last update": `{` + strings.Replace(base, `,"last_update":"2002-06-01T00:00:00Z"`, "", 1) + `}`,
+			"bad last update":     `{` + strings.Replace(base, `2002-06-01T00:00:00Z`, `bad`, 1) + `}`,
+			"wrong schema":        `{` + strings.Replace(base, fmt.Sprintf(`"schema_version":%d`, schema), `"schema_version":99`, 1) + `}`,
+			"bad year":            `{` + strings.Replace(base, `"years":["2002"]`, `"years":["abcd"]`, 1) + `}`,
+			"duplicate year":      `{` + strings.Replace(base, `"years":["2002"]`, `"years":["2002","2002"]`, 1) + `}`,
+			"wrong type":          `{` + strings.Replace(base, `"years":["2002"]`, `"years":42`, 1) + `}`,
+			"bad file hash":       `{` + base + `,"year_file_sha256":{"2002":"bad"}}`,
+		}
+		if generation {
+			cases["missing hash"] = `{` + strings.Replace(base, `,"year_hashes":{"2002":"hash"}`, `,"year_hashes":{}`, 1) + `}`
+		}
+		for name, data := range cases {
+			t.Run(fmt.Sprintf("generation=%t/%s", generation, name), func(t *testing.T) {
+				s := newNVDServer(t, updateDocs())
+				c := s.client(t)
+				now := time.Date(2002, 6, 1, 0, 0, 0, 0, time.UTC)
+				runUpdate(t, c, now)
+				dir, _ := c.nvdPublishedDir()
+				statePath := filepath.Join(dir, nvdStateName)
+				if !generation {
+					// Populate the legacy cache through its normal writer, including
+					// the checksum metadata required by LoadCached.
+					if _, _, err := c.FetchNVDYearForUpdate(context.Background(), "2002", nil); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Remove(filepath.Join(c.nvdCachePath(), nvdCurrentName)); err != nil {
+						t.Fatal(err)
+					}
+					statePath = filepath.Join(c.nvdCachePath(), "update-state.json")
+				}
+				if err := os.WriteFile(statePath, []byte(data), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				s.mu.Lock()
+				s.hits = map[string]int{}
+				s.queries = nil
+				s.mu.Unlock()
+				_, err := c.UpdateNVD(context.Background(), NVDUpdateOptions{Now: now})
+				if err == nil || !strings.Contains(err.Error(), "hfai update --full") {
+					t.Fatalf("update error: %v", err)
+				}
+				if current, gen := c.nvdPublishedDir(); gen != generation || (generation && current != dir) {
+					t.Fatalf("generation changed: %s", current)
+				}
+				s.mu.Lock()
+				hits := len(s.hits)
+				s.mu.Unlock()
+				if hits != 0 {
+					t.Fatalf("update made network requests: %d", hits)
+				}
+				res := correlate.Result{Findings: []correlate.Finding{{CVE: "CVE-2002-0001", Exposure: correlate.Unknown}}}
+				c.EnrichNVD(context.Background(), &res)
+				if res.Findings[0].CVSSBaseScore != nil || len(res.Coverage) != 1 || !res.Coverage[0].Advisory || !strings.Contains(res.Coverage[0].Reason, "hfai update --full") {
+					t.Fatalf("result=%+v", res)
+				}
+				if exists, stale := c.NVDLocalBaseStatus(now); !exists || !stale {
+					t.Fatalf("exists=%v stale=%v", exists, stale)
+				}
+			})
+		}
 	}
 }
 
@@ -721,6 +816,10 @@ func TestNVDLegacyStateMigration(t *testing.T) {
 			}
 			if invalid {
 				if err := os.WriteFile(filepath.Join(c.nvdCachePath(), "update-state.json"), []byte(`{"covered_until":null}`), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := os.WriteFile(filepath.Join(c.nvdCachePath(), "update-state.json"), []byte(`{"schema_version":1,"last_update":"2002-06-01T00:00:00Z","years":["2002"]}`), 0o644); err != nil {
 					t.Fatal(err)
 				}
 			}
