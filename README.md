@@ -264,7 +264,7 @@ to fetch the database first.
 The subcommand, if given, must be the first argument; flags follow it
 (e.g. `hfai scan --recent 7d`, not `hfai --recent 7d scan`).
 
-The default view shows up to five score factors, priority packages, and findings, plus up to two data-quality notes and a count of informational entries. Use `--detailed` (or `--verbose` or `-v`) for the full breakdown, notes, and lists. These flags also work with the default command, for example `hfai --detailed --no-color`.
+The default view shows up to five score factors, priority packages, and findings, plus up to two data-quality notes with recovery commands and a count of informational entries. Use `--detailed` (or `--verbose` or `-v`) for the full breakdown, notes, and lists. These flags also work with the default command, for example `hfai --detailed --no-color`.
 
 ## Sample output
 

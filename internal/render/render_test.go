@@ -693,3 +693,26 @@ func TestSummaryLimitsAndCompleteView(t *testing.T) {
 		t.Fatal(narrow)
 	}
 }
+
+// The note and cache path are synthetic.
+func TestCompactNoteKeepsRecoveryGuidance(t *testing.T) {
+	note := "NVD overlay unreadable (open /home/u/.cache/hfai/nvd/gen-1/x.json: no such file). Cached severity is unavailable. Run 'hfai update --full' to rebuild it."
+	res := score.Result{Notes: []string{note, "Second note", "Third note"}}
+	compact := render(t, res, nil, Options{Width: 200})
+	assertPassesDenylist(t, compact)
+	for _, want := range []string{"x.json", "Run 'hfai update --full' to rebuild it.", "(+1 more in --detailed)"} {
+		if !strings.Contains(compact, want) {
+			t.Fatalf("missing %q in %s", want, compact)
+		}
+	}
+	for _, unwanted := range []string{"/home/u", "Cached severity is unavailable"} {
+		if strings.Contains(compact, unwanted) {
+			t.Fatalf("unexpected %q in %s", unwanted, compact)
+		}
+	}
+	detailed := render(t, res, nil, Options{Width: 200, Detailed: true})
+	assertPassesDenylist(t, detailed)
+	if !strings.Contains(detailed, note) {
+		t.Fatalf("missing full note in %s", detailed)
+	}
+}

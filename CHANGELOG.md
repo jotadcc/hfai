@@ -5,6 +5,8 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- Keep data-quality recovery commands in the default scan summary.
+
 - Shorten the default scan summary and add `--verbose` and `-v` aliases for the complete `--detailed` view.
 
 - Avoid listing the cache root for default clean and treat preserved lock files as an empty cache.

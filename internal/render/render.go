@@ -165,11 +165,19 @@ func Summary(w io.Writer, res score.Result, findings []correlate.Finding, nonRun
 				break
 			}
 			if !opts.Detailed {
-				short := strings.SplitN(n, ". ", 2)[0]
-				if short != n {
-					short += "."
-					p.truncated = true
+				sentences := strings.Split(n, ". ")
+				var kept []string
+				for i, sentence := range sentences {
+					if i != 0 && !strings.Contains(sentence, "hfai update") && !strings.Contains(sentence, "--full") {
+						p.truncated = true
+						continue
+					}
+					if i < len(sentences)-1 {
+						sentence += "."
+					}
+					kept = append(kept, sentence)
 				}
+				short := strings.Join(kept, " ")
 				n = notePath.ReplaceAllStringFunc(short, func(path string) string { return filepath.Base(path) })
 				if n != short {
 					p.truncated = true
