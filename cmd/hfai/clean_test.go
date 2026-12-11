@@ -378,3 +378,70 @@ func TestCleanUpdateLockFailure(t *testing.T) {
 		t.Fatalf("update code %d, stderr %q", code, stderr.String())
 	}
 }
+
+func TestCleanDefaultUnreadableRoot(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses directory permissions")
+	}
+	for _, present := range []bool{false, true} {
+		t.Run(fmt.Sprintf("nvd-present-%t", present), func(t *testing.T) {
+			root := t.TempDir()
+			if present {
+				if err := os.Mkdir(filepath.Join(root, "nvd"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			useCleanRoot(t, root)
+			if err := os.Chmod(root, 0o300); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(root, 0o700) })
+			var out, stderr bytes.Buffer
+			if code := cleanCommand(&out, &stderr, false, true); code != 0 {
+				t.Fatalf("code %d, stderr %q", code, stderr.String())
+			}
+			if present {
+				if _, err := os.Lstat(filepath.Join(root, "nvd")); !os.IsNotExist(err) {
+					t.Fatalf("nvd not removed: %v", err)
+				}
+			} else {
+				if !strings.Contains(out.String(), "Nothing to delete") {
+					t.Fatalf("unexpected output: %q", out.String())
+				}
+				for _, name := range []string{feeds.NVDLockName, feeds.NVDUpdateLockName} {
+					if _, err := os.Lstat(filepath.Join(root, name)); !os.IsNotExist(err) {
+						t.Fatalf("lock %s created: %v", name, err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestCleanOnlyPreservedLocks(t *testing.T) {
+	for _, all := range []bool{false, true} {
+		t.Run(fmt.Sprintf("all-%t", all), func(t *testing.T) {
+			root := t.TempDir()
+			for _, name := range []string{feeds.NVDLockName, feeds.NVDUpdateLockName} {
+				if err := os.WriteFile(filepath.Join(root, name), []byte(name), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			useCleanRoot(t, root)
+			var out, stderr bytes.Buffer
+			if code := cleanCommand(&out, &stderr, all, true); code != 0 || !strings.Contains(out.String(), "Nothing to delete") {
+				t.Fatalf("code %d, out %q, stderr %q", code, out.String(), stderr.String())
+			}
+			entries, err := os.ReadDir(root)
+			if err != nil || len(entries) != 2 {
+				t.Fatalf("entries %v, error %v", entries, err)
+			}
+			for _, name := range []string{feeds.NVDLockName, feeds.NVDUpdateLockName} {
+				data, err := os.ReadFile(filepath.Join(root, name))
+				if err != nil || string(data) != name {
+					t.Fatalf("lock %s changed: %q, %v", name, data, err)
+				}
+			}
+		})
+	}
+}
