@@ -247,7 +247,7 @@ to fetch the database first.
 | `hfai scan` | Runs the assessment explicitly. Never downloads NVD: it enriches from the local NVD database if present. If none is present and the terminal is interactive, it asks whether to run `hfai update` first; otherwise it continues without NVD and notes the gap |
 | `hfai scan --update` | If no local NVD database is present, run `hfai update` without asking, then scan. With a database already present it just scans (staleness is a warning, not an automatic refresh) |
 | `hfai scan --no-nvd` | Skips NVD CVSS severity enrichment for this scan (no prompt, no download). Scan-only — `hfai share --no-nvd` is rejected with a usage error (exit 1) |
-| `hfai scan --quiet` | Suppresses live scan and update progress on stderr. |
+| `hfai scan --quiet` | Suppresses the terminal activity indicator and live update progress on stderr. |
 | `hfai scan --json` | Writes a single JSON object to stdout instead of the terminal summary, with two top-level keys: `result` (the score — see `internal/score.Result`) and `findings` (the correlation findings — see `internal/correlate.Finding`). In `--json` mode HFAI never prompts; a missing NVD database is reported in the result coverage/notes. `--recent` only narrows the *terminal* summary; `--json` always includes every finding regardless of `--recent`. Scan-only — `hfai share --json` is rejected with a usage error (exit 1) |
 | `hfai scan --detailed` | Shows data-quality notes, the full score breakdown, and all priority packages. JSON output is unchanged. |
 | `hfai scan --no-color` | Disables terminal colors and icons. A non-empty `NO_COLOR` also disables them. |
@@ -546,3 +546,5 @@ Licensed under the [Apache License 2.0](LICENSE). See [`NOTICE`](NOTICE) for att
 NVD updates use the CVE API after the initial download. Intact yearly feeds are
 reused; `hfai update --full` explicitly rebuilds them. Failed updates exit 1
 and leave the last completed generation available to scans.
+
+During a scan, terminal stderr shows the current activity and elapsed time.

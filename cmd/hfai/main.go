@@ -18,6 +18,7 @@ import (
 	"github.com/jotadcc/hfai/internal/distro"
 	"github.com/jotadcc/hfai/internal/feeds"
 	"github.com/jotadcc/hfai/internal/inventory"
+	"github.com/jotadcc/hfai/internal/progress"
 	"github.com/jotadcc/hfai/internal/render"
 	"github.com/jotadcc/hfai/internal/scanstore"
 	"github.com/jotadcc/hfai/internal/score"
@@ -87,7 +88,7 @@ var now = time.Now
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 func usage(w io.Writer) {
-	fmt.Fprintln(w, "Update progress and estimated time remaining are shown on terminals.")
+	fmt.Fprintln(w, "Scan activity and update progress are shown on terminals.")
 	fmt.Fprintln(w, "Usage: hfai [scan|share|update|clean] [flags]\n\nCommands:\n  scan       assess this host (default)\n  share      create a share card\n  update     download or refresh the local NVD (National Vulnerability Database, run by NIST)\n  clean      delete the local NVD database (or the whole cache with --all)\n\nFlags:\n  --no-nvd               (scan) skip NVD severity enrichment\n  --update               (scan) if no local NVD database is present, run update\n                         without asking, then scan\n  --json                 (scan) output JSON\n  --detailed             (scan) show the full explanation\n  --no-color             (scan) disable color and icons\n  --quiet                (scan) suppress live scan and update progress\n  --recent DURATION      (scan) filter by a positive number of days or hours (e.g. 7d)\n  --tracker-cross-check  (scan) opt into the Ubuntu CVE Tracker cross-check (off by\n                         default; Canonical states that API is a work in progress,\n                         not intended for production/automated use — HFAI uses it\n                         only as a fail-soft cross-check)\n  --rescan               (share) ignore the saved scan and assess again\n  -o, --output PATH      (share) write the card to PATH (default ./hfai-card.png)\n  --full                 (update) rebuild all yearly feeds\n  --yes                  (clean) do not ask for confirmation\n  --all                  (clean) delete the entire HFAI feed cache, not only NVD\n  --version, -version    print version information\n  --help, -h             show this help")
 }
 
@@ -284,24 +285,23 @@ type scanNVDOptions struct {
 
 func runScanOptions(stdout, stderr io.Writer, opts scanNVDOptions) (score.Result, correlate.Result, scanstore.Scan, int) {
 	ctx := context.Background()
-	progress := func(stage string) {
-		if !opts.quiet && !opts.jsonOutput && stderrIsTerminal() {
-			fmt.Fprintf(stderr, "Scan: %s\n", stage)
-		}
-	}
-	progress("collecting inventory")
+	indicator := progress.NewSpinner(stderr, !opts.quiet && !opts.jsonOutput && progress.Live(stderrIsTerminal))
+	defer indicator.Stop()
+	indicator.Start("Reading installed packages")
 	inv, err := collect(ctx, inventory.Dependencies{})
 	if err != nil {
+		indicator.Stop()
 		fmt.Fprintf(stderr, "system/inventory detection failed: %v\n", err)
 		return score.Result{}, correlate.Result{}, scanstore.Scan{}, 2
 	}
-	progress("loading feeds")
+	indicator.Start("Loading vulnerability feeds")
 	fs, err := buildFeeds(ctx, inv, opts.trackerCrossCheck)
 	if err != nil {
+		indicator.Stop()
 		fmt.Fprintf(stderr, "feeds: %v\n", err)
 		return score.Result{}, correlate.Result{}, scanstore.Scan{}, 4
 	}
-	progress("matching packages")
+	indicator.Start("Matching packages against advisories")
 	res := correlate.Correlate(inv, fs)
 	res.DistroID = inv.Release.ID
 	// Release the feed set before NVD enrichment and collect it, so streaming
@@ -310,13 +310,17 @@ func runScanOptions(stdout, stderr io.Writer, opts scanNVDOptions) (score.Result
 	enrich := fs.EnrichSeverity
 	fs = correlate.FeedSet{}
 	if enrich != nil {
-		if !opts.noNVD {
-			progress("enriching severity")
+		indicator.Stop()
+		wrappedEnrich := func(ctx context.Context, res *correlate.Result) {
+			indicator.Start("Loading NVD severity data")
+			defer indicator.Stop()
+			enrich(ctx, res)
 		}
-		applyNVD(ctx, stdout, stderr, &res, enrich, opts)
+		applyNVD(ctx, stdout, stderr, &res, wrappedEnrich, opts)
 	}
-	progress("scoring")
+	indicator.Start("Scoring")
 	result := score.Score(res)
+	indicator.Stop()
 	sc := scanstore.Scan{
 		RunAt:       now().UTC().Format(time.RFC3339),
 		HFAIVersion: version,

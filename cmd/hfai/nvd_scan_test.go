@@ -88,6 +88,7 @@ func (h *scanNVDHarness) setTTY(in string) {
 }
 
 func TestScanNoBaseInteractiveYesRunsUpdate(t *testing.T) {
+	t.Setenv("TERM", "xterm")
 	h := newScanNVDHarness(t)
 	h.setTTY("y\n")
 	var out, stderr bytes.Buffer
@@ -99,6 +100,9 @@ func TestScanNoBaseInteractiveYesRunsUpdate(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "Run it now? [y/N]") {
 		t.Fatalf("missing prompt: %q", stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "\r"+nvdNoBaseExplain) {
+		t.Fatalf("indicator not cleared before prompt: %q", stderr.String())
 	}
 	if !strings.Contains(out.String(), "NVD CVSS") {
 		t.Fatalf("finding not enriched: %q", out.String())
@@ -302,6 +306,7 @@ func TestScanUpdateShareFlagsAreUsageErrors(t *testing.T) {
 }
 
 func TestScanProgress(t *testing.T) {
+	t.Setenv("TERM", "xterm")
 	for _, tc := range []struct {
 		name string
 		tty  bool
@@ -321,10 +326,10 @@ func TestScanProgress(t *testing.T) {
 			if code := run(tc.args, &out, &stderr); code != 0 {
 				t.Fatalf("code %d: %s", code, stderr.String())
 			}
-			if got := strings.Contains(stderr.String(), "Scan: matching packages"); got != tc.want {
+			if got := strings.Contains(stderr.String(), "Matching packages against advisories"); got != tc.want {
 				t.Fatalf("progress=%v: %q", got, stderr.String())
 			}
-			if strings.Contains(out.String(), "Scan: matching packages") {
+			if strings.Contains(out.String(), "Matching packages against advisories") {
 				t.Fatal("progress on stdout")
 			}
 		})
@@ -428,5 +433,26 @@ func TestUpdateProgressStreams(t *testing.T) {
 	var out, errOut bytes.Buffer
 	if updateCommand(&out, &errOut, false) != 0 || out.String() != "NVD update complete.\n" {
 		t.Fatalf("stdout=%q", out.String())
+	}
+}
+
+func TestScanProgressPreservesStdout(t *testing.T) {
+	t.Setenv("TERM", "xterm")
+	newScanNVDHarness(t)
+	nvdBaseStatus = func() (bool, bool) { return true, false }
+	for _, args := range [][]string{{"scan"}, {"scan", "--json"}} {
+		var plain, live, stderr bytes.Buffer
+		stderrIsTerminal = func() bool { return false }
+		if code := run(args, &plain, &stderr); code != 0 {
+			t.Fatalf("%v: code %d", args, code)
+		}
+		stderr.Reset()
+		stderrIsTerminal = func() bool { return true }
+		if code := run(args, &live, &stderr); code != 0 {
+			t.Fatalf("%v: code %d", args, code)
+		}
+		if plain.String() != live.String() {
+			t.Fatalf("%v: stdout changed with terminal progress", args)
+		}
 	}
 }
