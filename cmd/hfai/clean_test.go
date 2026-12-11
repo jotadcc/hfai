@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -321,7 +322,7 @@ func TestCleanAndUpdateRefuseUpdateLock(t *testing.T) {
 	defer lock.Close()
 	for _, all := range []bool{false, true} {
 		var out, stderr bytes.Buffer
-		if code := cleanCommand(&out, &stderr, all, true); code == 0 || !strings.Contains(stderr.String(), "already running") {
+		if code := cleanCommand(&out, &stderr, all, true); code != 4 || !strings.Contains(stderr.String(), "in use by another hfai update or clean; nothing was deleted") {
 			t.Fatalf("clean code %d: %s", code, stderr.String())
 		}
 	}
@@ -331,5 +332,49 @@ func TestCleanAndUpdateRefuseUpdateLock(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "nvd")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCleanEmptyCacheCreatesNothing(t *testing.T) {
+	for _, all := range []bool{false, true} {
+		for _, exists := range []bool{false, true} {
+			t.Run(fmt.Sprintf("all=%v/exists=%v", all, exists), func(t *testing.T) {
+				root := filepath.Join(t.TempDir(), "cache")
+				if exists {
+					if err := os.Mkdir(root, 0755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				useCleanRoot(t, root)
+				var out, stderr bytes.Buffer
+				if code := cleanCommand(&out, &stderr, all, true); code != 0 || !strings.Contains(out.String(), "Nothing to delete:") {
+					t.Fatalf("code %d, out %q, stderr %q", code, out.String(), stderr.String())
+				}
+				entries, err := os.ReadDir(root)
+				if exists && (err != nil || len(entries) != 0) {
+					t.Fatalf("entries %v, error %v", entries, err)
+				}
+				if !exists && !os.IsNotExist(err) {
+					t.Fatalf("cache created: %v", err)
+				}
+			})
+		}
+	}
+}
+
+func TestCleanUpdateLockFailure(t *testing.T) {
+	root := seedCache(t)
+	useCleanRoot(t, root)
+	if err := os.Mkdir(filepath.Join(root, feeds.NVDUpdateLockName), 0755); err != nil {
+		t.Fatal(err)
+	}
+	var out, stderr bytes.Buffer
+	if code := cleanCommand(&out, &stderr, true, true); code != 4 || !strings.Contains(stderr.String(), "cannot acquire the update lock:") || strings.Contains(stderr.String(), "in use") {
+		t.Fatalf("code %d, stderr %q", code, stderr.String())
+	}
+	out.Reset()
+	stderr.Reset()
+	if code := updateCommand(&out, &stderr, false); code != 1 || strings.Contains(stderr.String(), "already running") || !strings.Contains(stderr.String(), feeds.NVDUpdateLockName) {
+		t.Fatalf("update code %d, stderr %q", code, stderr.String())
 	}
 }
