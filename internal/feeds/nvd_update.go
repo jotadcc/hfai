@@ -173,6 +173,20 @@ func validateNVDState(s *NVDUpdateState, generation bool) error {
 			return fmt.Errorf("missing NVD year hash for %s", year)
 		}
 	}
+	if generation {
+		maxYear := nvdFirstYear - 1
+		for _, year := range s.Years {
+			y, _ := strconv.Atoi(year) // Years were validated above.
+			if y > maxYear {
+				maxYear = y
+			}
+		}
+		for year := nvdFirstYear; year <= maxYear; year++ {
+			if !seen[strconv.Itoa(year)] {
+				return fmt.Errorf("NVD manifest lists no feed for %d; run 'hfai update --full'", year)
+			}
+		}
+	}
 	for year, hash := range s.YearHashes {
 		if !seen[year] {
 			return fmt.Errorf("unlisted NVD year hash for %s", year)
@@ -426,6 +440,15 @@ func (c *Client) fullNVD(ctx context.Context, out io.Writer, now time.Time, base
 		set[y] = true
 		desc[strconv.Itoa(y)] = d
 	}
+	maxYear := nvdFirstYear - 1
+	for y := range set {
+		if y > maxYear {
+			maxYear = y
+		}
+	}
+	for y := nvdFirstYear; y <= maxYear; y++ {
+		set[y] = true
+	}
 	years := make([]string, 0, len(set))
 	for y := range set {
 		years = append(years, strconv.Itoa(y))
@@ -482,22 +505,39 @@ func (c *Client) publishNVDDelta(ctx context.Context, out io.Writer, now time.Ti
 }
 func (c *Client) publishNVDDeltaWithRepairs(ctx context.Context, out io.Writer, now, updatedAt time.Time, base string, prev *NVDUpdateState, years []string, delta *overlayDelta, repairs map[string]nvdDescriptor, s NVDUpdateSummary) (NVDUpdateSummary, error) {
 	set := map[string]bool{}
+	maxYear := nvdFirstYear - 1
 	for _, y := range years {
 		set[y] = true
+		if year, err := strconv.Atoi(y); err == nil && year > maxYear {
+			maxYear = year
+		}
 	}
 	desc := map[string]nvdDescriptor{}
 	for y, d := range repairs {
 		desc[y] = d
 	}
+	needed := map[string]bool{}
 	for y := range nvdRecordYears(delta.ups, delta.rej) {
 		if !set[y] && c.yearInUpdateRange(y, now) {
-			d, x := fetchNVDDescriptor(c, ctx, "nvdcve-2.0-"+y)
-			if !x {
-				s.YearsFailed = append(s.YearsFailed, y)
-			} else {
-				set[y] = true
-				desc[y] = d
+			year, _ := strconv.Atoi(y)
+			needed[y] = true
+			for intermediate := maxYear + 1; intermediate < year; intermediate++ {
+				needed[strconv.Itoa(intermediate)] = true
 			}
+		}
+	}
+	missing := make([]string, 0, len(needed))
+	for y := range needed {
+		missing = append(missing, y)
+	}
+	sort.Strings(missing)
+	for _, y := range missing {
+		d, x := fetchNVDDescriptor(c, ctx, "nvdcve-2.0-"+y)
+		if !x {
+			s.YearsFailed = append(s.YearsFailed, y)
+		} else {
+			set[y] = true
+			desc[y] = d
 		}
 	}
 	if len(s.YearsFailed) > 0 {
