@@ -5,6 +5,8 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- Clear update progress correctly when the terminal is resized.
+
 - Reject incomplete NVD generation manifests and direct users to rebuild them.
 - Explain missing or damaged NVD yearly feeds and how to repair them.
 - Show update progress and estimated time remaining on terminals.

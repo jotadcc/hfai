@@ -18,6 +18,8 @@ type Bar struct {
 	out             io.Writer
 	live            bool
 	width, previous int
+	previousWidth   int
+	detectWidth     func(io.Writer) int
 	now             func() time.Time
 	start, last     time.Time
 	label           string
@@ -28,7 +30,7 @@ type Bar struct {
 }
 
 func New(out io.Writer, live bool) *Bar {
-	return &Bar{out: out, live: live, width: terminalWidth(out, ioctlWidth, os.Getenv("COLUMNS")), now: time.Now}
+	return &Bar{out: out, live: live, width: terminalWidth(out, ioctlWidth, os.Getenv("COLUMNS")), detectWidth: ioctlWidth, now: time.Now}
 }
 
 // terminalWidth prefers the terminal size, then COLUMNS, then a default.
@@ -67,11 +69,32 @@ func (b *Bar) SetETA(d time.Duration) {
 	}
 	b.etaOverride = &d
 }
-func (b *Bar) Clear() {
-	if b.live && b.previous > 0 {
-		fmt.Fprintf(b.out, "\r%s\r", strings.Repeat(" ", b.previous))
-		b.previous = 0
+func (b *Bar) refreshWidth() {
+	b.width = terminalWidth(b.out, b.detectWidth, os.Getenv("COLUMNS"))
+}
+
+func (b *Bar) clearLine() {
+	if !b.live || b.previous == 0 {
+		return
 	}
+	// A terminal may reflow the previous line when its width changes.
+	rows := (b.previous + b.previousWidth - 1) / b.previousWidth
+	if resized := (b.previous + b.width - 1) / b.width; resized > rows {
+		rows = resized
+	}
+	fmt.Fprint(b.out, "\r\x1b[2K")
+	for i := 1; i < rows; i++ {
+		fmt.Fprint(b.out, "\x1b[1A\r\x1b[2K")
+	}
+	fmt.Fprint(b.out, "\r")
+	b.previous = 0
+}
+
+func (b *Bar) Clear() {
+	if b.live {
+		b.refreshWidth()
+	}
+	b.clearLine()
 	b.last = time.Time{}
 }
 func (b *Bar) Finish() {
@@ -95,13 +118,12 @@ func (b *Bar) draw(force bool) {
 	if !force && !b.last.IsZero() && now.Sub(b.last) < 100*time.Millisecond {
 		return
 	}
+	b.refreshWidth()
+	b.clearLine()
 	line := b.line()
-	padding := b.previous - len(line)
-	if padding < 0 {
-		padding = 0
-	}
-	fmt.Fprintf(b.out, "\r%s%s", line, strings.Repeat(" ", padding))
+	fmt.Fprint(b.out, "\r", line)
 	b.previous = len(line)
+	b.previousWidth = b.width
 	b.last = now
 }
 func (b *Bar) line() string {

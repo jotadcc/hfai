@@ -224,7 +224,7 @@ func TestScanUpdateProgressModes(t *testing.T) {
 			if got := strings.Contains(stderr.String(), "NVD feed"); got != tc.live {
 				t.Fatalf("live progress=%v stderr=%q", got, stderr.String())
 			}
-			if !strings.Contains(stderr.String(), "NVD update complete\n") || strings.Contains(stderr.String(), "\x1b") || (!tc.live && strings.Contains(stderr.String(), "\r")) {
+			if !strings.Contains(stderr.String(), "NVD update complete\n") || (!tc.live && strings.ContainsAny(stderr.String(), "\r\x1b")) {
 				t.Fatalf("stderr=%q", stderr.String())
 			}
 			if strings.Contains(out.String(), "NVD feed") || strings.Contains(out.String(), "NVD update complete") {
@@ -414,7 +414,7 @@ func TestUpdateProgressStreams(t *testing.T) {
 		if code := updateCommand(&out, &errOut, false); code != 0 || out.String() != "summary\n" {
 			t.Fatalf("code=%d stdout=%q", code, out.String())
 		}
-		if tty != strings.Contains(errOut.String(), "\r") || strings.Contains(errOut.String(), "\x1b") {
+		if tty != strings.Contains(errOut.String(), "\r") || (!tty && strings.Contains(errOut.String(), "\x1b")) {
 			t.Fatalf("tty=%v stderr=%q", tty, errOut.String())
 		}
 	}

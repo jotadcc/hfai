@@ -2,6 +2,7 @@ package progress
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -26,7 +27,7 @@ func TestBar(t *testing.T) {
 	}
 	b.Start("x", "steps", 1)
 	b.Abort()
-	if !strings.HasSuffix(out.String(), "\r") {
+	if !strings.HasSuffix(out.String(), "\r\x1b[2K\r") {
 		t.Fatal("line not cleared")
 	}
 }
@@ -72,13 +73,12 @@ func TestETAAndLineShrinking(t *testing.T) {
 	}
 	b.label = "x"
 	clock = clock.Add(time.Second)
-	old := b.previous
 	b.Update(1000000, 1000000)
-	if !strings.HasSuffix(out.String(), strings.Repeat(" ", old-len(b.line()))) {
-		t.Fatal("shorter line was not padded")
+	if !strings.Contains(out.String(), "\r\x1b[2K\r\r"+b.line()) {
+		t.Fatal("shorter line did not clear the previous line")
 	}
 	b.Finish()
-	if !strings.HasSuffix(out.String(), "\r") {
+	if !strings.HasSuffix(out.String(), "\r\x1b[2K\r") {
 		t.Fatal("finish did not clear")
 	}
 }
@@ -118,16 +118,53 @@ func TestWidthAndClear(t *testing.T) {
 	for _, width := range []int{10, 20, 39, 40, 80, 200} {
 		var out bytes.Buffer
 		b := New(&out, true)
-		b.width = width
+		b.detectWidth = func(io.Writer) int { return width }
 		b.Start("NVD yearly download", "bytes", 1000000)
 		b.Update(500000, 1000000)
 		if len(b.line()) > width-1 {
 			t.Fatalf("width %d: %q", width, b.line())
 		}
-		previous := b.previous
 		b.Clear()
-		if !strings.HasSuffix(out.String(), "\r"+strings.Repeat(" ", previous)+"\r") {
+		if !strings.HasSuffix(out.String(), "\r\x1b[2K\r") {
 			t.Fatalf("width %d: %q", width, out.String())
 		}
+	}
+}
+
+func TestResizeClearsPreviousRows(t *testing.T) {
+	for _, tc := range []struct{ start, next int }{{80, 10}, {10, 80}} {
+		t.Run(fmt.Sprintf("%d_to_%d", tc.start, tc.next), func(t *testing.T) {
+			var out bytes.Buffer
+			width := tc.start
+			b := New(&out, true)
+			b.detectWidth = func(io.Writer) int { return width }
+			now := time.Unix(0, 0)
+			b.now = func() time.Time { return now }
+			b.Start("a long download label", "bytes", 1000)
+			previous := b.previous
+			if previous > width-1 {
+				t.Fatalf("initial line exceeds width: %d", previous)
+			}
+			out.Reset()
+			width = tc.next
+			now = now.Add(time.Second)
+			b.Update(500, 1000)
+			rows := (previous + width - 1) / width
+			if rows < 1 {
+				rows = 1
+			}
+			wantClear := "\r\x1b[2K" + strings.Repeat("\x1b[1A\r\x1b[2K", rows-1)
+			if !strings.HasPrefix(out.String(), wantClear+"\r\r") {
+				t.Fatalf("clear: %q", out.String())
+			}
+			if b.previous > width-1 {
+				t.Fatalf("redraw exceeds width: %d", b.previous)
+			}
+			out.Reset()
+			b.Abort()
+			if out.String() != "\r\x1b[2K\r" {
+				t.Fatalf("abort: %q", out.String())
+			}
+		})
 	}
 }
