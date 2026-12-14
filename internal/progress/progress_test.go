@@ -2,6 +2,7 @@ package progress
 
 import (
 	"bytes"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -95,5 +96,38 @@ func TestAbortAndPlainOutput(t *testing.T) {
 	b.Finish()
 	if strings.ContainsAny(out.String(), "\r\x1b") {
 		t.Fatal(out.String())
+	}
+}
+
+func TestTerminalWidth(t *testing.T) {
+	for _, tc := range []struct {
+		detected int
+		columns  string
+		want     int
+	}{
+		{100, "20", 100}, {0, "20", 20}, {-1, "0", 80}, {0, "", 80}, {0, "invalid", 80},
+	} {
+		got := terminalWidth(io.Discard, func(io.Writer) int { return tc.detected }, tc.columns)
+		if got != tc.want {
+			t.Fatalf("%+v: got %d", tc, got)
+		}
+	}
+}
+
+func TestWidthAndClear(t *testing.T) {
+	for _, width := range []int{10, 20, 39, 40, 80, 200} {
+		var out bytes.Buffer
+		b := New(&out, true)
+		b.width = width
+		b.Start("NVD yearly download", "bytes", 1000000)
+		b.Update(500000, 1000000)
+		if len(b.line()) > width-1 {
+			t.Fatalf("width %d: %q", width, b.line())
+		}
+		previous := b.previous
+		b.Clear()
+		if !strings.HasSuffix(out.String(), "\r"+strings.Repeat(" ", previous)+"\r") {
+			t.Fatalf("width %d: %q", width, out.String())
+		}
 	}
 }

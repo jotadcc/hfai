@@ -28,14 +28,18 @@ type Bar struct {
 }
 
 func New(out io.Writer, live bool) *Bar {
-	width, err := strconv.Atoi(os.Getenv("COLUMNS"))
-	if err != nil || width <= 0 {
-		width = 80
+	return &Bar{out: out, live: live, width: terminalWidth(out, ioctlWidth, os.Getenv("COLUMNS")), now: time.Now}
+}
+
+// terminalWidth prefers the terminal size, then COLUMNS, then a default.
+func terminalWidth(out io.Writer, detect func(io.Writer) int, columns string) int {
+	if width := detect(out); width > 0 {
+		return width
 	}
-	if width < 40 {
-		width = 40
+	if width, err := strconv.Atoi(columns); err == nil && width > 0 {
+		return width
 	}
-	return &Bar{out: out, live: live, width: width, now: time.Now}
+	return 80
 }
 
 func (b *Bar) Start(label, unit string, total int64) {
@@ -143,15 +147,54 @@ func (b *Bar) line() string {
 	if b.total > 0 {
 		suffix += " " + eta
 	}
+	limit := b.width - 1
+	if limit <= 0 {
+		return ""
+	}
 	label := b.label
-	max := b.width - len(suffix) - 1
-	if max < 0 {
-		max = 0
+	// Drop optional details before shortening the bar and label.
+	line := label + suffix
+	if len(line) > limit && b.total > 0 {
+		suffix = strings.TrimSuffix(suffix, " "+eta)
+		line = label + suffix
 	}
-	if len(label) > max {
-		label = label[:max]
+	if len(line) > limit {
+		if b.unit == "bytes" {
+			counts := " " + size(b.done)
+			if b.total > 0 {
+				counts += "/" + size(b.total)
+			}
+			suffix = strings.TrimSuffix(suffix, counts)
+		} else {
+			suffix = strings.TrimSuffix(suffix, fmt.Sprintf(" %d/%d", b.done, b.total))
+		}
+		line = label + suffix
 	}
-	return label + suffix
+	if len(line) > limit && b.total > 0 {
+		pct := b.done * 100 / b.total
+		if pct < 0 {
+			pct = 0
+		}
+		if pct > 100 {
+			pct = 100
+		}
+		suffix = fmt.Sprintf(" %d%%", pct)
+		line = label + suffix
+	}
+	if len(line) > limit {
+		available := limit - len(suffix)
+		if available < 0 {
+			available = 0
+		}
+		if len(label) > available {
+			label = label[:available]
+		}
+		line = label + suffix
+	}
+	if len(line) > limit {
+		line = line[:limit]
+	}
+	return line
 }
 func size(n int64) string {
 	if n < 1024 {

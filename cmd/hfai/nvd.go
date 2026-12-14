@@ -41,6 +41,8 @@ var nvdBaseStatus = func() (exists, stale bool) {
 	return feeds.NewClient(c).NVDLocalBaseStatus(now())
 }
 
+var newNVDClient = feeds.NewClient
+
 // updateNVD runs the NVD update, writing progress and the summary to out. It is
 // a seam so tests can drive it against an httptest server (or stub it).
 var updateNVD = func(ctx context.Context, out io.Writer) error {
@@ -48,11 +50,17 @@ var updateNVD = func(ctx context.Context, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	_, err = feeds.NewClient(c).UpdateNVD(ctx, feeds.NVDUpdateOptions{Now: now(), Out: out, Progress: updateProgress(ctx)})
+	_, err = newNVDClient(c).UpdateNVD(ctx, feeds.NVDUpdateOptions{Now: now(), Out: out, Log: updateLog(ctx), Progress: updateProgress(ctx)})
 	return err
 }
 
 type updateProgressKey struct{}
+type updateLogKey struct{}
+
+func updateLog(ctx context.Context) io.Writer {
+	w, _ := ctx.Value(updateLogKey{}).(io.Writer)
+	return w
+}
 
 func updateProgress(ctx context.Context) feeds.NVDProgress {
 	p, _ := ctx.Value(updateProgressKey{}).(feeds.NVDProgress)
@@ -146,7 +154,7 @@ func askNVDUpdate(stderr io.Writer, jsonOutput bool) (asked, yes bool) {
 }
 
 // updateCommand implements `hfai update`: it downloads or refreshes the local
-// NVD database, printing progress and a summary to stdout. It exits non-zero
+// NVD database, printing status to stderr and the final result to stdout. It exits non-zero
 // when the update fails, including when an existing base remains usable.
 func updateCommand(stdout, stderr io.Writer, full bool) int {
 	runUpdate := updateNVD
@@ -156,12 +164,12 @@ func updateCommand(stdout, stderr io.Writer, full bool) int {
 			if err != nil {
 				return err
 			}
-			_, err = feeds.NewClient(c).UpdateNVD(ctx, feeds.NVDUpdateOptions{Now: now(), Out: out, Full: true, Progress: updateProgress(ctx)})
+			_, err = newNVDClient(c).UpdateNVD(ctx, feeds.NVDUpdateOptions{Now: now(), Out: out, Log: updateLog(ctx), Full: true, Progress: updateProgress(ctx)})
 			return err
 		}
 	}
 	counted := &updateOutput{Writer: stdout}
-	if err := runUpdate(withUpdateProgress(context.Background(), stderr), counted); err != nil {
+	if err := runUpdate(withUpdateProgress(context.WithValue(context.Background(), updateLogKey{}, stderr), stderr), counted); err != nil {
 		fmt.Fprintf(stderr, "update: %v\n", err)
 		return 1
 	}

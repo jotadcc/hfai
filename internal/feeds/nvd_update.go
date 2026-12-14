@@ -48,6 +48,7 @@ type NVDUpdateState struct {
 type NVDUpdateOptions struct {
 	Now      time.Time
 	Out      io.Writer
+	Log      io.Writer
 	Full     bool
 	Progress NVDProgress
 }
@@ -61,6 +62,7 @@ type NVDProgress interface {
 	Abort()
 }
 type nvdProgressKey struct{}
+type nvdSummaryKey struct{}
 
 func nvdProgress(ctx context.Context) NVDProgress {
 	p, _ := ctx.Value(nvdProgressKey{}).(NVDProgress)
@@ -246,7 +248,7 @@ func (c *Client) errIfNoUsableNVD() error {
 	return fmt.Errorf("feeds: NVD update left no usable database")
 }
 
-func (c *Client) UpdateNVD(ctx context.Context, o NVDUpdateOptions) (NVDUpdateSummary, error) {
+func (c *Client) UpdateNVD(ctx context.Context, o NVDUpdateOptions) (result NVDUpdateSummary, resultErr error) {
 	if o.Progress != nil {
 		ctx = context.WithValue(ctx, nvdProgressKey{}, o.Progress)
 		defer o.Progress.Abort()
@@ -258,6 +260,18 @@ func (c *Client) UpdateNVD(ctx context.Context, o NVDUpdateOptions) (NVDUpdateSu
 	defer lock.Close()
 	if o.Out == nil {
 		o.Out = io.Discard
+	}
+	if o.Log != nil {
+		summary := o.Out
+		o.Out = o.Log
+		ctx = context.WithValue(ctx, nvdSummaryKey{}, summary)
+		defer func() {
+			if resultErr == nil {
+				if !result.UpToDate {
+					c.printNVDSummary(summary, result)
+				}
+			}
+		}()
 	}
 	if o.Now.IsZero() {
 		o.Now = time.Now()
@@ -458,6 +472,9 @@ func (c *Client) UpdateNVD(ctx context.Context, o NVDUpdateOptions) (NVDUpdateSu
 	if sum.CVEsApplied == 0 {
 		sum.UpToDate = true
 		fmt.Fprintf(o.Out, "NVD database is up to date (no CVE changes since %s).\n", start.UTC().Format("2006-01-02"))
+		if summary, ok := ctx.Value(nvdSummaryKey{}).(io.Writer); ok {
+			fmt.Fprintf(summary, "NVD database is up to date (no CVE changes since %s).\n", start.UTC().Format("2006-01-02"))
+		}
 	}
 	return sum, nil
 
@@ -711,7 +728,9 @@ func (c *Client) publishNVD(ctx context.Context, out io.Writer, now, covered tim
 		}
 	}
 	if len(s.YearsFailed) > 0 {
-		c.printNVDSummary(out, s)
+		if ctx.Value(nvdSummaryKey{}) == nil {
+			c.printNVDSummary(out, s)
+		}
 		return s, fmt.Errorf("yearly feed download failed: %v", s.YearsFailed)
 	}
 	ov := map[string]*NVDSeverity{}
@@ -772,7 +791,9 @@ func (c *Client) publishNVD(ctx context.Context, out io.Writer, now, covered tim
 	}
 	done = true
 	c.gcNVD(true)
-	c.printNVDSummary(out, s)
+	if ctx.Value(nvdSummaryKey{}) == nil {
+		c.printNVDSummary(out, s)
+	}
 	return s, nil
 }
 func (c *Client) downloadNVDYear(ctx context.Context, dir, y string, d nvdDescriptor) error {
