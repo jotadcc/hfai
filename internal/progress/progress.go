@@ -77,17 +77,21 @@ func (b *Bar) clearLine() {
 	if !b.live || b.previous == 0 {
 		return
 	}
-	// A terminal may reflow the previous line when its width changes.
-	rows := (b.previous + b.previousWidth - 1) / b.previousWidth
-	if resized := (b.previous + b.width - 1) / b.width; resized > rows {
+	clearRows(b.out, b.previous, b.previousWidth, b.width)
+	b.previous = 0
+}
+
+// clearRows removes a line that may have reflowed after a resize.
+func clearRows(out io.Writer, previous, previousWidth, width int) {
+	rows := (previous + previousWidth - 1) / previousWidth
+	if resized := (previous + width - 1) / width; resized > rows {
 		rows = resized
 	}
-	fmt.Fprint(b.out, "\r\x1b[2K")
+	fmt.Fprint(out, "\r\x1b[2K")
 	for i := 1; i < rows; i++ {
-		fmt.Fprint(b.out, "\x1b[1A\r\x1b[2K")
+		fmt.Fprint(out, "\x1b[1A\r\x1b[2K")
 	}
-	fmt.Fprint(b.out, "\r")
-	b.previous = 0
+	fmt.Fprint(out, "\r")
 }
 
 func (b *Bar) Clear() {

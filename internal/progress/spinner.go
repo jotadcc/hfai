@@ -3,6 +3,7 @@ package progress
 import (
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -18,12 +19,14 @@ type Spinner struct {
 	stage           string
 	start           time.Time
 	previous, frame int
+	previousWidth   int
+	detectWidth     func(io.Writer) int
 	done            chan struct{}
 	finished        chan struct{}
 }
 
 func NewSpinner(out io.Writer, live bool) *Spinner {
-	return &Spinner{out: out, live: live, now: time.Now, newTicker: func() (<-chan time.Time, func()) {
+	return &Spinner{out: out, live: live, now: time.Now, detectWidth: ioctlWidth, newTicker: func() (<-chan time.Time, func()) {
 		t := time.NewTicker(125 * time.Millisecond)
 		return t.C, t.Stop
 	}}
@@ -66,13 +69,32 @@ func (s *Spinner) draw() {
 	if elapsed < 0 {
 		elapsed = 0
 	}
-	line := fmt.Sprintf("%c %s... %ds", "|/-\\"[s.frame%4], s.stage, int64(elapsed/time.Second))
-	padding := s.previous - len(line)
-	if padding < 0 {
-		padding = 0
+	width := terminalWidth(s.out, s.detectWidth, os.Getenv("COLUMNS"))
+	s.clear(width)
+	stage := strings.Map(func(r rune) rune {
+		if r < 32 || r > 126 {
+			return '?'
+		}
+		return r
+	}, s.stage)
+	base := fmt.Sprintf("%c %s...", "|/-\\"[s.frame%4], stage)
+	line := fmt.Sprintf("%s %ds", base, int64(elapsed/time.Second))
+	limit := width - 1
+	if len(line) > limit {
+		line = base
 	}
-	fmt.Fprintf(s.out, "\r%s%s", line, strings.Repeat(" ", padding))
-	s.previous = len(line)
+	if len(line) > limit {
+		line = line[:limit]
+	}
+	fmt.Fprint(s.out, "\r", line)
+	s.previous, s.previousWidth = len(line), width
+}
+
+func (s *Spinner) clear(width int) {
+	if s.previous > 0 {
+		clearRows(s.out, s.previous, s.previousWidth, width)
+		s.previous = 0
+	}
 }
 
 // Stop waits for animation to end and clears its line.
@@ -90,8 +112,7 @@ func (s *Spinner) Stop() {
 	s.mu.Unlock()
 	<-finished
 	s.mu.Lock()
-	fmt.Fprintf(s.out, "\r%s\r", strings.Repeat(" ", s.previous))
-	s.previous = 0
+	s.clear(terminalWidth(s.out, s.detectWidth, os.Getenv("COLUMNS")))
 	s.done = nil
 	s.mu.Unlock()
 }
