@@ -7,8 +7,9 @@ Critical 1   High 1   Medium 2
   This one doesn't wait for a quiet weekend —
   start with the findings below.
 
-Warning: Some data is incomplete or out of date
-  (see --detailed)
+Data quality
+  - less than 90% of findings were resolved to a
+    definite state
 
 Why this score
   1. linux (CVE-SYNTHETIC-0001): high severity,

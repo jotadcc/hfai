@@ -292,7 +292,7 @@ func TestScanProgress(t *testing.T) {
 func TestScanDisplayFlags(t *testing.T) {
 	newScanNVDHarness(t)
 	for _, prefix := range [][]string{nil, {"scan"}} {
-		for _, flag := range []string{"--detailed", "--no-color"} {
+		for _, flag := range []string{"--detailed", "--verbose", "-v", "--no-color"} {
 			var out, errout bytes.Buffer
 			args := append(append([]string{}, prefix...), flag, "--no-nvd")
 			if code := run(args, &out, &errout); code != 0 {
@@ -304,11 +304,21 @@ func TestScanDisplayFlags(t *testing.T) {
 		}
 	}
 	for _, command := range []string{"share", "update", "clean"} {
-		for _, flag := range []string{"--detailed", "--no-color"} {
+		for _, flag := range []string{"--detailed", "--verbose", "-v", "--no-color"} {
 			var out, errout bytes.Buffer
 			if code := run([]string{command, flag}, &out, &errout); code != 1 || !strings.Contains(errout.String(), "Usage:") {
 				t.Fatalf("%s %s: %d %s", command, flag, code, &errout)
 			}
+		}
+	}
+	var baseline, baselineErr bytes.Buffer
+	if run([]string{"--detailed", "--no-nvd"}, &baseline, &baselineErr) != 0 {
+		t.Fatal(baselineErr.String())
+	}
+	for _, alias := range []string{"--verbose", "-v"} {
+		var out, errout bytes.Buffer
+		if run([]string{alias, "--no-nvd"}, &out, &errout) != 0 || out.String() != baseline.String() {
+			t.Fatalf("%s: %s", alias, errout.String())
 		}
 	}
 	var plain, detailed, errout bytes.Buffer
@@ -327,7 +337,7 @@ func TestDefaultNVDDataQualityWarning(t *testing.T) {
 	if code := run([]string{"scan"}, &out, &errout); code != 0 {
 		t.Fatalf("code %d: %s", code, &errout)
 	}
-	if !strings.Contains(out.String(), "Warning: Some data is incomplete or out of date") || !strings.Contains(errout.String(), "No local NVD") {
+	if !strings.Contains(out.String(), "Data quality") || !strings.Contains(out.String(), "more in --detailed") || !strings.Contains(errout.String(), "No local NVD") {
 		t.Fatalf("output: %s; stderr: %s", &out, &errout)
 	}
 }
